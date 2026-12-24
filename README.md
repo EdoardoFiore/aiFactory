@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/aifactory-logo.png" alt="aiFactory" width="160" /></p>
+
 # aiFactory
 
 Multi-model, multi-provider pipeline factory for analysing code and writing new features.

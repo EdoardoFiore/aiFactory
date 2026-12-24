@@ -192,7 +192,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <span className="brand">aiFactory</span>
+        <span className="brand">
+          <img className="brand__logo" src="/logo.png" alt="" width="18" height="18" />
+          aiFactory
+        </span>
         <span className="topbar__item">
           oggi {usd(state?.spend_today)}
           {state?.daily_usd ? <span className="dim"> / {usd(state.daily_usd)}</span> : null}{" "}
