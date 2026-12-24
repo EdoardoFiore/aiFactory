@@ -45,6 +45,7 @@ class ToolContext:
     command_timeout: int = 300
     max_output: int = 20000
     on_write: Callable[[str], None] | None = None
+    on_read: Callable[[str, int, int, int], None] | None = None  # (path, first line, last line, total lines)
     http: Any = None       # connections.HttpGate: third-party API calls with injected credentials
 
 
@@ -199,7 +200,13 @@ def t_read_file(ctx: ToolContext, path: str, start_line: int = 1, max_lines: int
     body = "\n".join(f"{i:>6}| {line}" for i, line in enumerate(chunk, start))
     end = start - 1 + len(chunk)
     more = f"\n[lines {start}-{end} of {len(lines)}; continue with start_line={end + 1}]" if end < len(lines) else ""
-    return _clip(ctx, f"{_rel(ctx, full)} ({len(lines)} lines)\n{body}{more}")
+    whole = f"{_rel(ctx, full)} ({len(lines)} lines)\n{body}{more}"
+    out = _clip(ctx, whole)
+    if ctx.on_read:
+        # what the model actually saw: a clipped output stops before `end`
+        seen = end if out == whole else start - 1 + max(0, out.count("\n") - 1)
+        ctx.on_read(_rel(ctx, full), start, max(start - 1, min(end, seen)), len(lines))
+    return out
 
 
 async def t_search(ctx: ToolContext, pattern: str, path: str = ".", glob: str | None = None,

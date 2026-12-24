@@ -21,7 +21,7 @@ run_defaults:
 
 # Per-pipeline overrides of run_defaults
 pipelines:
-  onboarding: {max_usd: 8, max_wall_minutes: 60}
+  onboarding: {max_usd: 8, max_wall_minutes: 60, max_llm_calls: 1000}   # module agents + full reads of key files
   research: {max_usd: 3, max_wall_minutes: 45, max_web_searches: 80, max_web_fetches: 120}
   feature: {max_usd: 6, max_wall_minutes: 120}
   security-audit: {max_usd: 40, max_wall_minutes: 360, max_llm_calls: 4000, output_style: concise}

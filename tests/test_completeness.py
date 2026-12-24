@@ -209,3 +209,35 @@ async def test_onboarding_steps_share_the_same_evidence_prefix(sample_repo, monk
     syn = seen["synthesizer"]
     assert len(syn) == 2 and syn[0][0] == syn[1][0]   # project_md and revision: same system prompt
     assert len(seen["cross_checker"]) == 1
+
+
+def test_read_coverage_is_measured_from_tool_calls(tmp_path):
+    from factory import tools as T
+    from factory.pipeline import read_coverage
+    (tmp_path / "big.sh").write_text("#!/bin/bash\n" + "echo x\n" * 999)
+    (tmp_path / "small.py").write_text("a = 1\n")
+    reads = {}
+    ctx = T.ToolContext(ws=tmp_path, on_read=lambda p, a, b, n: reads.setdefault(p, [n, set()])[1].update(range(a, b + 1)))
+    T.t_read_file(ctx, "big.sh", max_lines=60)
+    T.t_read_file(ctx, "small.py")
+    cov = read_coverage(["big.sh", "small.py", "other.py"], reads)
+    assert cov == {"full": ["small.py"], "partial": {"big.sh": 0.06}, "unread": ["other.py"]}
+
+
+async def test_skimmed_key_files_are_read_in_full(sample_repo):
+    from tests.test_pipelines import run_pipeline
+    from factory.config import DATA_DIR
+    (sample_repo / "install").write_text("#!/bin/sh\n" + "".join(f"echo 'install step {i:05d} of the setup'\n" for i in range(3000)))
+    import subprocess
+    subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "installer"], cwd=sample_repo, check=True)
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {})
+    assert run["status"] == "done", run["error"]
+    import json
+    gaps = json.loads((DATA_DIR / "runs" / rid / "artifacts" / "gaps.json").read_text())
+    mine = [g for g in gaps if g["path"] == "install"]
+    assert len(mine) >= 2 and mine[0]["start"] == 1 and mine[-1]["end"] == 3001    # the whole file, in chunks
+    assert [g["start"] for g in mine[1:]] == [g["end"] + 1 for g in mine[:-1]]       # no line skipped
+    assert all(len(g["text"]) <= 60000 + 200 for g in mine)
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
+    assert any(k.startswith("deep_reads[") and v == "done" for k, v in steps.items())

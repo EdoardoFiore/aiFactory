@@ -322,9 +322,14 @@ No step keeps half a result, and no input is cut silently:
   reads it at the cached price, about a tenth. Anthropic bills a cache write at 1.25× input, now counted
   in the run cost; single calls without a shared block are no longer written to the cache, tool loops
   still are (each turn re-reads the conversation).
-- **Coverage.** Repository folders too large for one analyst are split by subfolder, flat ones into
-  consecutive parts (`[1/3]`), so every file belongs to a module that can be read; each module summary
-  lists in `not_covered` what its analyst did not read, and the cross-check takes it into account.
+- **Coverage.** Every file the system runs belongs to a module: code by extension, plus extensionless
+  executables (by their `#!` line), systemd units and container files. Folders too large for one analyst
+  are split by subfolder, flat ones into consecutive parts (`[1/3]`).
+- **Measured reading.** The engine records which lines of each file a module agent actually read
+  (`coverage: "=module.files"` on an agent step adds `coverage: {full, partial, unread}` to its result).
+  Onboarding then reads in full, without tools and in chunks of whole lines, every file an analyst named
+  as key or every executable it saw less than 80% of, and every file of a module whose analysis failed
+  (`read_gaps` builtin, `deep_reads` step); those full reads are part of the evidence of the synthesis.
 
 ## Onboarding reads the docs the repository already has
 

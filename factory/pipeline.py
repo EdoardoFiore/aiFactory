@@ -467,6 +467,22 @@ def build_system(ctx: RunContext, step: dict, tc: dict, role: str | None) -> tup
     return "\n\n".join(p.strip() for p in parts if p and p.strip()), skills
 
 
+def read_coverage(files: list[str], reads: dict[str, list]) -> dict[str, Any]:
+    """Per file of a module: read in full, partly (lines seen / total) or not at all."""
+    full, partial, unread = [], {}, []
+    for f in files:
+        if f not in reads:
+            unread.append(f)
+            continue
+        total, seen = reads[f]
+        n = len([i for i in seen if 1 <= i <= total])
+        if total == 0 or n >= total:
+            full.append(f)
+        else:
+            partial[f] = round(n / total, 2)
+    return {"full": full, "partial": partial, "unread": unread}
+
+
 OUTPUT_STYLES = ("terse", "concise", "full")
 
 
@@ -646,12 +662,14 @@ class Engine:
             read_roots = []
         protect = limits_config().get("safety", {}).get("write_protect", [])
         written: list[str] = []
+        reads: dict[str, list] = {}
         tctx = T.ToolContext(
             ws=None if isolated else ctx.ws, read_roots=read_roots, read="read" in groups,
             write="write" in groups, exec="exec" in groups, search="search" in groups, web=isolated,
             web_quota=ctx.web_quota, mock=bool(ctx.limits.get("mock")), skills=ctx.skills, allowed_skills=skills, protect=protect,
             sandbox_cfg=ctx.sandbox_cfg(), sandboxes=ctx.sandboxes(), command_timeout=int(ad.get("command_timeout_s", 300)),
             max_output=int(ad.get("max_tool_output_chars", 20000)), on_write=written.append, http=gate,
+            on_read=lambda p, a, b, n: reads.setdefault(p, [n, set()])[1].update(range(a, b + 1)),
         )
         max_steps = int(render_value(step.get("max_steps", ad.get("max_steps", 40)), tc))
         override = _model_override(step, tc, role)
@@ -664,6 +682,10 @@ class Engine:
         )
         if written:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"files written: {', '.join(sorted(set(written)))}")
+        if step.get("coverage") and isinstance(result, dict):
+            # measured, not reported by the model: how much of each file the agent actually read
+            files = [str(f) for f in (render_value(step["coverage"], tc) or [])]
+            result["coverage"] = read_coverage(files, reads)
         return result
 
     async def h_shell(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:
@@ -811,6 +833,56 @@ class Engine:
         if not self.ctx.ws:
             return {}
         return await asyncio.to_thread(repomap.build, self.ctx.ws)
+
+    async def b_read_gaps(self, args: dict, sid: str) -> Any:
+        """Key files a module analyst did not read (enough of): the files it named as key, executables and,
+        for a module whose analysis failed, all its files — when less than `min_read` of them was seen.
+        Returned as chunks of whole lines for a reader without tools, so nothing important is skimmed."""
+        ws = self.ctx.ws
+        if not ws:
+            return []
+        results = args.get("results") or []
+        modules = args.get("modules") or []
+        min_read = float(args.get("min_read", 0.8))
+        chunk = int(args.get("chunk_chars", 60000))
+        targets: list[str] = []
+        for mod, res in zip(modules, results):
+            files = list(mod.get("files") or [])
+            res = res if isinstance(res, dict) else {}
+            cov = res.get("coverage")
+            if res.get("error") or not cov:
+                want = files
+            else:
+                key = {str(k.get("path", "")).lstrip("./") for k in res.get("key_files") or [] if isinstance(k, dict)}
+                want = [f for f in files if f in key or repomap.language_of(ws / f)[0] and not Path(f).suffix]
+                seen = {f: 1.0 for f in cov.get("full", [])} | dict(cov.get("partial", {}))
+                want = [f for f in want if seen.get(f, 0.0) < min_read]
+            targets += [f for f in want if f not in targets]
+        out: list[dict[str, Any]] = []
+        for f in targets:
+            p = (ws / f).resolve()
+            if not p.is_relative_to(ws.resolve()) or not p.is_file():
+                continue
+            try:
+                lines = p.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue  # binary
+            parts: list[tuple[int, int]] = []
+            start, size = 0, 0
+            for i, line in enumerate(lines):
+                width = len(line) + 9  # with its "  1234| " number prefix
+                if size and size + width > chunk:
+                    parts.append((start, i))
+                    start, size = i, 0
+                size += width
+            parts.append((start, len(lines)))
+            for n, (a, b) in enumerate(parts, 1):
+                out.append({"path": f, "part": n, "parts": len(parts), "start": a + 1, "end": b, "total": len(lines),
+                            "text": "\n".join(f"{i:>6}| {x}" for i, x in enumerate(lines[a:b], a + 1))})
+        self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=(
+            f"{len(targets)} key files not read enough by the module analysts: {len(out)} chunks to read in full"
+            + (f" ({', '.join(targets[:12])}{'…' if len(targets) > 12 else ''})" if targets else "")))
+        return out
 
     async def b_project_docs(self, args: dict, sid: str) -> Any:
         if not self.ctx.ws:

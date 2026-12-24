@@ -37,6 +37,32 @@ steps:
       max_steps: 30
       prompt: onboarding/module.md
       schema: shared/module_summary.schema.json
+      coverage: "=module.files"         # measured: which lines of each file the agent actually read
+      continue_on_error: true
+
+  # key files the analysts skimmed (or every file of a module whose analysis failed) are read in full
+  - id: gaps
+    name: File chiave non letti abbastanza
+    type: builtin
+    fn: read_gaps
+    args:
+      modules: "=a.repomap.modules"
+      results: "=a.modules"
+      min_read: 0.8
+
+  - id: deep_reads
+    name: Lettura completa dei file chiave
+    type: map
+    items: a.gaps
+    concurrency: "=inputs.concurrency"
+    as: chunk
+    step:
+      id: read
+      type: llm
+      role: summarizer
+      no_brief: true
+      prompt: onboarding/deep_read.md
+      schema: shared/file_read.schema.json
       continue_on_error: true
 
   - id: project_md

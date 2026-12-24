@@ -17,6 +17,35 @@ LANG = {
     ".html": "HTML", ".md": "Markdown", ".dart": "Dart", ".ex": "Elixir", ".exs": "Elixir",
 }
 CODE_EXT = {k for k, v in LANG.items() if v not in ("YAML", "Markdown", "HTML", "CSS")}
+# Files that drive a system without being source code in a known language: service units, container
+# builds. They belong to a module like code does.
+INFRA_EXT = {".service": "systemd", ".timer": "systemd", ".socket": "systemd", ".mount": "systemd",
+             ".path": "systemd", ".target": "systemd"}
+INFRA_NAMES = {"Dockerfile": "Docker", "Containerfile": "Docker", "Makefile": "Make", "Justfile": "Just",
+               "justfile": "Just", "Vagrantfile": "Ruby", "Jenkinsfile": "Groovy"}
+SHEBANG = [("python", "Python"), ("bash", "Shell"), ("/sh", "Shell"), ("zsh", "Shell"), ("node", "JavaScript"),
+           ("deno", "TypeScript"), ("ruby", "Ruby"), ("perl", "Perl"), ("php", "PHP")]
+
+
+def language_of(p: Path) -> tuple[str | None, bool]:
+    """(language, is code) of a file: by extension, known names, then the shebang of extensionless files."""
+    ext = p.suffix.lower()
+    if ext in LANG:
+        return LANG[ext], ext in CODE_EXT
+    if ext in INFRA_EXT:
+        return INFRA_EXT[ext], True
+    if p.name in INFRA_NAMES or p.name.startswith(("Dockerfile.", "Containerfile.")):
+        return INFRA_NAMES.get(p.name, "Docker"), True
+    if not ext:
+        try:
+            with p.open("rb") as fh:
+                head = fh.readline(200)
+        except OSError:
+            return None, False
+        if head.startswith(b"#!"):
+            line = head.decode("utf-8", "replace")
+            return next((lang for k, lang in SHEBANG if k in line), "Script"), True
+    return None, False
 MANIFESTS = ["package.json", "pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "go.mod",
              "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile",
              "Makefile", "Dockerfile", "docker-compose.yml", "compose.yaml", "tsconfig.json", ".eslintrc.json",
@@ -181,13 +210,12 @@ def build(root: Path, symbol_budget: int = 30000) -> dict[str, Any]:
             size = p.stat().st_size
         except OSError:
             continue
-        ext = p.suffix.lower()
-        language = LANG.get(ext)
+        language, is_code = language_of(p)
         if language:
             lang[language] += 1
-        if ext in CODE_EXT or language in ("YAML", "HTML", "CSS"):
+        if is_code or language in ("YAML", "HTML", "CSS"):
             sized.append((f, size))
-        if ext in CODE_EXT and size < 300_000:
+        if is_code and size < 300_000:
             try:
                 text = p.read_text(encoding="utf-8", errors="ignore")
             except OSError:

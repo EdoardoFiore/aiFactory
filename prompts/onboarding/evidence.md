@@ -11,6 +11,10 @@
 Written by a cheaper model, one per module; each covers only what its analyst read (see `not_covered`).
 {{ a.modules | tojson }}
 
+## Key files read in full
+The module analysts skimmed these; each was then read completely (line numbers cite the file).
+{{ (a.deep_reads or []) | tojson }}
+
 ## Documentation the repository already has
 Written by the owner; it can be out of date.
 {{ a.docs.text if a.docs else "(not collected)" }}
