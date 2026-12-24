@@ -315,6 +315,13 @@ No step keeps half a result, and no input is cut silently:
   Gemini Flash → Sonnet; Sonnet and Gemini Pro → Opus) with the task, the broken reply and the error, only
   to fix it. If that fails too the step fails, and nothing is retried further; the strongest models are
   never escalated. Each repair is a run warning.
+- **Shared evidence is paid once.** An `llm` step can set `context:` (a prompt file) next to `prompt:`:
+  it is sent as the first block of the request and marked for the provider's prompt cache. Onboarding
+  puts its evidence there (`prompts/onboarding/evidence.md`), so the synthesis, the cross-check and the
+  revision start with the same block; the revision (same model and system prompt as the synthesis)
+  reads it at the cached price, about a tenth. Anthropic bills a cache write at 1.25× input, now counted
+  in the run cost; single calls without a shared block are no longer written to the cache, tool loops
+  still are (each turn re-reads the conversation).
 - **Coverage.** Repository folders too large for one analyst are split by subfolder, flat ones into
   consecutive parts (`[1/3]`), so every file belongs to a module that can be read; each module summary
   lists in `not_covered` what its analyst did not read, and the cross-check takes it into account.

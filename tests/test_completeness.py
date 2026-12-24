@@ -174,3 +174,38 @@ async def test_strongest_model_is_not_escalated(monkeypatch):
     with pytest.raises(ValueError, match="no stronger model"):
         await llm.call_json("planner", [{"role": "user", "content": "give x"}], SCHEMA)  # Opus
     assert len(calls) == 2
+
+
+def test_shared_context_is_one_cached_block_for_anthropic_only():
+    from factory.llm import _flatten, compute_cost
+    msgs = [{"role": "system", "content": "s"},
+            {"role": "user", "content": [{"type": "text", "text": "EVIDENCE", "cache_control": {"type": "ephemeral"}},
+                                         {"type": "text", "text": "task"}]}]
+    flat = _flatten(msgs)
+    assert flat[1]["content"] == "EVIDENCE\n\ntask" and msgs[1]["content"][0]["cache_control"]
+    # cache writes cost 25% more on Anthropic; reads the cached price
+    base, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 0)
+    written, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 0, created=1_000_000)
+    read, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 1_000_000)
+    assert round(base, 2) == 2.0 and round(written, 2) == 2.5 and round(read, 2) == 0.1
+
+
+async def test_onboarding_steps_share_the_same_evidence_prefix(sample_repo, monkeypatch):
+    from tests.test_pipelines import run_pipeline
+    seen = {}
+    orig = mock.respond
+
+    async def respond(role, messages, tools, schema, **kw):
+        user = next((m["content"] for m in messages if m["role"] == "user"), "")
+        if role in ("synthesizer", "cross_checker") and not tools and user.startswith("# Evidence about"):
+            seen.setdefault(role, []).append((messages[0]["content"], user.split("\n\n", 1)[0]))
+        if role == "cross_checker":  # force the revision step
+            return {"text": '{"verdict": "revise", "issues": [{"issue": "i", "why": "w", "suggestion": "s"}]}',
+                    "tool_calls": [], "tokens_in": 10, "tokens_out": 5}
+        return await orig(role, messages, tools, schema)
+    monkeypatch.setattr(mock, "respond", respond)
+    _, _, run = await run_pipeline("onboarding", sample_repo, {})
+    assert run["status"] == "done", run["error"]
+    syn = seen["synthesizer"]
+    assert len(syn) == 2 and syn[0][0] == syn[1][0]   # project_md and revision: same system prompt
+    assert len(seen["cross_checker"]) == 1

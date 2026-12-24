@@ -1,23 +1,9 @@
-Write `PROJECT.md` for the repository `{{ project.name }}`: the document every agent of the factory reads before working on this project.
+Write `PROJECT.md` for the repository `{{ project.name }}` from the evidence above: the document every agent of the factory reads before working on this project.
 
-## Repository facts (deterministic)
-- Files: {{ a.repomap.file_count }}, code lines: {{ a.repomap.code_lines }}
-- Languages: {{ a.repomap.languages | tojson(None) }}
-- Manifests: {{ a.repomap.manifests | join(', ') }}
-- Detected commands: {{ a.repomap.commands | tojson(None) }}
-- Top-level directories: {{ a.repomap.top_dirs | tojson(None) }}
-
-## Module summaries (by a cheaper model; verify against each other)
-{{ a.modules | tojson }}
-
-## Documentation the repository already has
-Written by the owner. Treat it as the starting point: keep what the code confirms, extend it with
-what the summaries add, and say where the code contradicts it (the code wins; note the contradiction
-under Unknowns or Hotspots). Carry the owner's agent instructions into "Rules for agents" (cite the file).
-{{ a.docs.text if a.docs else "(not collected)" }}
-
-## Symbol map (excerpt)
-{{ a.repomap.symbols | trunc(80000) }}
+Verify the module summaries against each other. Treat the owner's documentation as the starting point:
+keep what the code confirms, extend it with what the summaries add, and say where the code contradicts it
+(the code wins; note the contradiction under Unknowns or Hotspots). Carry the owner's agent instructions
+into "Rules for agents" (cite the file).
 {% if inputs.focus %}
 ## Owner focus
 {{ inputs.focus }}

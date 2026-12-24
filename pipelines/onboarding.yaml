@@ -45,6 +45,7 @@ steps:
     role: synthesizer
     no_brief: true
     skills: [project-onboarding]
+    context: onboarding/evidence.md     # same first block as the revision: cached by the provider
     prompt: onboarding/synthesize.md
     max_tokens: 32000
 
@@ -53,6 +54,7 @@ steps:
     type: llm
     role: cross_checker
     no_brief: true
+    context: onboarding/evidence.md
     prompt: onboarding/crosscheck.md
     schema: shared/critique.schema.json
     continue_on_error: true
@@ -62,7 +64,9 @@ steps:
     type: llm
     role: synthesizer
     no_brief: true
+    skills: [project-onboarding]        # same system prompt as project_md, so the cached prefix matches
     when: "a.crosscheck.verdict == 'revise'"
+    context: onboarding/evidence.md
     prompt: onboarding/revise.md
     output: project_md
     max_tokens: 32000

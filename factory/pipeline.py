@@ -599,7 +599,16 @@ class Engine:
         if not role:
             raise StepFailed("llm step needs a role")
         system, _ = build_system(self.ctx, step, tc, role)
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": user_prompt(step, tc, self.ctx, sid)}]
+        task = user_prompt(step, tc, self.ctx, sid)
+        if step.get("context"):
+            # a large block several steps share, sent first and marked for the provider's prompt cache:
+            # a later step with the same system prompt and context reads it at the cached price
+            shared = user_prompt({"prompt": step["context"]}, tc, self.ctx, sid)
+            content: Any = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}},
+                            {"type": "text", "text": task}]
+        else:
+            content = task
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
         schema = _schema(step)
         override = _model_override(step, tc, role)
         if schema:

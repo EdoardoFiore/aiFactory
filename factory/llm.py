@@ -74,6 +74,17 @@ class LLMResult:
         return msg
 
 
+def _flatten(messages: list[dict]) -> list[dict]:
+    """Providers without explicit cache blocks get each message's text blocks joined into one string."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list) and all(isinstance(x, dict) and x.get("type") == "text" for x in c):
+            m = {**m, "content": "\n\n".join(str(x.get("text", "")) for x in c)}
+        out.append(m)
+    return out
+
+
 def _chars(messages: list[dict]) -> int:
     n = 0
     for m in messages:
@@ -96,11 +107,16 @@ def estimate_cost(model: str, messages: list[dict], max_tokens: int) -> float:
     return (tin * p[0] + min(max_tokens, 8000) * 0.5 * p[1]) / 1e6
 
 
-def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None) -> tuple[float, bool]:
+CACHE_WRITE_PREMIUM = 0.25  # Anthropic bills tokens written to the 5-minute prompt cache at 1.25x input
+
+
+def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None,
+                 created: int = 0) -> tuple[float, bool]:
     p = price_for(model)
     if p:
         fresh = max(0, tin - cached)
-        return (fresh * p[0] + cached * p[2] + tout * p[1]) / 1e6, True
+        write = created * p[0] * CACHE_WRITE_PREMIUM if _is_anthropic(model) else 0.0
+        return (fresh * p[0] + cached * p[2] + tout * p[1] + write) / 1e6, True
     try:
         return float(_lite().completion_cost(completion_response=resp)), True
     except Exception:
@@ -212,7 +228,7 @@ class LLM:
                              "est_usd": round(est, 5)}
         try:
             if is_mock:
-                r = await mock.respond(role, messages, tools, _schema)
+                r = await mock.respond(role, _flatten(messages), tools, _schema)
                 model = f"mock:{models[0]}"
                 p = price_for(models[0])
                 cost = ((r["tokens_in"] * p[0] + r["tokens_out"] * p[1]) / 1e6) if p else 0.0
@@ -246,16 +262,19 @@ class LLM:
             kwargs: dict[str, Any] = dict(params)
             if tools:
                 kwargs["tools"] = tools
+            sent = messages if _is_anthropic(model) else _flatten(messages)
             if _is_anthropic(model) and _cache_injection_supported:
-                # cache the stable system prompt and the growing conversation prefix
-                kwargs["cache_control_injection_points"] = [
-                    {"location": "message", "role": "system"},
-                    {"location": "message", "index": -1},
-                ]
+                # cache the stable system prompt; in a tool loop also the growing conversation (each turn
+                # re-reads it). A single call caches only blocks a step marked as shared (`context`):
+                # writing a cache entry costs 25% more and a one-off prompt is never read again.
+                points: list[dict] = [{"location": "message", "role": "system"}]
+                if tools:
+                    points.append({"location": "message", "index": -1})
+                kwargs["cache_control_injection_points"] = points
             try:
                 async with _semaphore():
                     resp = await litellm.acompletion(
-                        model=route_model(model), messages=messages, max_tokens=max_tokens,
+                        model=route_model(model), messages=sent, max_tokens=max_tokens,
                         num_retries=2, timeout=max(900, max_tokens // 25), **kwargs,
                     )
             except BudgetExceeded:
@@ -281,7 +300,9 @@ class LLM:
             if det is not None:
                 cached = int(getattr(det, "cached_tokens", 0) or 0)
             cached = cached or int(getattr(u, "cache_read_input_tokens", 0) or 0)
-            cost, known = compute_cost(model, tin, tout, cached, resp)
+            created = int(getattr(det, "cache_creation_tokens", 0) or 0) if det is not None else 0
+            created = created or int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+            cost, known = compute_cost(model, tin, tout, cached, resp, created)
             if not known and model not in self._warned_price:
                 self._warned_price.add(model)
                 ctx.bus.publish(ctx.run_id, "warning", step_id,
