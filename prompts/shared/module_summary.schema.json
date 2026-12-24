@@ -60,6 +60,12 @@
   },
   "tests": {
    "type": "string"
+  },
+  "not_covered": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
   }
  },
  "required": [

@@ -8,16 +8,16 @@ Write `PROJECT.md` for the repository `{{ project.name }}`: the document every a
 - Top-level directories: {{ a.repomap.top_dirs | tojson(None) }}
 
 ## Module summaries (by a cheaper model; verify against each other)
-{{ a.modules | tojson | trunc(120000) }}
+{{ a.modules | tojson }}
 
 ## Documentation the repository already has
 Written by the owner. Treat it as the starting point: keep what the code confirms, extend it with
 what the summaries add, and say where the code contradicts it (the code wins; note the contradiction
 under Unknowns or Hotspots). Carry the owner's agent instructions into "Rules for agents" (cite the file).
-{{ a.docs.text | trunc(90000) if a.docs else "(not collected)" }}
+{{ a.docs.text if a.docs else "(not collected)" }}
 
 ## Symbol map (excerpt)
-{{ a.repomap.symbols | trunc(20000) }}
+{{ a.repomap.symbols | trunc(80000) }}
 {% if inputs.focus %}
 ## Owner focus
 {{ inputs.focus }}

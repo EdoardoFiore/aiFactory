@@ -19,9 +19,9 @@ AGENT_DIRS = (".cursor/rules/", ".clinerules/", ".windsurf/rules/", ".github/ins
 KEY_RX = re.compile(r"(^|/)(architecture|design|overview|contributing|development|hacking|adr|decisions?)"
                     r"([-_./]|$)", re.I)
 DOC_EXT = {".md", ".mdx", ".rst", ".txt", ".adoc", ".mdc"}
-MAX_AGENT_CHARS = 40_000
-MAX_KEY_CHARS = 60_000
-MAX_KEY_FILE = 20_000
+MAX_AGENT_CHARS = 120_000
+MAX_KEY_CHARS = 240_000
+MAX_KEY_FILE = 80_000
 MAX_INDEX = 250
 
 

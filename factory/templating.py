@@ -1,7 +1,10 @@
 """Jinja2 sandboxed templating for prompts, commands and step conditions."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
+import re
 import shlex
 from pathlib import Path
 from typing import Any
@@ -32,9 +35,30 @@ def f_shq(v: Any) -> str:
     return shlex.quote(str(v))
 
 
+# Every cut made by `trunc` while a prompt renders is recorded here, so the run shows it as a
+# warning: input is never shortened silently.
+_CUTS: contextvars.ContextVar[list[tuple[int, int]] | None] = contextvars.ContextVar("trunc_cuts", default=None)
+
+
+@contextlib.contextmanager
+def track_cuts():
+    """Collect (kept, lost) for each `trunc` that cut text while rendering inside the block."""
+    cuts: list[tuple[int, int]] = []
+    tok = _CUTS.set(cuts)
+    try:
+        yield cuts
+    finally:
+        _CUTS.reset(tok)
+
+
 def f_trunc(v: Any, n: int = 20000) -> str:
     s = "" if isinstance(v, Undefined) or v is None else str(v)
-    return s if len(s) <= n else s[:n] + f"\n… [{len(s) - n} chars truncated]"
+    if len(s) <= n:
+        return s
+    cuts = _CUTS.get()
+    if cuts is not None:
+        cuts.append((n, len(s) - n))
+    return s[:n] + f"\n… [{len(s) - n} chars truncated]"
 
 
 def f_stem(v: Any) -> str:
@@ -68,7 +92,17 @@ env = SandboxedEnvironment(
     trim_blocks=True,
     lstrip_blocks=True,
 )
-env.filters.update(tojson=f_tojson, shq=f_shq, trunc=f_trunc, stem=f_stem, basename=f_basename,
+_FENCE_RX = re.compile(r"^\s*```[\w-]*[ \t]*\n(.*)\n```\s*$", re.S)
+
+
+def f_unfence(v: Any) -> str:
+    """A whole document a model wrapped in one code fence → the document itself."""
+    s = "" if isinstance(v, Undefined) or v is None else str(v)
+    m = _FENCE_RX.match(s)
+    return m.group(1) if m and "\n```" not in m.group(1) else s
+
+
+env.filters.update(unfence=f_unfence, tojson=f_tojson, shq=f_shq, trunc=f_trunc, stem=f_stem, basename=f_basename,
                    read_text=f_read_text)
 
 

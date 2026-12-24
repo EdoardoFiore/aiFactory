@@ -1,3 +1,4 @@
+import type { RunPreset } from "./NewRun";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ago, api, duration, usd, type FactoryEvent, type HttpCall, type Json, type Project, type Run, type RunDetail, type Step } from "../api";
@@ -63,6 +64,7 @@ export default function RunsView(props: {
   selected: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onEdit: (preset: RunPreset) => void;
   refreshRuns: () => void;
   notify: (msg: string, tone?: string) => void;
   empty?: React.ReactNode;
@@ -171,17 +173,26 @@ export default function RunsView(props: {
   };
 
   const [resumeUsd, setResumeUsd] = useState("");
-  const resume = async () => {
-    if (!selected) return;
+  const again = async (how: "resume" | "rerun") => {
+    if (!selected || !detail) return;
+    if (how === "rerun" && !confirm(`Rieseguire «${detail.run.pipeline}» da capo? Tutti i passi vengono rifatti con nuove chiamate (spesa fino a ${usd(Number(resumeUsd) || detail.run.limits.max_usd || 0)}).`)) return;
     try {
       const lim = resumeUsd ? { max_usd: Number(resumeUsd) } : {};
-      const r = await api.resume(selected, lim);
+      const r = how === "resume" ? await api.resume(selected, lim) : await api.rerun(selected, lim);
       setResumeUsd("");
-      props.notify("Run ripreso: i passi già completati non vengono rifatti", "ok");
+      props.notify(how === "resume" ? "Run ripreso: i passi già completati non vengono rifatti" : "Nuovo run avviato da capo", "ok");
       onSelect(r.id);
     } catch (e) {
       props.notify(String(e), "bad");
     }
+  };
+  const editAgain = () => {
+    if (!detail) return;
+    const r = detail.run;
+    const limits: Json = {};
+    for (const k of ["max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches", "max_http_calls"])
+      if (r.limits[k] !== undefined) limits[k] = r.limits[k];
+    props.onEdit({ pipeline: r.pipeline, projectId: r.project_id || undefined, simulate: !!r.limits.mock, inputs: r.inputs, limits });
   };
 
   useKeys(
@@ -297,15 +308,40 @@ export default function RunsView(props: {
               </div>
               {run.error && <div className="bad">{run.error}</div>}
               {run.limits.resume_from && <div className="dim">ripresa del run {String(run.limits.resume_from)}</div>}
-              {RESUMABLE.has(run.status) && (
-                <div className="resume">
-                  <button className="btn btn--primary" onClick={resume} title="Nuovo run con gli stessi input e lo stesso commit: i passi completati vengono riusati senza nuove chiamate">
-                    ↺ Riprendi da dove si è fermato
-                  </button>
-                  <label className="dim small">
-                    nuovo limite $ <input type="number" min="0" step="any" value={resumeUsd} placeholder={String(run.limits.max_usd ?? "")} onChange={(e) => setResumeUsd(e.target.value)} aria-label="Nuovo limite di spesa per la ripresa" />
-                  </label>
-                  <span className="dim small">la spesa riparte da zero: conta solo il lavoro mancante</span>
+              {!ACTIVE.has(run.status) && (
+                <div className="again">
+                  <div className="again__row">
+                    {RESUMABLE.has(run.status) && (
+                      <button className="btn btn--primary" onClick={() => again("resume")}>
+                        ↺ Riprendi da dove si è fermato
+                      </button>
+                    )}
+                    <button className={RESUMABLE.has(run.status) ? "btn" : "btn btn--primary"} onClick={() => again("rerun")}>
+                      ↻ Riesegui da capo
+                    </button>
+                    <button className="btn" onClick={editAgain}>
+                      ✎ Modifica e riesegui
+                    </button>
+                    <label className="dim small">
+                      limite $ <input type="number" min="0" step="any" value={resumeUsd} placeholder={String(run.limits.max_usd ?? "")} onChange={(e) => setResumeUsd(e.target.value)} aria-label="Limite di spesa del nuovo run" />
+                    </label>
+                  </div>
+                  <ul className="again__help dim small">
+                    {RESUMABLE.has(run.status) && (
+                      <li>
+                        <b>Riprendi</b>: stessi input e stesso commit; i passi già completati vengono riusati senza nuove chiamate, si paga solo il lavoro mancante.
+                      </li>
+                    )}
+                    <li>
+                      <b>Riesegui da capo</b>: stessi input e limiti, sull'ultimo commit del progetto; tutti i passi vengono rifatti (spesa piena).
+                    </li>
+                    <li>
+                      <b>Modifica e riesegui</b>: apre «Nuovo run» con questi input e limiti già compilati, da cambiare prima di avviare.
+                    </li>
+                    {run.pipeline === "onboarding" && (
+                      <li>Un nuovo onboarding riscrive la conoscenza del progetto; la versione precedente di ogni file resta in data/knowledge-history.</li>
+                    )}
+                  </ul>
                 </div>
               )}
             </div>

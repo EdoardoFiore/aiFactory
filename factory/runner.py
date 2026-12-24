@@ -28,6 +28,10 @@ def new_run_id() -> str:
     return time.strftime("r%Y%m%d-%H%M%S-") + secrets.token_hex(4)
 
 
+RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches",
+                  "max_http_calls")
+
+
 class Runner:
     def __init__(self, db: DB, bus: EventBus, skills: SkillRegistry):
         self.db = db
@@ -76,11 +80,24 @@ class Runner:
         def _obj(v: Any) -> dict:
             return v if isinstance(v, dict) else json.loads(v or "{}")
         old_limits = _obj(old.get("limits"))
-        keep = {k: v for k, v in old_limits.items() if k in ("max_usd", "max_wall_minutes", "max_llm_calls",
-                                                              "max_web_searches", "max_web_fetches", "max_http_calls")}
+        keep = {k: v for k, v in old_limits.items() if k in RUN_LIMIT_KEYS}
         return await self.start(old["project_id"], old["pipeline"], _obj(old.get("inputs")),
                                 {**keep, **(limit_overrides or {})}, bool(old_limits.get("mock")),
                                 resume_from=rid)
+
+    async def rerun(self, rid: str, limit_overrides: dict[str, Any] | None = None) -> str:
+        """A new run of the same pipeline and inputs from scratch, on the project's current commit."""
+        old = self.db.get_run(rid)
+        if not old:
+            raise ValueError("no such run")
+        if old["status"] in ("queued", "running", "waiting"):
+            raise ValueError("il run è ancora in corso")
+        def _obj(v: Any) -> dict:
+            return v if isinstance(v, dict) else json.loads(v or "{}")
+        old_limits = _obj(old.get("limits"))
+        keep = {k: v for k, v in old_limits.items() if k in RUN_LIMIT_KEYS}
+        return await self.start(old["project_id"], old["pipeline"], _obj(old.get("inputs")),
+                                {**keep, **(limit_overrides or {})}, bool(old_limits.get("mock")))
 
     async def start(self, project_id: str | None, pipeline_name: str, inputs: dict[str, Any],
                     limit_overrides: dict[str, Any] | None = None, simulate: bool = False,

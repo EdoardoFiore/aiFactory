@@ -98,39 +98,63 @@ def detect_commands(root: Path, files: set[str]) -> dict[str, str]:
     return cmds
 
 
-def _modules(files: list[tuple[str, int]], max_files: int = 40, max_modules: int = 40) -> list[dict[str, Any]]:
+def _modules(files: list[tuple[str, int]], max_files: int = 40, max_modules: int = 60,
+             max_bytes: int = 250_000) -> list[dict[str, Any]]:
+    """Group files into modules an analyst can read: a folder with too many files or too many bytes is
+    split by subfolder, a flat one into consecutive parts; then the smallest neighbours are merged down
+    to max_modules (never past max_bytes)."""
     groups: dict[str, list[tuple[str, int]]] = defaultdict(list)
 
     def key_for(path: str, depth: int) -> str:
         parts = Path(path).parts[:-1]
         return "/".join(parts[:depth]) if parts else "(root)"
 
-    pending = [(f, s) for f, s in files]
     depth_of: dict[str, int] = {}
-    for f, s in pending:
+    for f, s in files:
         groups[key_for(f, 1)].append((f, s))
         depth_of[key_for(f, 1)] = 1
+
+    def too_big(items: list[tuple[str, int]]) -> bool:
+        return len(items) > max_files or sum(s for _, s in items) > max_bytes
+
     changed = True
     while changed:
         changed = False
         for k in list(groups):
             items = groups[k]
             d = depth_of.get(k, 1)
-            if len(items) > max_files and d < 4 and k != "(root)":
-                sub: dict[str, list] = defaultdict(list)
-                for f, s in items:
-                    nk = key_for(f, d + 1)
-                    sub[nk].append((f, s))
-                if len(sub) > 1:
-                    del groups[k]
-                    for nk, v in sub.items():
-                        groups[nk].extend(v)
-                        depth_of[nk] = d + 1
-                    changed = True
-    mods = [{"path": k, "files": [f for f, _ in v], "bytes": sum(s for _, s in v)} for k, v in groups.items()]
+            if not too_big(items) or d >= 6 or k == "(root)":
+                continue
+            sub: dict[str, list] = defaultdict(list)
+            for f, s in items:
+                sub[key_for(f, d + 1)].append((f, s))
+            if len(sub) == 1 and next(iter(sub)) == k:
+                continue  # all files sit directly in this folder: chunked below
+            del groups[k]  # one child folder only: descend into it (e.g. a/crates → a/crates/x)
+            for nk, v in sub.items():
+                groups[nk].extend(v)
+                depth_of[nk] = d + 1
+            changed = True
+    mods = []
+    for k, v in groups.items():
+        if not too_big(v):
+            mods.append({"path": k, "files": [f for f, _ in v], "bytes": sum(s for _, s in v)})
+            continue
+        # a flat folder too large for one analyst: consecutive parts, each within the limits
+        parts: list[list[tuple[str, int]]] = [[]]
+        for f, s in sorted(v):
+            cur = parts[-1]
+            if cur and (len(cur) >= max_files or sum(x for _, x in cur) + s > max_bytes):
+                parts.append([])
+            parts[-1].append((f, s))
+        for i, part in enumerate(parts, 1):
+            mods.append({"path": f"{k} [{i}/{len(parts)}]", "files": [f for f, _ in part],
+                         "bytes": sum(s for _, s in part)})
     mods.sort(key=lambda m: m["path"])
     while len(mods) > max_modules:  # merge the two smallest neighbours
         i = min(range(len(mods) - 1), key=lambda j: mods[j]["bytes"] + mods[j + 1]["bytes"])
+        if mods[i]["bytes"] + mods[i + 1]["bytes"] > max_bytes:
+            break  # more modules rather than modules too large to read
         a, b = mods[i], mods.pop(i + 1)
         a["path"] = f"{a['path']} + {b['path']}"
         a["files"] += b["files"]

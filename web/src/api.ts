@@ -427,6 +427,7 @@ export const api = {
     req<{ id: string }>("POST", "/api/runs", body),
   cancel: (id: string) => req<Json>("POST", `/api/runs/${id}/cancel`),
   resume: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/resume`, { limits }),
+  rerun: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/rerun`, { limits }),
   decide: (id: string, step_id: string, decision: "approve" | "reject", note?: string) =>
     req<Json>("POST", `/api/runs/${id}/decide`, { step_id, decision, note }),
   config: (name: string) => req<{ yaml: string; data: Json }>("GET", `/api/config/${name}`),

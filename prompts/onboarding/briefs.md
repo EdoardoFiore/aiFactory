@@ -18,10 +18,10 @@ Also write `agents_md`: an AGENTS.md for the repository root (for any coding age
 {% if a.docs and a.docs.agent_files %}The repository already has instructions for coding agents (below). Build `agents_md` on them:
 keep every rule that the code still supports, in the owner's wording where possible; add what is missing; never contradict them silently.
 
-{{ a.docs.agent_text | trunc(30000) }}
+{{ a.docs.agent_text }}
 {% endif %}
 ## PROJECT.md
-{{ a.project_md | trunc(60000) }}
+{{ a.project_md }}
 
 ## Commands
 {{ a.commands | tojson }}

@@ -10,8 +10,9 @@ Documentation inside this module (read it first, then check it against the code 
 {% for d in mdocs %}- {{ d }}
 {% endfor %}{% endif %}{% if a.docs and a.docs.agent_files %}
 The owner's instructions for coding agents (repository-wide rules; report where this module follows or breaks them):
-{{ a.docs.agent_text | trunc(8000) }}
+{{ a.docs.agent_text }}
 {% endif %}
 Read the files that matter most (entry points, public interfaces, configuration, the largest or most central files). Skim the rest with `search` and `list_dir`. Stay inside this module unless a fact outside decides how it works.
 
-Report facts you have seen in the code, with file paths. Mark anything inferred as inferred.
+Report facts you have seen in the code, with file paths. Mark anything inferred as inferred. List in
+`not_covered` the files or areas you did not read, so later steps know what the summary does not cover.

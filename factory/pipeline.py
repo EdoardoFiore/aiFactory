@@ -18,13 +18,13 @@ from . import repomap, sandbox, workspace
 from . import tools as T
 from .agent import run_agent
 from .budget import BudgetExceeded, RunBudget
-from .config import (PIPELINES_DIR, PROMPTS_DIR, limits_config, limits_for, load_yaml, mock_enabled, price_for, role_config,
+from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, limits_config, limits_for, load_yaml, mock_enabled, price_for, role_config,
                      role_models)
 from .db import DB
 from .events import EventBus
 from .llm import LLM
 from .skills import SkillRegistry
-from .templating import evaluate, render, render_file, render_value
+from .templating import evaluate, render, render_file, render_value, track_cuts
 
 if TYPE_CHECKING:
     from .runner import Runner
@@ -386,6 +386,21 @@ class RunContext:
             roots.append(self.ws)
         return roots
 
+    def write_file(self, path: Path, content: str) -> None:
+        """Write a run output. A knowledge file that changes keeps its previous version under
+        data/knowledge-history/<project>/<run id>/, so a new run never loses an earlier result."""
+        if self.kdir and path.is_file() and path.is_relative_to(self.kdir.resolve()):
+            try:
+                old = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                old = None
+            if old is not None and old != content:
+                keep = DATA_DIR / "knowledge-history" / self.kdir.name / self.run_id / path.relative_to(self.kdir.resolve())
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                keep.write_text(old, encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
     def safe_path(self, p: str, write: bool = True, repo: bool = False) -> Path:
         path = Path(p)
         if not path.is_absolute():
@@ -449,10 +464,16 @@ def build_system(ctx: RunContext, step: dict, tc: dict, role: str | None) -> tup
     return "\n\n".join(p.strip() for p in parts if p and p.strip()), skills
 
 
-def user_prompt(step: dict, tc: dict) -> str:
-    if step.get("prompt"):
-        return render_file(step["prompt"], tc)
-    return render(step.get("prompt_text", ""), tc)
+def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None) -> str:
+    """Render the step's prompt. Any `trunc` that cuts input is reported as a run warning."""
+    with track_cuts() as cuts:
+        text = render_file(step["prompt"], tc) if step.get("prompt") else render(step.get("prompt_text", ""), tc)
+    if cuts and ctx is not None:
+        lost = sum(c[1] for c in cuts)
+        ctx.bus.publish(ctx.run_id, "warning", sid,
+                        message=f"prompt input cut in {len(cuts)} place(s): {lost} characters not sent to the model "
+                                f"(limits {', '.join(str(c[0]) for c in cuts)})")
+    return text
 
 
 def _schema(step: dict) -> dict | None:
@@ -566,7 +587,7 @@ class Engine:
         if not role:
             raise StepFailed("llm step needs a role")
         system, _ = build_system(self.ctx, step, tc, role)
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": user_prompt(step, tc)}]
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user_prompt(step, tc, self.ctx, sid)}]
         schema = _schema(step)
         override = _model_override(step, tc, role)
         if schema:
@@ -616,7 +637,7 @@ class Engine:
         if override:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"escalated {role} to {override}")
         result = await run_agent(
-            ctx, role=role, system=system, user=user_prompt(step, tc), tctx=tctx, groups=groups,
+            ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
             max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
             soft_limit=int(ad.get("context_soft_limit_chars", 400000)),
         )
@@ -723,8 +744,7 @@ class Engine:
     async def h_write(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:
         path = self.ctx.safe_path(render(step["path"], tc).strip(), repo=bool(step.get("allow_repo_write")))
         content = render(step.get("content", ""), tc)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        self.ctx.write_file(path, content)
         self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"wrote {path}")
         return {"path": str(path), "chars": len(content)}
 
@@ -971,8 +991,7 @@ class Engine:
             p = (base / rel).resolve()
             if not p.is_relative_to(base):
                 continue
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(str(f.get(content_key, "")), encoding="utf-8")
+            self.ctx.write_file(p, str(f.get(content_key, "")))
             written.append(str(p))
         self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"wrote {len(written)} files under {base}")
         return {"written": written}

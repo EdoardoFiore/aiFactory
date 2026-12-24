@@ -9,6 +9,8 @@ export interface RunPreset {
   projectId?: string;
   simulate?: boolean;
   inputs?: Json;
+  /** limits of an earlier run, offered again ("Modifica e riesegui") */
+  limits?: Json;
 }
 
 export default function NewRunView(props: {
@@ -50,10 +52,11 @@ export default function NewRunView(props: {
     const d: Json = {};
     for (const i of p.inputs) if (i.default !== undefined) d[i.name] = i.default;
     for (const i of p.inputs) if (i.type === "connection" && d[i.name] === undefined && conns.length === 1) d[i.name] = conns[0].id;
-    if (props.preset?.pipeline === p.name && props.preset.inputs) Object.assign(d, props.preset.inputs);
+    const pr = props.preset?.pipeline === p.name ? props.preset : null;
+    if (pr?.inputs) Object.assign(d, pr.inputs);
     setInputs(d);
-    setLimits({});
-  }, [p?.name]);
+    setLimits(pr?.limits ? { ...pr.limits } : {});
+  }, [p?.name, props.preset]);
 
   const missing = useMemo(
     () => (p ? p.inputs.filter((i) => i.required && (inputs[i.name] === undefined || inputs[i.name] === "")) : []),

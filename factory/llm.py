@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import mock
 from .budget import BudgetExceeded
-from .config import limits_config, mock_enabled, price_for, role_config, route_model
+from .config import limits_config, mock_enabled, model_limits, price_for, role_config, route_model
 
 if TYPE_CHECKING:
     from .pipeline import RunContext
@@ -43,6 +43,14 @@ def _semaphore() -> asyncio.Semaphore:
     return _sem
 
 
+class OutputTruncated(RuntimeError):
+    """The reply was cut at the model's maximum output: never use it as if it were complete."""
+
+
+class PromptTooLarge(ValueError):
+    """No model of the role can hold the whole prompt."""
+
+
 @dataclass
 class LLMResult:
     text: str
@@ -52,6 +60,7 @@ class LLMResult:
     tokens_out: int = 0
     cached_in: int = 0
     cost: float = 0.0
+    finish: str = "stop"
 
     @property
     def message(self) -> dict[str, Any]:
@@ -145,7 +154,7 @@ class LLM:
         for fb in rc.get("fallback") or []:
             if fb not in models:
                 models.append(fb)
-        return models, dict(rc.get("params") or {}), int(rc.get("max_tokens", 16000))
+        return models, dict(rc.get("params") or {}), int(rc.get("max_tokens", 32000))
 
     async def call(self, role: str, messages: list[dict], *, tools: list[dict] | None = None,
                    max_tokens: int | None = None, step_id: str | None = None,
@@ -154,6 +163,37 @@ class LLM:
         models, params, default_max = self.resolve(role, model_override)
         max_tokens = max_tokens or default_max
         is_mock = mock_enabled() or bool(ctx.limits.get("mock")) or models[0].startswith("mock/")
+        if not is_mock:
+            # a model whose context cannot hold the whole prompt is skipped, never fed a cut prompt
+            need = int(_chars(messages) / 3.0) + max_tokens
+            fit = [m for m in models if model_limits(m)["context"] >= need]
+            if not fit:
+                raise PromptTooLarge(
+                    f"the prompt (~{need // 1000}k tokens with the reply) exceeds the context of every model "
+                    f"for role {role} ({', '.join(models)}): split the input or give the role a larger model")
+            if fit != models:
+                ctx.bus.publish(ctx.run_id, "warning", step_id,
+                                message=f"{', '.join(m for m in models if m not in fit)}: context too small for "
+                                        f"this prompt (~{need // 1000}k tokens), using {fit[0]}")
+            models = fit
+        while True:
+            res = await self._call_once(role, models, messages, tools, max_tokens, params, step_id, is_mock, _schema)
+            if res.finish != "length":
+                return res
+            top = model_limits(res.model.removeprefix("mock:"))["output"]
+            if max_tokens >= top:
+                raise OutputTruncated(
+                    f"{res.model} stopped at its maximum output ({top} tokens) before finishing: "
+                    "the step is failed instead of keeping a partial result; split the work into smaller steps")
+            new = min(top, max_tokens * 2)
+            ctx.bus.publish(ctx.run_id, "warning", step_id,
+                            message=f"{res.model}: reply cut at {max_tokens} tokens, retrying with {new}")
+            max_tokens = new
+
+    async def _call_once(self, role: str, models: list[str], messages: list[dict], tools: list[dict] | None,
+                         max_tokens: int, params: dict, step_id: str | None, is_mock: bool,
+                         _schema: dict | None) -> LLMResult:
+        ctx = self.ctx
 
         est = estimate_cost(models[0], messages, max_tokens)
         await ctx.budget.gate(est)
@@ -170,7 +210,8 @@ class LLM:
                 model = f"mock:{models[0]}"
                 p = price_for(models[0])
                 cost = ((r["tokens_in"] * p[0] + r["tokens_out"] * p[1]) / 1e6) if p else 0.0
-                res = LLMResult(r["text"], r["tool_calls"], model, r["tokens_in"], r["tokens_out"], 0, cost)
+                res = LLMResult(r["text"], r["tool_calls"], model, r["tokens_in"], r["tokens_out"], 0, cost,
+                                r.get("finish", "stop"))
             else:
                 res = await self._real_call(role, models, messages, tools, max_tokens, params, step_id)
         finally:
@@ -209,7 +250,7 @@ class LLM:
                 async with _semaphore():
                     resp = await litellm.acompletion(
                         model=route_model(model), messages=messages, max_tokens=max_tokens,
-                        num_retries=2, timeout=900, **kwargs,
+                        num_retries=2, timeout=max(900, max_tokens // 25), **kwargs,
                     )
             except BudgetExceeded:
                 raise
@@ -239,7 +280,10 @@ class LLM:
                 self._warned_price.add(model)
                 ctx.bus.publish(ctx.run_id, "warning", step_id,
                                 message=f"no price for {model}: add it under prices in config/models.yaml")
-            return LLMResult(text, tcs, model, tin, tout, cached, cost)
+            finish = str(getattr(resp.choices[0], "finish_reason", None) or "stop")
+            if finish == "max_tokens":
+                finish = "length"
+            return LLMResult(text, tcs, model, tin, tout, cached, cost, finish)
         raise RuntimeError(f"all models failed for role {role}: {last_err}")
 
     async def call_json(self, role: str, messages: list[dict], schema: dict, **kw: Any) -> tuple[Any, LLMResult]:

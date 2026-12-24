@@ -609,3 +609,9 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .tag--ai { color: var(--accent2, #b48ead); border-color: currentColor; margin-left: 4px; }
 .ainote { border-left: 2px solid var(--accent2, #b48ead); padding-left: 8px; margin: 6px 0; }
 .ainote ul { margin: 4px 0; padding-left: 1.2em; }
+
+.again { margin-top: 8px; }
+.again__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.again__row input { width: 6em; }
+.again__help { margin: 6px 0 0; padding-left: 1.2em; }
+.again__help li { margin: 2px 0; }

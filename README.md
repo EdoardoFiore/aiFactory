@@ -247,7 +247,7 @@ worktree, so the repository is not touched.
 - Stacks that install dependencies inside the project folder (Node, PHP) run their component
   commands with network (`bridge`), installing at the start of the test command.
 
-## Limits, and resuming a stopped run
+## Limits, and running a pipeline again
 
 Each pipeline's definition is read to tell what it can use (`pipeline_uses`): models, the project
 sandbox, the web, third-party APIs, your approvals, code changes — always, only under a condition or
@@ -267,6 +267,35 @@ da dove si è fermato** (Run view) starts a new run of the same pipeline on the 
 key matches are marked `reused` (↺) and cost nothing, so the new budget pays only for the missing work.
 Failed steps, steps with side effects (`write`, `write_files`, `commit`) and pipelines that change code
 (`workspace: write`) always run again.
+
+Every finished run (Run view, under its cost) offers the ways to run it again, each explained there:
+
+| Button | Commit | Steps | Use it to |
+|---|---|---|---|
+| ↺ Riprendi da dove si è fermato (stopped runs only) | the old run's | completed ones reused | finish a run stopped by budget, error, cancel or restart |
+| ↻ Riesegui da capo | the project's current one | all done again | refresh a result after the code or the prompts changed |
+| ✎ Modifica e riesegui | the project's current one | all done again | change inputs or limits first (opens **Nuovo run** pre-filled) |
+
+The `limite $` field next to them sets the new run's budget. To redo the onboarding of a project:
+**1 Run** → its last onboarding → **↻ Riesegui da capo** (or **4 Progetti** → *Avvia onboarding*). A run that
+rewrites the project knowledge keeps the previous version of every file it changes under
+`data/knowledge-history/<project>/<run id>/`.
+
+## Results are complete or the step fails
+
+No step keeps half a result, and no input is cut silently:
+
+- **Output.** `max_tokens` is only the first cap. A reply the provider cut at the cap is retried with a
+  doubled cap up to the model's maximum (`model_limits` in `config/models.yaml`); a reply still cut at the
+  maximum fails the step (`OutputTruncated`) instead of being saved. Each retry is a run warning.
+- **Context.** Before each call the prompt is measured: a model whose context cannot hold it is skipped
+  for the next fallback, and if none can, the step fails (`PromptTooLarge`) rather than sending part of it.
+- **Input.** Onboarding passes its evidence (module summaries, docs, PROJECT.md) whole. Where a prompt
+  still uses `trunc` (previews such as test logs), every cut is reported as a run warning with the
+  number of characters left out.
+- **Coverage.** Repository folders too large for one analyst are split by subfolder, flat ones into
+  consecutive parts (`[1/3]`), so every file belongs to a module that can be read; each module summary
+  lists in `not_covered` what its analyst did not read, and the cross-check takes it into account.
 
 ## Onboarding reads the docs the repository already has
 

@@ -122,8 +122,28 @@ async def test_resume_reuses_completed_steps(sample_repo):
     assert r3["status"] == "done", r3["error"]
     assert r3["cost_usd"] == 0
     s3 = {s["step_id"]: s["status"] for s in db.list_steps(third)}
-    assert s3["project_md"] == "reused" and s3["briefs"] == "reused"
+    assert s3["project_md"] == "reused" and s3["finish.briefs"] == "reused"
     assert any(k.startswith("modules[") and v == "reused" for k, v in s3.items())
+
+
+async def test_rerun_starts_from_scratch_and_keeps_previous_knowledge(sample_repo):
+    from factory.config import DATA_DIR
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {})
+    assert run["status"] == "done", run["error"]
+    _, bus, runner = make_runner()
+    kdir = runner.knowledge_dir(db.get_project(run["project_id"]))
+    (kdir / "PROJECT.md").write_text("an earlier version\n")
+    q = bus.subscribe(None)
+    new = await runner.rerun(rid)
+    await _wait(q, runner, new)
+    again = db.get_run(new)
+    assert again["status"] == "done", again["error"]
+    assert again["pipeline"] == "onboarding" and again["inputs"] == run["inputs"]
+    assert "resume_from" not in again["limits"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(new)}
+    assert "reused" not in steps.values()                      # every step done again
+    kept = DATA_DIR / "knowledge-history" / kdir.name / new / "PROJECT.md"
+    assert kept.read_text() == "an earlier version\n"          # the overwritten file is kept
 
 
 async def test_resume_refuses_code_writing_runs(sample_repo):

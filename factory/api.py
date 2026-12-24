@@ -463,6 +463,15 @@ async def resume_run(rid: str, body: ResumeIn) -> dict:
     return {"id": new}
 
 
+@app.post("/api/runs/{rid}/rerun")
+async def rerun_run(rid: str, body: ResumeIn) -> dict:
+    try:
+        new = await S.runner.rerun(rid, body.limits)
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e)) from e
+    return {"id": new}
+
+
 @app.post("/api/runs/{rid}/cancel")
 def cancel(rid: str) -> dict:
     return {"ok": S.runner.cancel(rid)}

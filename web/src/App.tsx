@@ -259,6 +259,10 @@ export default function App() {
             selected={selected}
             onSelect={setSelected}
             onNew={() => setView("new")}
+            onEdit={(pr) => {
+              setPreset(pr);
+              setView("new");
+            }}
             refreshRuns={refreshRuns}
             notify={notify}
             empty={<GettingStarted items={steps} onTour={() => setTour(true)} />}

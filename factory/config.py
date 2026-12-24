@@ -75,6 +75,18 @@ def role_models() -> dict[str, str]:
     return out
 
 
+DEFAULT_MODEL_LIMITS = {"output": 32000, "context": 128000}
+
+
+def model_limits(model: str) -> dict[str, int]:
+    """Maximum output and context tokens of a model (config/models.yaml → model_limits)."""
+    cfg = models_config().get("model_limits", {})
+    out = dict(DEFAULT_MODEL_LIMITS)
+    out.update({k: int(v) for k, v in (cfg.get("default") or {}).items()})
+    out.update({k: int(v) for k, v in (cfg.get(model) or {}).items()})
+    return out
+
+
 def price_for(model: str) -> tuple[float, float, float] | None:
     p = models_config().get("prices", {}).get(model)
     if not p:

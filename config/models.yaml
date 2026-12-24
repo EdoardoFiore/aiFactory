@@ -6,7 +6,9 @@
 #   fallback:  tried in order when the primary fails (rate limit, outage, provider error)
 #   escalate:  ladder used by steps that set escalation_level (builder: Haiku → Sonnet → Opus)
 #   params:    extra provider params passed through LiteLLM (e.g. reasoning_effort)
-#   max_tokens: output cap per call
+#   max_tokens: first output cap per call. It is not a quality limit: a reply cut by the cap is
+#               retried with a larger one up to the model's maximum (model_limits below), and a step
+#               whose reply is still cut fails instead of keeping half a result.
 
 # Run every call through the offline mock provider (no API cost). FACTORY_MOCK=1 does the same.
 mock_all: false
@@ -90,6 +92,19 @@ roles:
     model: anthropic/claude-opus-5-5
     params: {reasoning_effort: high}
     max_tokens: 32000
+
+# Maximum output and context tokens per model: used to raise a cut reply's cap and to skip a model
+# whose context cannot hold the prompt. Verify non-Anthropic values: providers change them.
+model_limits:
+  default: {output: 32000, context: 128000}
+  anthropic/claude-fable-5-2: {output: 128000, context: 1000000}
+  anthropic/claude-opus-5-5: {output: 128000, context: 1000000}
+  anthropic/claude-sonnet-5-5: {output: 128000, context: 1000000}
+  anthropic/claude-haiku-5-5: {output: 64000, context: 1000000}
+  gemini/gemini-3.1-pro-preview: {output: 65536, context: 1000000}
+  gemini/gemini-3.8-flash: {output: 65536, context: 1000000}
+  deepseek/deepseek-v4-pro: {output: 64000, context: 128000}
+  deepseek/deepseek-v4.1-flash: {output: 64000, context: 128000}
 
 # USD per 1M tokens: [input, output, cached_input_read]. Used for cost accounting and estimates.
 # Anthropic prices from the official table (Haiku 5.5: prompts up to 100K tokens).
