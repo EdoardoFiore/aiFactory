@@ -44,6 +44,15 @@ async def respond(role: str, messages: list[dict], tools: list[dict] | None,
     await asyncio.sleep(random.uniform(0.15, 0.6))
     if role == "assistant" and tools:
         return _assistant(messages)
+    if role == "detector" and schema:
+        prompt = " ".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
+        mk = "### `Makefile`" in prompt
+        obj = {"sandbox_image": "python:3.12-slim", "install_command": "pip install -q -e . pytest",
+               "test_command": "make test" if mk else "pytest -q", "lint_command": "", "typecheck_command": "",
+               "components": [], "confidence": "medium", "notes": ["simulated proposal"],
+               "evidence": [{"field": "test_command", "file": "Makefile" if mk else "pyproject.toml",
+                             "why": "simulated"}]}
+        return {"text": json.dumps(obj), "tool_calls": [], "tokens_in": _chars(messages) // 4 + 50, "tokens_out": 120}
     tool_turns = sum(1 for m in messages if m.get("role") == "tool")
     tool_calls: list[dict] = []
     text = ""

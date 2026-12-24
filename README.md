@@ -225,6 +225,13 @@ worktree, so the repository is not touched.
   secret or another CI context is skipped and listed in the notes. Without a CI, the manifests
   (requirements, pyproject, lockfiles) give a standard install. Linters used by the suggested checks
   but installed in another job are added.
+- **When the rules find nothing.** If no test command is found, «Rileva dal repository» asks a small
+  model (role `detector`, Claude Haiku 5.5 with a DeepSeek fallback, capped at $0.05) as a tracked job.
+  It reads the build files (Makefile, justfile, tox, package.json, Cargo.toml, go.mod…), any CI
+  (Jenkins, CircleCI, Azure, Travis, Bitbucket…), agent instructions and the README, and proposes the
+  same settings, each with the file it comes from. Images, folders and components are validated,
+  sources that do not exist are flagged, and the result is cached per commit. The proposal is marked
+  «AI» in the panel and is never saved by itself.
 - **Install once, test offline.** The install command runs with network, as root, on a writable copy
   of the repository (CI scripts often write files next to the code); the copy is deleted and the
   container is committed as `aifactory-prep:<hash>`. The hash

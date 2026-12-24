@@ -26,16 +26,24 @@ IMAGE_TOUCHED: dict[str, float] = {}   # prepared image → last time a command 
 _LOCK_FD: int | None = None
 
 
-def acquire_server_lock() -> None:
+def acquire_server_lock(wait_s: float = 30) -> None:
     """One server per data directory: a second one would treat the first one's containers and
-    worktrees as leftovers. Raises RuntimeError when another server holds the lock."""
+    worktrees as leftovers. Waits up to `wait_s` (a restart: the old server is still cleaning up),
+    then raises RuntimeError if another server still holds the lock."""
     global _LOCK_FD
     import fcntl
+    import time
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     fd = os.open(DATA_DIR / ".server.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    deadline = time.time() + wait_s
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.time() < deadline:
+                time.sleep(0.5)
+                continue
         os.close(fd)
         raise RuntimeError(f"un altro server aiFactory sta già usando {DATA_DIR}: fermalo prima di avviarne un "
                            "secondo (o usa un'altra cartella dati con FACTORY_DATA)") from None

@@ -10,7 +10,7 @@ const STATUS: Record<string, [string, string]> = {
   interrupted: ["!", "interrotta dal riavvio del server"],
 };
 
-export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox" };
+export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox", detect: "rilevazione AI" };
 
 export function JobStatus({ s }: { s: string }) {
   const [g, l] = STATUS[s] || ["?", s];
@@ -88,6 +88,9 @@ export function JobCard(props: { id: string; full?: boolean; onClose?: () => voi
           )}
         </div>
       ))}
+      {job.kind === "detect" && job.status === "done" && (
+        <div className="ok small">Proposte pronte nel riquadro «Rilevato dal repository»: controllale prima di salvarle.</div>
+      )}
       {job.result?.project_id && job.kind === "clone" && <div className="ok small">Progetto «{job.result.name}» registrato in {job.result.path}</div>}
       {job.error && job.status !== "done" && <pre className="jobcard__log bad">{job.error.slice(-1500)}</pre>}
     </div>

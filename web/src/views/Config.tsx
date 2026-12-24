@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, usd, type Detection, type FactoryState, type Json, type Pipeline, type Project, type Skill } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type Pipeline, type Project, type Skill } from "../api";
 import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
@@ -28,6 +28,15 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
   const p = props.projects.find((x) => x.id === sel) || props.projects[0];
   const pjobs = useJobs({ project_id: p?.id, limit: 1 });
   const job = pjobs[0] && (pjobs[0].status === "running" || Date.now() / 1000 - (pjobs[0].finished || 0) < 1800) ? pjobs[0] : null;
+  const applied = useRef<string | null>(null);
+  // the AI detection job finished: merge its proposal into the panel (rules first, the model fills gaps)
+  useEffect(() => {
+    if (!job || job.kind !== "detect" || job.status !== "done" || !job.result || applied.current === job.id) return;
+    applied.current = job.id;
+    setDet((d) => (d ? withAi(d, job) : d));
+    setDetAsked(true);
+    setTimeout(() => document.querySelector(".detect")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  }, [job?.id, job?.status, !!det]);
 
   useEffect(() => {
     if (p) setSettings(p.settings || {});
@@ -87,6 +96,7 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
               <div className="detect">
                 <div className="detect__head">
                   <b>Rilevato dal repository</b>
+                  {det.ai && <span className="tag tag--ai">con AI</span>}
                   <button type="button" className="linklike small" onClick={() => { setDet(null); setDetAsked(false); }}>chiudi</button>
                   <span className="dim small">{det.components.map((c) => `${c.language} (${c.where.slice(0, 2).join(", ")})`).join(" · ") || "stack non riconosciuto"}</span>
                 </div>
@@ -97,7 +107,8 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
                         const st = detDiff(det, settings)[k];
                         return (
                           <li key={k} className={st === "same" ? "detect__same" : ""}>
-                            <span className="dim">{l}:</span> <DetMark s={st} />{" "}
+                            <span className="dim">{l}:</span> <DetMark s={st} />
+                            {det.ai?.fields.includes(k) && <span className="tag tag--ai" title="proposto dal modello: verificalo">AI</span>}{" "}
                             {String(det.suggestions[k]).includes("\n") ? <pre className="code small">{det.suggestions[k]}</pre> : <code>{det.suggestions[k]}</code>}
                           </li>
                         );
@@ -115,6 +126,7 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
                       </div>
                     ))}
                     {det.evidence.length > 0 && <p className="dim small">Da: {det.evidence.join("; ")}.</p>}
+                    {det.ai && <AiNote ai={det.ai} />}
                   </>
                 ) : (
                   <p className="small">Nessun comando riconosciuto: compila i campi a mano o lascia fare all'onboarding.</p>
@@ -164,6 +176,17 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
                     const d = await api.detectProject(p.id);
                     setDet(d);
                     setDetAsked(true);
+                    if (!d.suggestions.test_command) {
+                      // the rules found no test command: a small model reads build files, CI and docs
+                      try {
+                        await api.detectAi(p.id);
+                        applied.current = null;
+                        props.notify("Le regole non trovano un comando di test: lo chiedo a un modello piccolo (pochi centesimi), segui l'attività qui sotto", "info");
+                      } catch (e) {
+                        props.notify(`Nessun comando di test rilevato. ${String(e).replace(/^Error:\s*/, "")}`, "warn");
+                      }
+                      return;
+                    }
                     const diff = Object.values(detDiff(d, settings)).filter((v) => v !== "same").length;
                     props.notify(diff ? `Rilevato: ${diff} valori nuovi o diversi, vedi il riquadro in alto` : "Rilevato: le impostazioni corrispondono già al repository", diff ? "ok" : "info");
                     document.querySelector(".detect")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -212,6 +235,48 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
           </form>
         )}
       </Pane>
+    </div>
+  );
+}
+
+/** Merge an AI detection job result into the rule-based detection: rules win where they found a value. */
+function withAi(d: Detection, job: Job): Detection {
+  const r = job.result as Json;
+  const s = r.suggestions || {};
+  const fields = Object.keys(s).filter((k) => k !== "components" && !d.suggestions[k]);
+  const have = new Set(((d.suggestions.components as Json[]) || []).map((c) => c.name));
+  const comps = [...((d.suggestions.components as Json[]) || []), ...((s.components as Json[]) || []).filter((c) => !have.has(c.name))];
+  const sug: Json = { ...d.suggestions };
+  for (const k of fields) sug[k] = s[k];
+  if (comps.length) sug.components = comps;
+  const ai: DetectionAI = { model: r.model, confidence: r.confidence, cost_usd: r.cost_usd, cached: r.cached, fields,
+    evidence: r.evidence || [], notes: r.notes || [] };
+  return { ...d, suggestions: sug, ai };
+}
+
+const CONF: Record<string, string> = { low: "bassa", medium: "media", high: "alta" };
+
+function AiNote({ ai }: { ai: DetectionAI }) {
+  return (
+    <div className="ainote small">
+      <p className={ai.confidence === "low" ? "warn" : ""}>
+        Le regole non bastavano: {ai.fields.length ? `${ai.fields.length} valori` : "nessun valore"} proposti da{" "}
+        <code>{ai.model}</code> · confidenza {CONF[ai.confidence] || ai.confidence} ·{" "}
+        {ai.cached ? "dalla cache (stesso commit)" : usd(ai.cost_usd, 4)}. Controlla i comandi prima di salvarli: girano
+        comunque solo nella sandbox.
+      </p>
+      {ai.evidence.length > 0 && (
+        <ul className="dim">
+          {ai.evidence.map((e, i) => (
+            <li key={i} className={e.found ? "" : "warn"}>
+              {e.field} ← <code>{e.file}</code>{e.found ? "" : " (file non trovato)"}: {e.why}
+            </li>
+          ))}
+        </ul>
+      )}
+      {ai.notes.map((n) => (
+        <p key={n} className="dim">{n}</p>
+      ))}
     </div>
   );
 }

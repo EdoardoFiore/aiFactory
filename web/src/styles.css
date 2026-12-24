@@ -605,3 +605,7 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 
 .maint { list-style: none; padding: 0; display: grid; gap: 6px; }
 .maint ul { list-style: none; padding-left: 1.2em; margin: 2px 0 0; }
+
+.tag--ai { color: var(--accent2, #b48ead); border-color: currentColor; margin-left: 4px; }
+.ainote { border-left: 2px solid var(--accent2, #b48ead); padding-left: 8px; margin: 6px 0; }
+.ainote ul { margin: 4px 0; padding-left: 1.2em; }

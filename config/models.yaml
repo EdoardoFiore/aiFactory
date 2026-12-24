@@ -58,6 +58,11 @@ roles:
     fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-5]
   researcher:
     model: anthropic/claude-sonnet-5-5
+  detector:             # sandbox settings when the rule-based detection finds no test command
+    model: anthropic/claude-haiku-5-5
+    fallback: [deepseek/deepseek-v4.1-flash]
+    params: {reasoning_effort: low}
+    max_tokens: 3000
   assistant:            # setup assistant in the panel: tool use, short turns
     model: anthropic/claude-sonnet-5-5
     fallback: [anthropic/claude-haiku-5-5, gemini/gemini-3.1-pro-preview]

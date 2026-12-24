@@ -213,6 +213,36 @@ def project_settings(pid: str, body: SettingsIn) -> dict:
     return S.db.get_project(pid)
 
 
+@app.post("/api/projects/{pid}/detect/ai")
+async def project_detect_ai(pid: str) -> dict:
+    """The rules found no test command: a small model reads build files, CI, docs and proposes settings.
+    A tracked job; the proposal is its result (never saved by itself)."""
+    from . import detect_ai
+    from .detect import detect
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    if any(j["kind"] == "detect" for j in S.jobs.list(5, pid, active=True)):
+        raise HTTPException(409, "la rilevazione con AI è già in corso per questo progetto")
+    if not C.mock_enabled():
+        keys = C.provider_keys()
+        rc = C.role_config(detect_ai.ROLE)
+        models = [rc["model"], *(rc.get("fallback") or [])]
+        if not any(keys.get(C.route_model(m).split("/")[0]) for m in models):
+            raise HTTPException(400, "nessuna chiave API per il modello della rilevazione: aggiungila in "
+                                     "Impostazioni → Chiavi API")
+
+    async def work(job: Any) -> dict:
+        static = await asyncio.to_thread(detect, proj["path"])
+        out = await detect_ai.ask(S.db, proj, static, job)
+        n = len([k for k in out["suggestions"] if k != "components"]) + len(out["suggestions"].get("components") or [])
+        job.step(f"{n} valori proposti · confidenza {out['confidence']} · "
+                 + ("dalla cache" if out.get("cached") else f"${out['cost_usd']:.4f}"))
+        return out
+
+    return S.jobs.start("detect", f"Rileva con AI · {proj['name']}", work, project_id=pid)
+
+
 @app.get("/api/projects/{pid}/detect")
 def project_detect(pid: str) -> dict:
     """Suggested settings read from the repository (CI workflows and manifests), with their evidence."""
