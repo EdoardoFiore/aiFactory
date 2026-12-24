@@ -40,6 +40,7 @@ async def run_agent(ctx: "RunContext", *, role: str, system: str, user: str, tct
         if not final_schema:
             return res_text
         text = res_text
+        last = None
         for attempt in range(2):
             try:
                 obj = parse_json(text)
@@ -47,14 +48,17 @@ async def run_agent(ctx: "RunContext", *, role: str, system: str, user: str, tct
                 return obj
             except Exception as e:
                 if attempt == 1:
-                    raise ValueError(f"agent final reply is not valid JSON: {e}") from e
+                    # the task (system + request) and the broken answer go once to a stronger model;
+                    # the tool transcript stays out: the facts the agent found are in its answer
+                    obj, _ = await ctx.llm.repair_json(role, messages[:2], last, e, final_schema, step_id)
+                    return obj
                 messages.append({"role": "user", "content":
                                  f"Your final reply is not valid against the schema: {str(e)[:400]}. "
                                  "Reply with only the corrected JSON object."})
                 r = await ctx.llm.call(role, messages, tools=specs, step_id=step_id,
                                        model_override=model_override, _schema=final_schema)
                 messages.append(r.message)
-                text = r.text
+                text, last = r.text, r
         raise AssertionError("unreachable")
 
     for i in range(max_steps):

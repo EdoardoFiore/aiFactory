@@ -215,14 +215,23 @@ async def t_search(ctx: ToolContext, pattern: str, path: str = ".", glob: str | 
             args += ["--glob", glob]
         args.append(str(root))
         from . import procs
-        proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err, timed_out = await procs.communicate(proc, 60)
-        if timed_out:
-            raise ToolError("search timed out: use a narrower pattern or glob")
-        if proc.returncode not in (0, 1):
-            raise ToolError(err.decode()[:500])
-        lines = out.decode("utf-8", "replace").splitlines()
         base = str(ctx.ws.resolve()) + os.sep if ctx.ws else ""
+        for attempt in range(2):
+            proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err, timed_out = await procs.communicate(proc, 60)
+            if timed_out:
+                raise ToolError("search timed out: use a narrower pattern or glob")
+            msg = err.decode("utf-8", "replace")
+            # look-around and backreferences need the PCRE2 engine: switch to it instead of failing
+            if proc.returncode == 2 and attempt == 0 and "--pcre2" in msg and "regex parse error" in msg:
+                args.insert(1, "--pcre2")
+                continue
+            break
+        if proc.returncode not in (0, 1):
+            if base:
+                msg = msg.replace(base, "").replace(base.rstrip(os.sep), ".")
+            raise ToolError(msg[:500])
+        lines = out.decode("utf-8", "replace").splitlines()
         lines = [ln[len(base):] if base and ln.startswith(base) else ln for ln in lines]
     else:
         rx = re.compile(pattern, re.I if ignore_case else 0)

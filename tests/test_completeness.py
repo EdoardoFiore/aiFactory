@@ -123,3 +123,54 @@ async def test_run_rejects_unknown_output_style():
     _, _, runner = make_runner()
     with pytest.raises(ValueError, match="output_style"):
         await runner.start(None, "research", {"topic": "x"}, {"output_style": "poetic"})
+
+
+async def test_search_accepts_look_around_and_hides_host_paths(tmp_path):
+    from factory import tools as T
+    (tmp_path / "v.js").write_text("a = `${escapeHtml(x)}`\nb = `${name}`\n")
+    ctx = T.ToolContext(ws=tmp_path)
+    out = await T.t_search(ctx, r"\$\{(?!escapeHtml)")
+    assert "v.js:2:" in out and "v.js:1:" not in out
+    with pytest.raises(T.ToolError) as e:
+        await T.t_search(ctx, "x", path="missing")
+    assert str(tmp_path) not in str(e.value)
+
+
+def _scripted(monkeypatch, replies):
+    """mock provider answering with the given texts in order; records the model of each call"""
+    calls = []
+
+    async def respond(role, messages, tools, schema, **kw):
+        calls.append(role)
+        return {"text": replies[len(calls) - 1], "tool_calls": [], "tokens_in": 10, "tokens_out": 5}
+    monkeypatch.setattr(mock, "respond", respond)
+    return calls
+
+
+SCHEMA = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+
+
+async def test_invalid_reply_is_fixed_once_by_a_stronger_model(monkeypatch):
+    calls = _scripted(monkeypatch, ["not json", '{"y": 1}', '{"x": 3}'])
+    llm, bus = _llm()
+    obj, res = await llm.call_json("summarizer", [{"role": "user", "content": "give x"}], SCHEMA)
+    assert obj == {"x": 3} and len(calls) == 3
+    starts = [e[2]["model"] for e in bus.events if e[0] == "llm_start"]
+    assert starts == ["anthropic/claude-haiku-5-5"] * 2 + ["anthropic/claude-sonnet-5-5"]
+    assert any("asking anthropic/claude-sonnet-5-5 once" in e[2].get("message", "") for e in bus.events)
+
+
+async def test_repair_is_not_retried_further(monkeypatch):
+    calls = _scripted(monkeypatch, ["bad", "bad", "still bad", "never asked"])
+    llm, _ = _llm()
+    with pytest.raises(ValueError, match="not retried further"):
+        await llm.call_json("summarizer", [{"role": "user", "content": "give x"}], SCHEMA)
+    assert len(calls) == 3                              # cheap twice, stronger once, then stop
+
+
+async def test_strongest_model_is_not_escalated(monkeypatch):
+    calls = _scripted(monkeypatch, ["bad", "bad", "x"])
+    llm, _ = _llm()
+    with pytest.raises(ValueError, match="no stronger model"):
+        await llm.call_json("planner", [{"role": "user", "content": "give x"}], SCHEMA)  # Opus
+    assert len(calls) == 2

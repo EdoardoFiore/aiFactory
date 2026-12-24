@@ -93,6 +93,17 @@ roles:
     params: {reasoning_effort: high}
     max_tokens: 32000
 
+# A reply a model could not make valid in two tries (e.g. JSON not matching the step's schema) goes ONCE
+# to the stronger model listed here, with the task, the broken reply and the error, only to fix it. If that
+# fails too the step fails: nothing is retried further. A model not listed is never escalated.
+repair:
+  anthropic/claude-haiku-5-5: anthropic/claude-sonnet-5-5
+  deepseek/deepseek-v4.1-flash: anthropic/claude-sonnet-5-5
+  deepseek/deepseek-v4-pro: anthropic/claude-sonnet-5-5
+  gemini/gemini-3.8-flash: anthropic/claude-sonnet-5-5
+  gemini/gemini-3.1-pro-preview: anthropic/claude-opus-5-5
+  anthropic/claude-sonnet-5-5: anthropic/claude-opus-5-5
+
 # Maximum output and context tokens per model: used to raise a cut reply's cap and to skip a model
 # whose context cannot hold the prompt. Verify non-Anthropic values: providers change them.
 model_limits:

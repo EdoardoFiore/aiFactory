@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import mock
 from .budget import BudgetExceeded
-from .config import limits_config, mock_enabled, model_limits, price_for, role_config, route_model
+from .config import limits_config, mock_enabled, model_limits, models_config, price_for, role_config, route_model
 
 if TYPE_CHECKING:
     from .pipeline import RunContext
@@ -172,9 +172,15 @@ class LLM:
                     f"the prompt (~{need // 1000}k tokens with the reply) exceeds the context of every model "
                     f"for role {role} ({', '.join(models)}): split the input or give the role a larger model")
             if fit != models:
-                ctx.bus.publish(ctx.run_id, "warning", step_id,
-                                message=f"{', '.join(m for m in models if m not in fit)}: context too small for "
-                                        f"this prompt (~{need // 1000}k tokens), using {fit[0]}")
+                dropped = ", ".join(m for m in models if m not in fit)
+                if fit[0] != models[0]:  # the role's own model cannot take it: worth a warning
+                    ctx.bus.publish(ctx.run_id, "warning", step_id,
+                                    message=f"{dropped}: context too small for this prompt (~{need // 1000}k "
+                                            f"tokens), using {fit[0]}")
+                else:  # only a fallback is out of the running for this call
+                    ctx.bus.publish(ctx.run_id, "log", step_id,
+                                    message=f"fallback {dropped} skipped for this call: its context cannot hold "
+                                            f"the prompt (~{need // 1000}k tokens)")
             models = fit
         while True:
             res = await self._call_once(role, models, messages, tools, max_tokens, params, step_id, is_mock, _schema)
@@ -286,6 +292,31 @@ class LLM:
             return LLMResult(text, tcs, model, tin, tout, cached, cost, finish)
         raise RuntimeError(f"all models failed for role {role}: {last_err}")
 
+    async def repair_json(self, role: str, task: list[dict], bad: LLMResult, error: Exception, schema: dict,
+                          step_id: str | None) -> tuple[Any, LLMResult]:
+        """A model failed twice to give a valid reply: one stronger model (models.yaml → repair) gets the task,
+        the broken reply and the error, only to fix it. If it fails too the step fails: no further attempts."""
+        made_by = bad.model.removeprefix("mock:")
+        stronger = (models_config().get("repair") or {}).get(made_by)
+        if not stronger:
+            raise ValueError(f"{made_by} did not return valid JSON and has no stronger model to repair it: {error}")
+        self.ctx.bus.publish(self.ctx.run_id, "warning", step_id,
+                             message=f"{made_by} could not return a valid reply ({str(error)[:160]}): asking "
+                                     f"{stronger} once to fix it")
+        msgs = [*task, bad.message, {
+            "role": "user",
+            "content": f"The reply above is not valid against the schema: {str(error)[:800]}. Fix it: keep its "
+                       "content and facts, correct only what makes it invalid (fill a missing required field from the "
+                       "task above). Reply with only the corrected JSON object."}]
+        res = await self.call(role, msgs, _schema=schema, model_override=stronger, step_id=step_id)
+        try:
+            obj = parse_json(res.text)
+            validate(obj, schema)
+        except Exception as e2:
+            raise ValueError(f"no valid JSON: {made_by} failed ({str(error)[:200]}), and so did {stronger} "
+                             f"asked to fix it ({str(e2)[:200]}); not retried further") from e2
+        return obj, res
+
     async def call_json(self, role: str, messages: list[dict], schema: dict, **kw: Any) -> tuple[Any, LLMResult]:
         msgs = [dict(m) for m in messages]
         if msgs and msgs[0]["role"] == "system":
@@ -300,7 +331,8 @@ class LLM:
                 return obj, res
             except Exception as e:
                 if attempt == 1:
-                    raise ValueError(f"model did not return valid JSON: {e}") from e
+                    obj, fixed = await self.repair_json(role, msgs[:2], res, e, schema, kw.get("step_id"))
+                    return obj, fixed
                 msgs = msgs + [res.message, {
                     "role": "user",
                     "content": f"Your reply was not valid against the schema: {str(e)[:500]}. "

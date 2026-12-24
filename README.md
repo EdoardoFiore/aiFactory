@@ -310,6 +310,11 @@ No step keeps half a result, and no input is cut silently:
 - **Input.** Onboarding passes its evidence (module summaries, docs, PROJECT.md) whole. Where a prompt
   still uses `trunc` (previews such as test logs), every cut is reported as a run warning with the
   number of characters left out.
+- **Repair, once.** A reply a model could not make valid in two tries (JSON that does not match the
+  step's schema) goes once to a stronger model (`repair` in `config/models.yaml`: Haiku, DeepSeek and
+  Gemini Flash → Sonnet; Sonnet and Gemini Pro → Opus) with the task, the broken reply and the error, only
+  to fix it. If that fails too the step fails, and nothing is retried further; the strongest models are
+  never escalated. Each repair is a run warning.
 - **Coverage.** Repository folders too large for one analyst are split by subfolder, flat ones into
   consecutive parts (`[1/3]`), so every file belongs to a module that can be read; each module summary
   lists in `not_covered` what its analyst did not read, and the cross-check takes it into account.
