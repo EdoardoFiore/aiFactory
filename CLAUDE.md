@@ -29,6 +29,7 @@ python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 (cd web && npm ci && npm run build)          # tsc -b + vite build
 .venv/bin/python -m factory serve --port 8765 # panel on http://127.0.0.1:8765
 .venv/bin/python -m pytest -q                 # tests run in mock mode with a temp data dir
+.venv/bin/python scripts/brand_assets.py [new.png]  # logo + favicons from assets/brand source
 ```
 
 `FACTORY_MOCK=1` (or "Simulazione" per run) uses the offline mock provider: no cost.
