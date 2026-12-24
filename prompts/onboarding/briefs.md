@@ -13,7 +13,7 @@ Roles and their jobs:
 - approver: final go/no-go.
 - researcher: research standards and libraries with this stack in mind.
 
-Also write `agents_md`: an AGENTS.md for the repository root (for any coding agent: Claude Code, Codex, OpenCode), 300-700 words: overview, commands, conventions, rules.
+Also write `agents_md`: an AGENTS.md for the repository root (for any coding agent: Claude Code, Codex, OpenCode), at most 700 words: overview, commands, conventions, rules.
 
 {% if a.docs and a.docs.agent_files %}The repository already has instructions for coding agents (below). Build `agents_md` on them:
 keep every rule that the code still supports, in the owner's wording where possible; add what is missing; never contradict them silently.

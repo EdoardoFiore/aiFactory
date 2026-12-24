@@ -281,6 +281,21 @@ The `limite $` field next to them sets the new run's budget. To redo the onboard
 rewrites the project knowledge keeps the previous version of every file it changes under
 `data/knowledge-history/<project>/<run id>/`.
 
+## Output style: fewer tokens, same facts
+
+Most model output is read by other models (module summaries, critiques, plans, reviews): every step is
+told to write **terse** prose (`prompts/shared/style/terse.md`): no preamble, recap or hedging,
+fragments and lists, every finding, path, number and caveat kept. Code, commands, paths, quotes, JSON
+schema values and formats a skill prescribes are never shortened; commit messages and pull request text
+stay normal sentences. Steps that write a document people read set `style: concise` (plain sentences
+without filler): the code-review report, the research report, the onboarding threat model; the whole
+security audit uses `concise`. The setup assistant answers tersely too.
+
+The default is `output_style` in `config/limits.yaml` (`run_defaults`, or per pipeline); **Nuovo run →
+Stile delle risposte** changes it for one run: `terse`, `concise` or `full` (no instruction). A step's
+own `style` wins over the run's. The style shortens visible text only: reasoning tokens are set by each
+role's `reasoning_effort` in `config/models.yaml`.
+
 ## Results are complete or the step fails
 
 No step keeps half a result, and no input is cut silently:

@@ -76,7 +76,7 @@ export default function NewRunView(props: {
     setBusy(true);
     try {
       const lim: Json = {};
-      for (const [k, v] of Object.entries(limits)) if (v !== "" && v !== undefined) lim[k] = Number(v);
+      for (const [k, v] of Object.entries(limits)) if (v !== "" && v !== undefined) lim[k] = k === "output_style" ? v : Number(v);
       const r = await api.startRun({
         project_id: p.needs_project || projectId ? projectId || null : null,
         pipeline: p.name,
@@ -258,6 +258,17 @@ export default function NewRunView(props: {
                 </label>
                 );
               })}
+              <label className={`field field--inline ${p.uses && !p.uses.llm ? "field--off" : ""}`}
+                title="Come scrivono i modelli. I passi che producono documenti per le persone (report, threat model) restano «documento»">
+                <span>Stile delle risposte</span>
+                <select value={limits.output_style ?? ""} disabled={!!p.uses && !p.uses.llm}
+                  onChange={(e) => setLimits({ ...limits, output_style: e.target.value })}>
+                  <option value="">predefinito ({STYLE_LABEL[String(p.limits?.output_style || "terse")] || p.limits?.output_style})</option>
+                  {Object.entries(STYLE_LABEL).map(([k, l]) => (
+                    <option key={k} value={k}>{l}</option>
+                  ))}
+                </select>
+              </label>
             </fieldset>
             <div className="actions">
               <button className="btn btn--primary" disabled={busy || missing.length > 0 || (p.needs_project && !projectId)}>
@@ -271,6 +282,12 @@ export default function NewRunView(props: {
     </div>
   );
 }
+
+const STYLE_LABEL: Record<string, string> = {
+  terse: "sintetico: meno token, tutti i fatti",
+  concise: "documento: frasi complete, senza riempitivi",
+  full: "libero: nessuna indicazione di stile",
+};
 
 const USE_LABEL: Record<string, string> = {
   llm: "modelli AI",

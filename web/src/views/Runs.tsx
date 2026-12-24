@@ -190,7 +190,7 @@ export default function RunsView(props: {
     if (!detail) return;
     const r = detail.run;
     const limits: Json = {};
-    for (const k of ["max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches", "max_http_calls"])
+    for (const k of ["max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches", "max_http_calls", "output_style"])
       if (r.limits[k] !== undefined) limits[k] = r.limits[k];
     props.onEdit({ pipeline: r.pipeline, projectId: r.project_id || undefined, simulate: !!r.limits.mock, inputs: r.inputs, limits });
   };

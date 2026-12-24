@@ -15,7 +15,7 @@ from .config import DATA_DIR, limits_config, limits_for, mock_enabled
 from .db import DB
 from .events import EventBus
 from .llm import LLM
-from .pipeline import Engine, RunContext, StepFailed, load_pipeline, validate_inputs
+from .pipeline import OUTPUT_STYLES, Engine, RunContext, StepFailed, load_pipeline, validate_inputs
 from .skills import SkillRegistry
 
 
@@ -29,7 +29,7 @@ def new_run_id() -> str:
 
 
 RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches",
-                  "max_http_calls")
+                  "max_http_calls", "output_style")
 
 
 class Runner:
@@ -108,6 +108,8 @@ class Runner:
             raise ValueError(f"pipeline {pipeline_name} needs a project")
         clean = validate_inputs(pipeline, inputs or {})
         overrides = {k: v for k, v in (limit_overrides or {}).items() if k != "mock"}
+        if overrides.get("output_style") not in (None, "", *OUTPUT_STYLES):
+            raise ValueError(f"output_style must be one of {', '.join(OUTPUT_STYLES)}")
         limits = limits_for(pipeline_name, {**(pipeline.get("limits") or {}), **overrides})
         if simulate:
             limits["mock"] = True  # this run only: no provider calls, simulated cost

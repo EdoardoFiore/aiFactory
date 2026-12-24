@@ -93,6 +93,7 @@ steps:
       - id: threat_model
         name: Threat model (formato security-audit)
         type: llm
+        style: concise
         role: reviewer_security
         no_brief: true
         when: "skills.get('security-audit')"

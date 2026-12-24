@@ -81,3 +81,45 @@ def test_large_folders_are_split_for_reading():
     paths = [m["path"] for m in mods]
     assert "svc/crates/a/src [1/3]" in paths and "web/views [3/3]" in paths and "lib" in paths
     assert sorted(f for m in mods for f in m["files"]) == sorted(f for f, _ in files)  # nothing dropped
+
+
+def _sys(step, limits):
+    from types import SimpleNamespace
+
+    from factory.pipeline import build_system
+    ctx = SimpleNamespace(limits=limits, knowledge=SimpleNamespace(brief=lambda r: ""),
+                          skills=SimpleNamespace(get=lambda s: None, prompt_block=lambda s: ""))
+    return build_system(ctx, {"no_brief": True, **step}, {}, None)[0]
+
+
+def test_output_style_is_terse_unless_the_step_or_run_says_otherwise():
+    assert "Output style: terse" in _sys({}, {})                                   # default
+    assert "Output style: concise" in _sys({"style": "concise"}, {"output_style": "terse"})  # documents
+    assert "Output style" not in _sys({}, {"output_style": "full"})
+    assert "Output style: concise" in _sys({}, {"output_style": "concise"})
+
+
+def test_documents_for_people_are_marked_concise():
+    from factory.pipeline import load_pipeline
+
+    def styles(name):
+        out = {}
+        def walk(steps):
+            for s in steps:
+                out[s["id"]] = s.get("style")
+                walk(s.get("steps", []))
+                if isinstance(s.get("step"), dict):
+                    walk([s["step"]])
+        walk(load_pipeline(name)["steps"])
+        return out
+    assert styles("onboarding")["threat_model"] == "concise"
+    assert styles("code-review")["report"] == "concise"
+    assert styles("research")["draft"] == "concise"
+    assert styles("onboarding")["project_md"] is None   # read by agents: run default (terse)
+
+
+async def test_run_rejects_unknown_output_style():
+    from tests.test_pipelines import make_runner
+    _, _, runner = make_runner()
+    with pytest.raises(ValueError, match="output_style"):
+        await runner.start(None, "research", {"topic": "x"}, {"output_style": "poetic"})

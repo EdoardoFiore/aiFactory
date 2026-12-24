@@ -46,6 +46,7 @@ steps:
   - id: draft
     name: Sintesi
     type: llm
+    style: concise
     role: synthesizer
     skills: [research-standards]
     prompt: research/synthesize.md
@@ -63,6 +64,7 @@ steps:
   - id: report
     name: Revisione finale
     type: llm
+    style: concise
     role: synthesizer
     when: "a.fact_check.verdict == 'revise'"
     prompt: research/revise.md

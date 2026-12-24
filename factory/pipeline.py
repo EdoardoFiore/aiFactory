@@ -461,7 +461,19 @@ def build_system(ctx: RunContext, step: dict, tc: dict, role: str | None) -> tup
     block = ctx.skills.prompt_block(skills)
     if block:
         parts.append(block)
+    style = output_style(ctx, step, tc)
+    if style != "full":
+        parts.append((PROMPTS_DIR / "shared" / "style" / f"{style}.md").read_text(encoding="utf-8"))
     return "\n\n".join(p.strip() for p in parts if p and p.strip()), skills
+
+
+OUTPUT_STYLES = ("terse", "concise", "full")
+
+
+def output_style(ctx: RunContext, step: dict, tc: dict) -> str:
+    """The step's `style` (documents for people), else the run's `output_style` limit, else terse."""
+    s = str(render_value(step.get("style"), tc) or ctx.limits.get("output_style") or "terse").strip().lower()
+    return s if s in OUTPUT_STYLES else "terse"
 
 
 def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None) -> str:

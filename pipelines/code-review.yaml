@@ -117,6 +117,7 @@ steps:
   - id: report
     name: Report di revisione
     type: llm
+    style: concise
     role: aggregator
     skills: [code-review]
     prompt: review/report.md
