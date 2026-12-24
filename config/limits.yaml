@@ -1,0 +1,60 @@
+global:
+  daily_usd: 20          # hard stop for all runs together, per calendar day
+  monthly_usd: 300       # hard stop per calendar month
+  project_daily_usd: 10  # hard stop per project per day
+  max_concurrent_runs: 2
+  max_parallel_llm_calls: 6
+
+run_defaults:
+  max_usd: 5             # hard stop per run
+  warn_ratio: 0.8        # emit a warning at this share of max_usd
+  pause_on_warn: true    # and wait for human approval before spending more
+  max_wall_minutes: 90
+  max_llm_calls: 400
+  max_web_searches: 30   # web_search calls per run (each costs a search-API credit)
+  max_web_fetches: 40    # fetch_url calls per run (only steps without repository access)
+  max_http_calls: 80     # calls to third-party APIs through connections, per run
+
+# Per-pipeline overrides of run_defaults
+pipelines:
+  onboarding: {max_usd: 8, max_wall_minutes: 60}
+  research: {max_usd: 3, max_wall_minutes: 45, max_web_searches: 80, max_web_fetches: 120}
+  feature: {max_usd: 6, max_wall_minutes: 120}
+  security-audit: {max_usd: 40, max_wall_minutes: 360, max_llm_calls: 4000}
+  code-review: {max_usd: 2, max_wall_minutes: 30}
+  integration-explore: {max_usd: 3, max_wall_minutes: 60, max_http_calls: 150, max_web_searches: 40}
+
+assistant:                   # setup assistant (chat): per user turn, also bound by the global caps
+  max_usd_per_turn: 0.5
+  max_tokens: 4000
+
+agent_defaults:
+  max_steps: 40               # tool-loop iterations per agent step
+  max_tool_output_chars: 20000
+  max_http_output_chars: 12000       # response body shown to the model per third-party API call
+  command_timeout_s: 300
+  context_soft_limit_chars: 400000   # older tool outputs are elided past this size
+
+loops:
+  max_rounds: 3
+
+sandbox:
+  mode: docker          # docker | local  (local runs agent commands on this machine: avoid)
+  network: none         # docker network for agent commands and gates
+  memory: 2g
+  cpus: 2
+  default_image: ""     # e.g. node:22-bookworm or python:3.12-slim; per-project setting wins
+
+safety:
+  write_protect:
+    - ".git/**"
+    - ".github/**"
+    - ".gitlab-ci.yml"
+    - "**/.env"
+    - "**/.env.*"
+    - "**/*secret*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "infra/**"
+    - "terraform/**"
+  max_diff_lines: 3000

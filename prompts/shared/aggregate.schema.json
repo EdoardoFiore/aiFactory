@@ -1,0 +1,86 @@
+{
+ "type": "object",
+ "properties": {
+  "route": {
+   "type": "string",
+   "enum": [
+    "done",
+    "build",
+    "design",
+    "plan",
+    "human"
+   ]
+  },
+  "reason": {
+   "type": "string"
+  },
+  "findings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "severity": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low",
+       "info"
+      ]
+     },
+     "file": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "action": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "severity",
+     "source",
+     "action"
+    ]
+   }
+  },
+  "dismissed": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "source",
+     "reason"
+    ]
+   }
+  },
+  "instructions": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "route",
+  "reason",
+  "findings",
+  "dismissed",
+  "instructions"
+ ]
+}

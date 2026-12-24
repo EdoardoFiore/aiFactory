@@ -1,0 +1,18 @@
+Plan this change for the repository `{{ project.name }}`.
+
+## Request
+{{ inputs.request }}
+
+{% include 'shared/context.md' %}
+
+{% include 'shared/integrations.md' %}
+
+Produce a plan that a designer and a cheap builder model can execute without guessing:
+- tasks small enough for one builder session each, in dependency order, each naming the files it touches (existing paths, or new paths that follow the project layout);
+- acceptance criteria that a test or a reviewer can check;
+- the tests to add or change per task;
+- risks (security, data, compatibility, performance) and what is out of scope;
+- open questions only when the request is truly ambiguous; then state the assumption you chose.
+`size`: small (< 1 day of work for a person), medium, large.
+
+`web_questions` (0–5, only when the answer changes the plan): facts you should not take from memory, such as the current version or API of a library, a deprecation, a standard's requirement, a known vulnerability. Another agent answers them from the web **without seeing this repository**, so write each question so that it stands alone and contains no code, secrets, file paths, hostnames or internal names: "Which Express versions fix CVE-2024-…?", not "Is our src/server.ts safe?". Leave the list empty when nothing needs checking.

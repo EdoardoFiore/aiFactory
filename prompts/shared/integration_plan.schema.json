@@ -1,0 +1,131 @@
+{
+ "type": "object",
+ "properties": {
+  "summary": {
+   "type": "string"
+  },
+  "auth_notes": {
+   "type": "string"
+  },
+  "capabilities": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "need": {
+      "type": "string"
+     },
+     "how_to_verify": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "need",
+     "how_to_verify"
+    ]
+   }
+  },
+  "web_questions": {
+   "type": "array",
+   "maxItems": 5,
+   "items": {
+    "type": "object",
+    "properties": {
+     "question": {
+      "type": "string"
+     },
+     "why": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "question",
+     "why"
+    ]
+   }
+  },
+  "probes": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "method": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "purpose": {
+      "type": "string"
+     },
+     "expect": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "method",
+     "path",
+     "purpose"
+    ]
+   }
+  },
+  "write_probes": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "method": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "purpose": {
+      "type": "string"
+     },
+     "body_outline": {
+      "type": "string"
+     },
+     "cleanup": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "method",
+     "path",
+     "purpose",
+     "cleanup"
+    ]
+   }
+  },
+  "risks": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "summary",
+  "capabilities",
+  "web_questions",
+  "probes",
+  "write_probes",
+  "risks"
+ ]
+}

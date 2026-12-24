@@ -1,0 +1,266 @@
+"""Multi-provider LLM layer on LiteLLM: budget gate, fallbacks, prompt caching, cost accounting."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from . import mock
+from .budget import BudgetExceeded
+from .config import limits_config, mock_enabled, price_for, role_config, route_model
+
+if TYPE_CHECKING:
+    from .pipeline import RunContext
+
+_sem: asyncio.Semaphore | None = None
+_cache_injection_supported = True
+_litellm = None
+
+
+# LLM calls in progress, for the live monitor: call id -> run, step, role, model, start time
+INFLIGHT: dict[str, dict[str, Any]] = {}
+
+def _lite():
+    global _litellm
+    if _litellm is None:
+        import litellm  # heavy import: load lazily
+
+        litellm.drop_params = True
+        litellm.suppress_debug_info = True
+        _litellm = litellm
+    return _litellm
+
+
+def _semaphore() -> asyncio.Semaphore:
+    global _sem
+    if _sem is None:
+        n = int(limits_config().get("global", {}).get("max_parallel_llm_calls", 6))
+        _sem = asyncio.Semaphore(max(1, n))
+    return _sem
+
+
+@dataclass
+class LLMResult:
+    text: str
+    tool_calls: list[dict] = field(default_factory=list)
+    model: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cached_in: int = 0
+    cost: float = 0.0
+
+    @property
+    def message(self) -> dict[str, Any]:
+        msg: dict[str, Any] = {"role": "assistant", "content": self.text or ""}
+        if self.tool_calls:
+            msg["tool_calls"] = [
+                {"id": tc["id"], "type": "function",
+                 "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
+                for tc in self.tool_calls
+            ]
+        return msg
+
+
+def _chars(messages: list[dict]) -> int:
+    n = 0
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, str):
+            n += len(c)
+        elif isinstance(c, list):
+            n += sum(len(str(x.get("text", ""))) for x in c if isinstance(x, dict))
+        for tc in m.get("tool_calls") or []:
+            n += len(tc.get("function", {}).get("arguments", ""))
+    return n
+
+
+def estimate_cost(model: str, messages: list[dict], max_tokens: int) -> float:
+    p = price_for(model)
+    if not p:
+        return 0.0
+    tin = _chars(messages) / 3.5
+    # assume a share of the input is a cache hit on Anthropic multi-turn loops
+    return (tin * p[0] + min(max_tokens, 8000) * 0.5 * p[1]) / 1e6
+
+
+def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None) -> tuple[float, bool]:
+    p = price_for(model)
+    if p:
+        fresh = max(0, tin - cached)
+        return (fresh * p[0] + cached * p[2] + tout * p[1]) / 1e6, True
+    try:
+        return float(_lite().completion_cost(completion_response=resp)), True
+    except Exception:
+        return 0.0, False
+
+
+def _is_anthropic(model: str) -> bool:
+    return model.startswith("anthropic/") or "claude" in model
+
+
+def parse_json(text: str) -> Any:
+    t = text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if fence:
+        t = fence.group(1).strip()
+    try:
+        return json.loads(t)
+    except json.JSONDecodeError:
+        pass
+    start = min([i for i in (t.find("{"), t.find("[")) if i >= 0], default=-1)
+    if start < 0:
+        raise ValueError("no JSON object in reply")
+    end = max(t.rfind("}"), t.rfind("]"))
+    return json.loads(t[start:end + 1])
+
+
+def validate(obj: Any, schema: dict) -> None:
+    try:
+        import jsonschema
+    except ImportError:  # pragma: no cover
+        return
+    jsonschema.validate(obj, schema)
+
+
+def schema_instruction(schema: dict) -> str:
+    return (
+        "\n\nReply with exactly one JSON object that conforms to this JSON Schema. "
+        "No prose before or after it, no code fences.\n"
+        f"JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}"
+    )
+
+
+class LLM:
+    def __init__(self, ctx: "RunContext"):
+        self.ctx = ctx
+        self._warned_price: set[str] = set()
+
+    def resolve(self, role: str, model_override: str | None = None) -> tuple[list[str], dict, int]:
+        rc = role_config(role)
+        models = [model_override or rc["model"]]
+        for fb in rc.get("fallback") or []:
+            if fb not in models:
+                models.append(fb)
+        return models, dict(rc.get("params") or {}), int(rc.get("max_tokens", 16000))
+
+    async def call(self, role: str, messages: list[dict], *, tools: list[dict] | None = None,
+                   max_tokens: int | None = None, step_id: str | None = None,
+                   model_override: str | None = None, _schema: dict | None = None) -> LLMResult:
+        ctx = self.ctx
+        models, params, default_max = self.resolve(role, model_override)
+        max_tokens = max_tokens or default_max
+        is_mock = mock_enabled() or bool(ctx.limits.get("mock")) or models[0].startswith("mock/")
+
+        est = estimate_cost(models[0], messages, max_tokens)
+        await ctx.budget.gate(est)
+        ctx.bus.publish(ctx.run_id, "llm_start", step_id, role=role, model=models[0],
+                        est_usd=round(est, 5), mock=is_mock)
+        t0 = time.time()
+        call_id = uuid.uuid4().hex[:12]
+        INFLIGHT[call_id] = {"id": call_id, "run_id": ctx.run_id, "step_id": step_id, "role": role,
+                             "model": f"mock:{models[0]}" if is_mock else models[0], "started": t0,
+                             "est_usd": round(est, 5)}
+        try:
+            if is_mock:
+                r = await mock.respond(role, messages, tools, _schema)
+                model = f"mock:{models[0]}"
+                p = price_for(models[0])
+                cost = ((r["tokens_in"] * p[0] + r["tokens_out"] * p[1]) / 1e6) if p else 0.0
+                res = LLMResult(r["text"], r["tool_calls"], model, r["tokens_in"], r["tokens_out"], 0, cost)
+            else:
+                res = await self._real_call(role, models, messages, tools, max_tokens, params, step_id)
+        finally:
+            INFLIGHT.pop(call_id, None)
+
+        ctx.budget.record(res.cost)
+        ctx.db.add_usage(ctx.run_id, ctx.project_id, step_id, role, res.model, res.tokens_in,
+                         res.tokens_out, res.cached_in, res.cost, is_mock)
+        ctx.db.add_run_usage(ctx.run_id, res.cost, res.tokens_in, res.tokens_out)
+        if step_id:
+            ctx.db.add_step_usage(ctx.run_id, step_id, res.model, res.cost, res.tokens_in, res.tokens_out)
+        ctx.bus.publish(ctx.run_id, "llm_end", step_id, role=role, model=res.model,
+                        tokens_in=res.tokens_in, tokens_out=res.tokens_out, cached_in=res.cached_in,
+                        cost=round(res.cost, 6), seconds=round(time.time() - t0, 2),
+                        tool_calls=[tc["name"] for tc in res.tool_calls],
+                        run_cost=round(ctx.budget.spent, 5))
+        return res
+
+    async def _real_call(self, role: str, models: list[str], messages: list[dict], tools: list[dict] | None,
+                         max_tokens: int, params: dict, step_id: str | None) -> LLMResult:
+        global _cache_injection_supported
+        litellm = _lite()
+        ctx = self.ctx
+        last_err: Exception | None = None
+        for i, model in enumerate(models):
+            kwargs: dict[str, Any] = dict(params)
+            if tools:
+                kwargs["tools"] = tools
+            if _is_anthropic(model) and _cache_injection_supported:
+                # cache the stable system prompt and the growing conversation prefix
+                kwargs["cache_control_injection_points"] = [
+                    {"location": "message", "role": "system"},
+                    {"location": "message", "index": -1},
+                ]
+            try:
+                async with _semaphore():
+                    resp = await litellm.acompletion(
+                        model=route_model(model), messages=messages, max_tokens=max_tokens,
+                        num_retries=2, timeout=900, **kwargs,
+                    )
+            except BudgetExceeded:
+                raise
+            except Exception as e:  # provider error → next fallback
+                if "cache_control_injection_points" in str(e) and _cache_injection_supported:
+                    _cache_injection_supported = False
+                    return await self._real_call(role, models[i:], messages, tools, max_tokens, params, step_id)
+                last_err = e
+                ctx.bus.publish(ctx.run_id, "warning", step_id,
+                                message=f"{model} failed: {type(e).__name__}: {str(e)[:300]}",
+                                next_model=models[i + 1] if i + 1 < len(models) else None)
+                continue
+            msg = resp.choices[0].message
+            text = msg.content or ""
+            tcs = [{"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments or "{}"}
+                   for tc in (getattr(msg, "tool_calls", None) or [])]
+            u = resp.usage
+            tin = int(getattr(u, "prompt_tokens", 0) or 0)
+            tout = int(getattr(u, "completion_tokens", 0) or 0)
+            cached = 0
+            det = getattr(u, "prompt_tokens_details", None)
+            if det is not None:
+                cached = int(getattr(det, "cached_tokens", 0) or 0)
+            cached = cached or int(getattr(u, "cache_read_input_tokens", 0) or 0)
+            cost, known = compute_cost(model, tin, tout, cached, resp)
+            if not known and model not in self._warned_price:
+                self._warned_price.add(model)
+                ctx.bus.publish(ctx.run_id, "warning", step_id,
+                                message=f"no price for {model}: add it under prices in config/models.yaml")
+            return LLMResult(text, tcs, model, tin, tout, cached, cost)
+        raise RuntimeError(f"all models failed for role {role}: {last_err}")
+
+    async def call_json(self, role: str, messages: list[dict], schema: dict, **kw: Any) -> tuple[Any, LLMResult]:
+        msgs = [dict(m) for m in messages]
+        if msgs and msgs[0]["role"] == "system":
+            msgs[0]["content"] = str(msgs[0]["content"]) + schema_instruction(schema)
+        else:
+            msgs.insert(0, {"role": "system", "content": schema_instruction(schema).strip()})
+        res = await self.call(role, msgs, _schema=schema, **kw)
+        for attempt in range(2):
+            try:
+                obj = parse_json(res.text)
+                validate(obj, schema)
+                return obj, res
+            except Exception as e:
+                if attempt == 1:
+                    raise ValueError(f"model did not return valid JSON: {e}") from e
+                msgs = msgs + [res.message, {
+                    "role": "user",
+                    "content": f"Your reply was not valid against the schema: {str(e)[:500]}. "
+                               "Reply again with only the corrected JSON object.",
+                }]
+                res = await self.call(role, msgs, _schema=schema, **kw)
+        raise AssertionError("unreachable")

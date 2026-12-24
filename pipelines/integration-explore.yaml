@@ -1,0 +1,180 @@
+title: Esplorazione integrazione
+description: >
+  Studio dinamico di un sistema esterno (REST, OData, GraphQL, SOAP) tramite una connessione: piano delle
+  verifiche → documentazione sul web (agente senza accesso al sistema né al codice) → giri di chiamate reali
+  decise dall'agente in base alle risposte → guida d'integrazione verificata da un altro provider → risposte
+  registrate e ripulite per i test offline. Sola lettura, salvo connessioni sandbox con scritture abilitate e
+  approvazione per ogni chiamata.
+workspace: read
+needs_project: false
+result: report
+exports: [guide, coverage]
+inputs:
+  - {name: connection, type: connection, required: true, label: "Connessione"}
+  - {name: goal, type: text, required: true, label: "Cosa deve fare l'integrazione"}
+  - {name: rounds, type: int, default: 3, label: "Giri di esplorazione massimi"}
+  - {name: web, type: bool, default: true, label: "Ricerca web sulla documentazione"}
+  - {name: allow_writes, type: bool, default: false, label: "Permetti scritture di prova (solo connessioni sandbox, approvazione per ogni chiamata)"}
+  - {name: approve_plan, type: bool, default: true, label: "Chiedi approvazione del piano di verifica"}
+  - {name: client, type: bool, default: false, label: "Scrivi anche un client di riferimento (bozza nella knowledge)"}
+  - {name: client_language, type: select, options: [Python, TypeScript, "C#", Java, Go, PHP], default: Python, label: "Linguaggio del client"}
+
+steps:
+  - id: conn
+    type: builtin
+    fn: connection_info
+    args: {id: "=inputs.connection"}
+
+  - id: repomap
+    type: builtin
+    fn: repo_map
+    when: "ws"
+
+  - id: plan
+    name: Piano di verifica
+    type: llm
+    role: planner
+    prompt: integration/plan.md
+    schema: shared/integration_plan.schema.json
+
+  - id: docs_research
+    name: Documentazione (web, isolata)
+    type: map
+    when: "inputs.web and web_ok and a.plan.web_questions"
+    items: "a.plan.web_questions[:5]"
+    concurrency: 3
+    as: q
+    step:
+      id: docs_researcher
+      type: agent
+      role: researcher
+      no_brief: true
+      skills: [research-standards]
+      tools: [web]
+      max_steps: 12
+      prompt: integration/web_question.md
+      schema: shared/research_answer.schema.json
+      continue_on_error: true
+    continue_on_error: true
+
+  - id: plan_approval
+    name: Approvazione verifiche
+    type: human
+    auto_approve_if: "not inputs.approve_plan"
+    message: |
+      Esplorazione di {{ a.conn.name }} ({{ a.conn.env }}) per: {{ inputs.goal }}
+
+      {{ a.plan.summary }}
+
+      Prime chiamate (lettura):
+      {% for p in a.plan.probes %}- {{ p.method }} {{ p.path }}{% if p.query %}?{{ p.query }}{% endif %} — {{ p.purpose }}
+      {% endfor %}
+      {% if a.plan.write_probes and inputs.allow_writes %}
+      Scritture previste (ognuna chiederà di nuovo conferma):
+      {% for p in a.plan.write_probes %}- {{ p.method }} {{ p.path }} — {{ p.purpose }} (pulizia: {{ p.cleanup }})
+      {% endfor %}{% endif %}
+      Rischi: {{ a.plan.risks | join('; ') or 'nessuno indicato' }}
+      L'agente può cambiare le chiamate in base alle risposte, entro le regole della connessione.
+
+  - id: explore
+    name: Esplorazione
+    type: loop
+    max_rounds: "=inputs.rounds"
+    until: "a.probe.done"
+    steps:
+      - id: probe
+        name: Chiamate di prova
+        type: agent
+        role: integration_prober
+        no_brief: true
+        tools: [http]
+        connections: ["=inputs.connection"]
+        allow_writes: "=inputs.allow_writes"
+        max_steps: 30
+        prompt: integration/probe.md
+        schema: shared/probe_round.schema.json
+
+  - id: calls
+    type: builtin
+    fn: http_log
+    args: {connection: "=inputs.connection", sample_chars: 700}
+
+  - id: guide
+    name: Guida d'integrazione
+    type: llm
+    role: synthesizer
+    prompt: integration/synthesize.md
+    max_tokens: 16000
+
+  - id: crosscheck
+    name: Verifica incrociata (altro provider)
+    type: llm
+    role: cross_checker
+    prompt: integration/crosscheck.md
+    schema: shared/critique.schema.json
+    continue_on_error: true
+
+  - id: guide_revised
+    name: Guida rivista
+    type: llm
+    role: synthesizer
+    when: "a.crosscheck.verdict == 'revise'"
+    prompt: integration/revise.md
+    max_tokens: 16000
+    output: guide
+
+  - id: coverage
+    type: builtin
+    fn: set
+    args:
+      value: "=a.probe.capabilities if a.probe else []"
+
+  - id: save_guide
+    type: write
+    path: "{{ kdir }}/integrations/{{ inputs.connection }}.md"
+    content: "{{ a.guide }}"
+
+  - id: fixtures
+    type: builtin
+    fn: http_fixtures
+    args: {dest: "{{ kdir }}/integrations/{{ inputs.connection }}/fixtures", connection: "=inputs.connection"}
+
+  - id: client_draft
+    name: Client di riferimento
+    type: llm
+    role: designer
+    when: "inputs.client"
+    prompt: integration/client.md
+    max_tokens: 20000
+    save_as: "{{ kdir }}/integrations/{{ inputs.connection }}/client-draft.md"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Integrazione: {{ a.conn.name }}
+
+      Obiettivo: {{ inputs.goal }}
+
+      Connessione `{{ inputs.connection }}` ({{ a.conn.env }}) · giri: {{ a.explore.rounds }} · chiamate registrate: {{ a.calls | length }}
+
+      ## Copertura
+      {% for c in a.coverage %}- `{{ c.id }}`: **{{ c.status }}** — {{ c.note }}
+      {% else %}nessun dato
+      {% endfor %}
+
+      ## File
+      - Guida: `{{ kdir }}/integrations/{{ inputs.connection }}.md`
+      - Risposte registrate: `{{ a.fixtures.dir }}` ({{ a.fixtures.files }} file)
+      {% if inputs.client %}- Client di riferimento: `{{ kdir }}/integrations/{{ inputs.connection }}/client-draft.md`{% endif %}
+
+      {% if a.crosscheck.issues %}## Verifica incrociata
+      {% for i in a.crosscheck.issues %}- {{ i.issue }}
+      {% endfor %}{% endif %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

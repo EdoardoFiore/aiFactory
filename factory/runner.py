@@ -1,0 +1,206 @@
+"""Run lifecycle: queue, execute, cancel, human approvals."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+
+from . import workspace
+from .budget import BudgetExceeded, RunBudget
+from .config import DATA_DIR, limits_config, limits_for, mock_enabled
+from .db import DB
+from .events import EventBus
+from .llm import LLM
+from .pipeline import Engine, RunContext, StepFailed, load_pipeline, validate_inputs
+from .skills import SkillRegistry
+
+
+def slug(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()
+    return s[:60] or "project"
+
+
+def new_run_id() -> str:
+    return time.strftime("r%Y%m%d-%H%M%S-") + secrets.token_hex(4)
+
+
+class Runner:
+    def __init__(self, db: DB, bus: EventBus, skills: SkillRegistry):
+        self.db = db
+        self.bus = bus
+        self.skills = skills
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.approvals: dict[tuple[str, str], asyncio.Future] = {}
+        n = int(limits_config().get("global", {}).get("max_concurrent_runs", 2))
+        self.slots = asyncio.Semaphore(max(1, n))
+
+    def knowledge_dir(self, project: dict | None) -> Path:
+        name = f"{slug(project['name'])}-{project['id'][:6]}" if project else "_global"
+        return DATA_DIR / "knowledge" / name
+
+    @staticmethod
+    def _check_connections(pipeline: dict, inputs: dict[str, Any]) -> None:
+        """A real run needs every connection it explores to be complete: say which fields are missing."""
+        from . import connections as CN
+        ids: list[str] = []
+        for spec in pipeline.get("inputs", []):
+            v = inputs.get(spec["name"])
+            if spec.get("type") == "connection" and v:
+                ids.append(v)
+            elif spec.get("type") == "connections" and v:
+                ids += list(v)
+        problems = []
+        for cid in ids:
+            c = CN.get(cid)
+            r = CN.readiness(c) if c else {"ok": False, "items": [{"label": "connessione inesistente", "ok": False}]}
+            if not r["ok"]:
+                problems.append(f"{cid}: manca " + ", ".join(i["label"] for i in r["items"] if not i["ok"]))
+        if problems:
+            raise ValueError("connessione incompleta (Impostazioni → Connessioni) — " + "; ".join(problems))
+
+    async def resume(self, rid: str, limit_overrides: dict[str, Any] | None = None) -> str:
+        """A new run of the same pipeline, inputs and commit that reuses every step the old run completed."""
+        old = self.db.get_run(rid)
+        if not old:
+            raise ValueError("no such run")
+        if old["status"] in ("queued", "running", "waiting"):
+            raise ValueError("il run è ancora in corso")
+        pipeline = load_pipeline(old["pipeline"])
+        if pipeline.get("workspace") == "write":
+            raise ValueError("i run che modificano il codice non si riprendono (il lavoro sta nel loro branch): "
+                             "avvia un nuovo run")
+        def _obj(v: Any) -> dict:
+            return v if isinstance(v, dict) else json.loads(v or "{}")
+        old_limits = _obj(old.get("limits"))
+        keep = {k: v for k, v in old_limits.items() if k in ("max_usd", "max_wall_minutes", "max_llm_calls",
+                                                              "max_web_searches", "max_web_fetches", "max_http_calls")}
+        return await self.start(old["project_id"], old["pipeline"], _obj(old.get("inputs")),
+                                {**keep, **(limit_overrides or {})}, bool(old_limits.get("mock")),
+                                resume_from=rid)
+
+    async def start(self, project_id: str | None, pipeline_name: str, inputs: dict[str, Any],
+                    limit_overrides: dict[str, Any] | None = None, simulate: bool = False,
+                    resume_from: str | None = None) -> str:
+        pipeline = load_pipeline(pipeline_name)
+        project = self.db.get_project(project_id) if project_id else None
+        if pipeline.get("needs_project", True) and not project:
+            raise ValueError(f"pipeline {pipeline_name} needs a project")
+        clean = validate_inputs(pipeline, inputs or {})
+        overrides = {k: v for k, v in (limit_overrides or {}).items() if k != "mock"}
+        limits = limits_for(pipeline_name, {**(pipeline.get("limits") or {}), **overrides})
+        if simulate:
+            limits["mock"] = True  # this run only: no provider calls, simulated cost
+        if resume_from:
+            limits["resume_from"] = resume_from
+        if not (simulate or mock_enabled()):
+            self._check_connections(pipeline, clean)
+        rid = new_run_id()
+        self.db.insert_run(rid, project["id"] if project else None, pipeline_name, clean, limits)
+        self.bus.publish(rid, "run", None, status="queued", pipeline=pipeline_name)
+        self.tasks[rid] = asyncio.create_task(self._execute(rid, project, pipeline, clean, limits))
+        return rid
+
+    async def _execute(self, rid: str, project: dict | None, pipeline: dict, inputs: dict, limits: dict) -> None:
+        run_dir = DATA_DIR / "runs" / rid
+        run_dir.mkdir(parents=True, exist_ok=True)
+        kdir = self.knowledge_dir(project)
+        kdir.mkdir(parents=True, exist_ok=True)
+        ctx = RunContext(run_id=rid, project=project, pipeline=pipeline, inputs=inputs, limits=limits,
+                         db=self.db, bus=self.bus, skills=self.skills, runner=self, run_dir=run_dir, kdir=kdir)
+        ctx.budget = RunBudget(rid, ctx.project_id, limits, self.db, self.bus,
+                               ask_human=lambda sid, msg: self.ask_human(rid, sid, msg))
+        ctx.llm = LLM(ctx)
+        old = self.db.get_run(limits["resume_from"]) if limits.get("resume_from") else None
+        if old:
+            ctx.resume_dir = DATA_DIR / "runs" / old["id"]
+        status, error = "done", None
+        w: dict[str, Any] | None = None
+        try:
+            async with self.slots:
+                self.db.update_run(rid, status="running", started_at=time.time())
+                self.bus.publish(rid, "run", None, status="running")
+                mode = pipeline.get("workspace", "read")
+                if project and mode in ("read", "write"):
+                    ref = inputs.get(pipeline.get("ref_input", "")) if pipeline.get("ref_input") else None
+                    if old and old.get("base_commit"):
+                        ref = old["base_commit"]  # same code as the interrupted run, so its steps still apply
+                        self.bus.publish(rid, "log", None, message=f"ripresa del run {old['id']}: i passi già "
+                                         "completati vengono riusati senza nuove chiamate")
+                    w = await workspace.create(rid, Path(project["path"]), mode, ref or None)
+                    ctx.ws, ctx.base_commit, ctx.branch = w["ws"], w["base_commit"], w["branch"]
+                    self.db.update_run(rid, workspace=str(w["ws"]), branch=w["branch"], base_commit=w["base_commit"])
+                    for msg in w["warnings"]:
+                        self.bus.publish(rid, "warning", None, message=msg)
+                    self.bus.publish(rid, "log", None, message=f"workspace {w['ws']} at {w['base_commit'][:10]}"
+                                     + (f", branch {w['branch']}" if w["branch"] else ""))
+                await Engine(ctx).run()
+        except asyncio.CancelledError:
+            status, error = "cancelled", "stopped by a human"
+        except BudgetExceeded as e:
+            status, error = "budget_exceeded", str(e)
+        except StepFailed as e:
+            status, error = "failed", str(e)
+        except Exception as e:  # unexpected engine error
+            status, error = "failed", f"{type(e).__name__}: {e}"
+        finally:
+            if w:
+                # the worktree is not needed after the run: the branch (if any) keeps the work, including
+                # what a stopped run had not committed yet
+                from .janitor import release_workspace
+                try:
+                    sha = await asyncio.shield(release_workspace(w["ws"], w.get("source"), w.get("branch"), status))
+                    if sha:
+                        self.bus.publish(rid, "log", None, message=f"lavoro non concluso salvato sul branch "
+                                         f"{w['branch']} (commit {sha[:10]})")
+                except Exception as e:  # cleanup must not hide the run's own outcome
+                    self.bus.publish(rid, "warning", None, message=f"workspace cleanup: {e}")
+            for key in [k for k in self.approvals if k[0] == rid]:
+                fut = self.approvals.pop(key)
+                if not fut.done():
+                    fut.cancel()
+                self.db.decide_approval(rid, key[1], "expired", None)
+            result_name = pipeline.get("result")
+            summary = {"result": result_name, "artifacts": sorted(ctx.artifacts.keys()),
+                       "spent": round(ctx.budget.spent, 5), "web": dict(ctx.web_used)}
+            self.db.update_run(rid, status=status, error=error, finished_at=time.time(),
+                               summary=json.dumps(summary))
+            self.bus.publish(rid, "run", None, status=status, error=error, spent=round(ctx.budget.spent, 5))
+            self.tasks.pop(rid, None)
+
+    async def ask_human(self, rid: str, sid: str, message: str) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self.approvals[(rid, sid)] = fut
+        self.db.add_approval(rid, sid, message)
+        self.db.update_run(rid, status="waiting")
+        self.bus.publish(rid, "approval", sid, status="pending", message=message)
+        try:
+            return await fut
+        finally:
+            self.approvals.pop((rid, sid), None)
+            if self.db.get_run(rid)["status"] == "waiting" and not any(k[0] == rid for k in self.approvals):
+                self.db.update_run(rid, status="running")
+                self.bus.publish(rid, "run", None, status="running")
+
+    def decide(self, rid: str, sid: str, decision: str, note: str | None = None) -> bool:
+        fut = self.approvals.get((rid, sid))
+        if not fut or fut.done():
+            return False
+        self.db.decide_approval(rid, sid, "approved" if decision == "approve" else "rejected", note)
+        self.bus.publish(rid, "approval", sid, status=decision, note=note)
+        fut.set_result({"decision": decision, "note": note, "at": time.time()})
+        return True
+
+    def cancel(self, rid: str) -> bool:
+        t = self.tasks.get(rid)
+        if not t:
+            return False
+        t.cancel()
+        return True
+
+    def active(self) -> list[str]:
+        return list(self.tasks.keys())

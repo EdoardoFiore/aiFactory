@@ -1,0 +1,394 @@
+"""Quick, local detection of a repository's stack and of the project settings that fit it.
+
+No LLM and no code execution: reads CI workflows and manifest files and suggests sandbox image, install,
+test, lint and typecheck commands. CI commands are the strongest signal (they are what the maintainers
+actually run); manifests fill the gaps. Every suggestion comes with the evidence it is based on.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+SKIP = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__", "vendor"}
+TEST_RX = re.compile(r"^(python -m )?(pytest|tox|nox)\b|^(npm|pnpm|yarn)( run)? test\b|^(go|cargo) test\b|"
+                     r"^(phpunit|vendor/bin/phpunit|bundle exec rspec|make test)\b")
+LINT_RX = re.compile(r"^(ruff( check)?|flake8|pylint|eslint|npx eslint|(npm|pnpm|yarn)( run)? lint|golangci-lint|"
+                     r"cargo clippy|cargo fmt --check|black --check)\b")
+TYPE_RX = re.compile(r"^(mypy|pyright|tsc|npx tsc|(npm|pnpm|yarn)( run)? (typecheck|type-check)|vue-tsc)\b")
+PIP_RX = re.compile(r"^(python -m )?pip install\b")
+
+
+def _files(root: Path, depth: int = 3) -> list[Path]:
+    out: list[Path] = []
+
+    def walk(d: Path, lvl: int) -> None:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            return
+        for e in entries:
+            if e.is_dir():
+                if e.name not in SKIP and not e.is_symlink() and lvl < depth:
+                    walk(e, lvl + 1)
+            elif e.is_file():
+                out.append(e)
+    walk(root, 0)
+    return out
+
+
+def _read(p: Path, limit: int = 400_000) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")[:limit] if p.stat().st_size <= limit else ""
+    except OSError:
+        return ""
+
+
+def _ci_steps(root: Path) -> list[dict[str, Any]]:
+    """Every `run:` line of GitHub Actions / GitLab CI, with the job and its working directory."""
+    steps: list[dict[str, Any]] = []
+    for wf in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        try:
+            doc = yaml.safe_load(_read(wf)) or {}
+        except yaml.YAMLError:
+            continue
+        for jname, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            jdir = ((job.get("defaults") or {}).get("run") or {}).get("working-directory", "")
+            versions: dict[str, Any] = {}
+            for idx, st in enumerate(job.get("steps") or []):
+                if not isinstance(st, dict):
+                    continue
+                w = st.get("with") or {}
+                for k in ("python-version", "node-version", "go-version", "php-version", "java-version"):
+                    if w.get(k):
+                        versions[k] = str(w[k])
+                matrix = ((job.get("strategy") or {}).get("matrix") or {})
+                if isinstance(matrix, dict):
+                    for inc in matrix.get("include") or []:
+                        for k, v in (inc or {}).items():
+                            versions.setdefault(f"matrix.{k}", _yaml_str(v))
+                    for k, v in matrix.items():
+                        if k not in ("include", "exclude") and isinstance(v, list) and v:
+                            versions.setdefault(f"matrix.{k}", _yaml_str(v[0]))
+                if isinstance(st.get("run"), str):
+                    for line in st["run"].splitlines():
+                        line = line.strip()
+                        if line and not line.startswith("#"):
+                            steps.append({"file": f".github/workflows/{wf.name}", "job": jname, "cmd": line,
+                                          "dir": st.get("working-directory") or jdir, "versions": dict(versions),
+                                          "idx": idx, "script": st["run"], "step_name": st.get("name", "")})
+    gl = root / ".gitlab-ci.yml"
+    if gl.is_file():
+        try:
+            doc = yaml.safe_load(_read(gl)) or {}
+        except yaml.YAMLError:
+            doc = {}
+        for jname, job in doc.items():
+            if isinstance(job, dict):
+                for line in (job.get("script") or []):
+                    if isinstance(line, str):
+                        steps.append({"file": ".gitlab-ci.yml", "job": jname, "cmd": line.strip(), "dir": "",
+                                      "versions": {"image": str(job.get("image", ""))}})
+    return steps
+
+
+def _yaml_str(v: Any) -> str:
+    return str(v).lower() if isinstance(v, bool) else str(v)
+
+
+CHECK_RXS = [TEST_RX, LINT_RX, TYPE_RX, re.compile(r"^python -m (compileall|py_compile)\b|^bash -n\b|^for .*bash -n")]
+DIAG_RX = re.compile(r"^(pip (freeze|list)|cat |ls\b|echo |env$|printenv|which |\w+ --version$)")
+SETUP_RX = re.compile(r"^(sudo )?(apt-get|apt|apk|dnf|yum) |^rustup |^cargo install |^go install |^npm (i|install) -g ")
+EXPR_RX = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+
+
+def _ci_install(steps: list[dict[str, Any]], at: dict[str, Any], only_setup: bool = False) -> tuple[str, list[str]]:
+    """The shell the CI job runs before its check step: the project's own way of installing dependencies.
+
+    Matrix values are filled in with their first value; a script that needs any other CI expression
+    (secrets, contexts) is left out and reported. `only_setup` keeps system tooling lines only.
+    """
+    if "idx" not in at:
+        return "", []
+    seen: dict[int, dict[str, Any]] = {}
+    for s in steps:
+        if s["file"] == at["file"] and s["job"] == at["job"] and s.get("idx", 1 << 30) < at["idx"]:
+            seen.setdefault(s["idx"], s)
+    out: list[str] = []
+    skipped: list[str] = []
+    for idx in sorted(seen):
+        s = seen[idx]
+        lines = [ln.strip() for ln in s["script"].splitlines()]
+        code = [ln for ln in lines if ln and not ln.startswith("#")]
+        if code and all(any(rx.search(ln) for rx in CHECK_RXS) for ln in code):
+            continue  # another check (lint, compile) rather than setup
+        script = s["script"]
+
+        def sub(m: re.Match) -> str:
+            mm = re.fullmatch(r"matrix\.(\w+)", m.group(1))
+            if mm and f"matrix.{mm.group(1)}" in s["versions"]:
+                return s["versions"][f"matrix.{mm.group(1)}"]
+            raise KeyError(m.group(1))
+        try:
+            script = EXPR_RX.sub(sub, script)
+        except KeyError as e:
+            skipped.append(f"«{s['step_name'] or code[0][:60]}» usa ${{{{ {e.args[0]} }}}}")
+            continue
+        body = []
+        for ln in script.splitlines():
+            st = ln.strip()
+            if only_setup and st and not st.startswith("#") and not SETUP_RX.search(st):
+                continue
+            if DIAG_RX.search(st):
+                continue
+            body.append(re.sub(r"^(\s*)sudo ", r"\1", ln))
+        text = "\n".join(body).strip()
+        if text:
+            out.append(_in(s["dir"], f"( {text}\n)") if s["dir"] else text)
+    return "\n".join(out), skipped
+
+
+def _in(dir_: str, cmd: str) -> str:
+    return f"cd {dir_} && {cmd}" if dir_ and dir_ not in (".", "./") else cmd
+
+
+def _resolve(expr: str, versions: dict[str, Any]) -> str:
+    m = re.match(r"\$\{\{\s*matrix\.(\w+)\s*\}\}", expr)
+    return versions.get(f"matrix.{m.group(1)}", "") if m else expr
+
+
+def detect(path: str | Path) -> dict[str, Any]:
+    root = Path(path)
+    files = _files(root)
+    rel = {str(f.relative_to(root)): f for f in files}
+    names = {f.name for f in files}
+    steps = _ci_steps(root)
+    evidence: list[str] = []
+    notes: list[str] = []
+    comps: list[dict[str, Any]] = []
+
+    # -- components by manifest ----------------------------------------------------
+    py = [r for r in rel if Path(r).name in ("pyproject.toml", "setup.py", "setup.cfg") or
+          re.match(r"requirements[\w.-]*\.txt$", Path(r).name)]
+    node = [r for r in rel if Path(r).name == "package.json"]
+    rust = [r for r in rel if Path(r).name == "Cargo.toml"]
+    go = [r for r in rel if Path(r).name == "go.mod"]
+    php = [r for r in rel if Path(r).name == "composer.json"]
+    if py:
+        comps.append({"language": "Python", "where": sorted({str(Path(r).parent) for r in py})})
+    if node:
+        comps.append({"language": "JavaScript/TypeScript", "where": sorted({str(Path(r).parent) for r in node})})
+    if rust:
+        comps.append({"language": "Rust", "where": sorted({str(Path(r).parent) for r in rust})[:5]})
+    if go:
+        comps.append({"language": "Go", "where": sorted({str(Path(r).parent) for r in go})})
+    if php:
+        comps.append({"language": "PHP", "where": sorted({str(Path(r).parent) for r in php})})
+    if not comps and any(n.endswith(".html") for n in names):
+        comps.append({"language": "HTML/JS statico", "where": ["."]})
+
+    # -- commands from CI --------------------------------------------------------------
+    def first(rx: re.Pattern) -> dict[str, Any] | None:
+        return next((s for s in steps if rx.search(s["cmd"])), None)
+
+    s_test, s_lint, s_type = first(TEST_RX), first(LINT_RX), first(TYPE_RX)
+    sug: dict[str, str] = {}
+    main = None  # the component the suggested image serves
+    if s_test:
+        sug["test_command"] = _in(s_test["dir"], s_test["cmd"])
+        evidence.append(f"test: «{s_test['cmd']}» in {s_test['file']} (job {s_test['job']})")
+        main = s_test
+    if s_lint:
+        sug["lint_command"] = _in(s_lint["dir"], s_lint["cmd"])
+        evidence.append(f"lint: «{s_lint['cmd']}» in {s_lint['file']} (job {s_lint['job']})")
+    if s_type:
+        sug["typecheck_command"] = _in(s_type["dir"], s_type["cmd"])
+        evidence.append(f"typecheck: «{s_type['cmd']}» in {s_type['file']} (job {s_type['job']})")
+
+    lang = None
+    if main:
+        c = main["cmd"]
+        lang = ("Python" if re.match(r"(python -m )?(pytest|tox|nox)", c) else
+                "Rust" if c.startswith("cargo") else "Go" if c.startswith("go ") else
+                "PHP" if "phpunit" in c else "JavaScript/TypeScript" if re.match(r"(npm|pnpm|yarn)", c) else None)
+    if not lang and comps:
+        lang = comps[0]["language"]
+
+    # -- image -------------------------------------------------------------------------
+    vers = (main or {}).get("versions") or next((s["versions"] for s in steps if s["versions"]), {})
+    if lang == "Python":
+        v = _resolve(str(vers.get("python-version", "")), vers)
+        if not v:
+            pp = rel.get("pyproject.toml")
+            m = re.search(r'requires-python\s*=\s*"[^"\d]*(3\.\d+)', _read(pp)) if pp else None
+            v = m.group(1) if m else "3.12"
+        sug["sandbox_image"] = f"python:{v}-slim"
+        evidence.append(f"immagine: Python {v} ({'CI' if vers.get('python-version') else 'pyproject o predefinito'})")
+    elif lang == "JavaScript/TypeScript":
+        v = _resolve(str(vers.get("node-version", "")), vers) or "22"
+        sug["sandbox_image"] = f"node:{v.split('.')[0]}-bookworm"
+        evidence.append(f"immagine: Node {v}")
+    elif lang == "Rust":
+        sug["sandbox_image"] = "rust:1-bookworm"
+    elif lang == "Go":
+        v = _resolve(str(vers.get("go-version", "")), vers)
+        if not v and go:
+            m = re.search(r"^go (\d+\.\d+)", _read(rel[go[0]]), re.M)
+            v = m.group(1) if m else ""
+        sug["sandbox_image"] = f"golang:{v or '1'}-bookworm"
+    elif lang == "PHP":
+        sug["sandbox_image"] = "php:8.3-cli"
+
+    # -- install -------------------------------------------------------------------------
+    if lang == "Python":
+        pips = [s for s in steps if PIP_RX.search(s["cmd"]) and "--upgrade pip" not in s["cmd"]
+                and (not main or s["job"] == main["job"])]
+        reqs = sorted(r for r in rel if re.match(r"requirements(-dev|-test|_dev|_test)?\.txt$", Path(r).name))
+        locks = {str(Path(r).parent): r for r in rel if Path(r).name == "requirements.lock"}
+        parts: list[str] = []
+        usable = pips
+        ci, skipped = _ci_install(steps, main) if main else ("", [])
+        for sk in skipped:
+            notes.append(f"install della CI: passo saltato perché {sk}; completa a mano se serve")
+        if reqs and not ci:
+            for r in reqs[:3]:
+                lock = locks.get(str(Path(r).parent))
+                parts.append(f"pip install -q -r {r}" + (f" -c {lock}" if lock and Path(r).name == "requirements.txt" else ""))
+            evidence.append("dipendenze: " + ", ".join(reqs[:3]))
+        elif "pyproject.toml" in rel and not ci:
+            parts.append("pip install -q -e '.[dev,test]' || pip install -q -e .")
+            evidence.append("dipendenze: pyproject.toml")
+        if ci:
+            parts.append(ci)
+            evidence.append(f"install: gli script della CI prima dei test (job {main['job']}, {main['file']})")
+        extra = []
+        for s in ([] if ci else usable):
+            if "-r " not in s["cmd"] and " -e " not in s["cmd"]:
+                extra += [a for a in s["cmd"].split()[2:] if not a.startswith("-")]
+        # tools the suggested checks call but the install does not mention (e.g. a linter from another job)
+        used = " ".join(v for k, v in sug.items() if k.endswith("_command"))
+        tools = [t for t in ("pytest", "ruff", "mypy", "flake8", "pylint", "pyright") if re.search(rf"\b{t}\b", used)
+                 and not re.search(rf"\b{t}\b", "\n".join(parts))]
+        pkgs = list(dict.fromkeys(extra + tools))
+        if pkgs:
+            parts.append("pip install -q " + " ".join(pkgs))
+        if parts:
+            sug["install_command"] = "\n".join(parts) if ci else " && ".join(parts)
+    elif lang == "JavaScript/TypeScript":
+        lock = "pnpm-lock.yaml" if "pnpm-lock.yaml" in names else "yarn.lock" if "yarn.lock" in names else "package-lock.json"
+        notes.append("Node: le dipendenze vengono installate nella cartella del progetto; con la rete della sandbox a none "
+                     "metti l'install nel comando di test (es. «npm ci && npm test») e imposta la rete a bridge, "
+                     "oppure lascia vuoto il comando install")
+        sug.setdefault("test_command", "npm test")
+        evidence.append(f"lockfile: {lock}")
+    elif lang == "Rust":
+        notes.append("Rust: cargo scarica le dipendenze; per test senza rete usa il comando install «cargo fetch»")
+        sug.setdefault("test_command", "cargo test --locked --offline")
+        sug["install_command"] = "cargo fetch --locked" if not rust else f"cd {Path(rust[0]).parent} && cargo fetch --locked"
+
+    # -- other stacks: one component each, with its own image ------------------------------
+    components: list[dict[str, str]] = []
+    for c in comps:
+        if c["language"] == lang:
+            continue
+        comp = _component(c, steps, root, rel)
+        if comp:
+            components.append(comp)
+            evidence.append(f"componente {comp['name']} ({c['language']}): {comp.pop('_from')}")
+            if comp.get("network") == "bridge":
+                notes.append(f"componente {comp['name']}: le dipendenze si installano nella cartella del progetto, "
+                             "quindi i suoi comandi girano con rete (bridge)")
+        else:
+            notes.append(f"anche {c['language']} in {', '.join(c['where'][:3])}: nessun comando trovato nella CI, "
+                         "aggiungi un componente a mano se vuoi che venga controllato")
+    if components:
+        sug_components = components
+    else:
+        sug_components = []
+    integ = [s["cmd"] for s in steps if re.search(r"playwright|e2e|selenium|cypress", s["cmd"], re.I)]
+    if integ or (root / "tests" / "e2e").is_dir():
+        notes.append("test e2e/di sistema presenti: richiedono il sistema in esecuzione, non vanno nel comando di test")
+    if not steps:
+        notes.append("nessuna CI trovata: comandi dedotti dai manifest, verificali")
+
+    if sug_components:
+        sug["components"] = sug_components  # type: ignore[assignment]
+    return {"components": comps, "language": lang, "suggestions": sug, "evidence": evidence, "notes": notes,
+            "ci_files": sorted({s["file"] for s in steps})}
+
+
+LANG_OF = [("Rust", re.compile(r"^cargo\b")), ("Go", re.compile(r"^go (test|vet|build)\b|^golangci-lint")),
+           ("JavaScript/TypeScript", re.compile(r"^(npm|pnpm|yarn|npx|node)\b")),
+           ("PHP", re.compile(r"^(composer|phpunit|vendor/bin/)")),
+           ("Python", re.compile(r"^(python|pytest|pip|ruff|mypy|tox)\b"))]
+SLUG = {"Rust": "rust", "Go": "go", "JavaScript/TypeScript": "web", "PHP": "php", "Python": "python"}
+
+
+def _offline_cargo(cmd: str) -> str:
+    m = re.match(r"^cargo (test|clippy|build|check|run|doc)\b(.*)$", cmd)
+    if m and "--offline" not in cmd:
+        return f"cargo {m.group(1)} --offline{m.group(2)}"
+    return cmd
+
+
+def _component(c: dict[str, Any], steps: list[dict[str, Any]], root: Path, rel: dict[str, Path]) -> dict[str, str] | None:
+    """A sandbox for a second stack, from the CI job that checks it."""
+    lang = c["language"]
+    rx = dict(LANG_OF).get(lang)
+    if not rx:
+        return None
+    mine = [s for s in steps if rx.search(s["cmd"])]
+    if not mine:
+        return None
+    job = max({s["job"] for s in mine}, key=lambda j: sum(1 for s in mine if s["job"] == j))
+    js = [s for s in mine if s["job"] == job]
+    d = (js[0]["dir"] or "").strip("./") or (c["where"][0] if c["where"] and c["where"][0] != "." else "")
+    pick = lambda r: [s["cmd"] for s in js if r.search(s["cmd"])]
+    test, lint, typ = pick(TEST_RX), pick(LINT_RX), pick(TYPE_RX)
+    vers = js[0]["versions"]
+    comp: dict[str, str] = {"name": SLUG[lang], "dir": d, "network": ""}
+    first_check = next((s for s in js if any(rx.search(s["cmd"]) for rx in CHECK_RXS)), js[0])
+    ci_setup, _ = _ci_install(steps, first_check, only_setup=True)
+    ci_full, _ = _ci_install(steps, first_check)
+    if lang == "Rust":
+        lock = (root / d / "Cargo.lock").is_file()
+        comp["image"] = "rust:1-bookworm"
+        comp["install_command"] = ((ci_setup + "\n") if ci_setup else "") + (
+            "(rustup toolchain install || rustup show) && cargo fetch" + (" --locked" if lock else "")
+            + " && chmod -R a+rwX /usr/local/cargo /usr/local/rustup")
+        test, lint, typ = [_offline_cargo(x) for x in test], [_offline_cargo(x) for x in lint], [_offline_cargo(x) for x in typ]
+    elif lang == "Go":
+        v = _resolve(str(vers.get("go-version", "")), vers)
+        comp["image"] = f"golang:{v or '1'}-bookworm"
+        comp["install_command"] = ((ci_setup + "\n") if ci_setup else "") + "go mod download && chmod -R a+rwX /go"
+    elif lang == "Python":
+        v = _resolve(str(vers.get("python-version", "")), vers) or "3.12"
+        comp["image"] = f"python:{v}-slim"
+        req = "requirements.txt" if (root / d / "requirements.txt").is_file() else ""
+        comp["install_command"] = ci_full or (f"pip install -q -r {req}" if req else "pip install -q -e .") + \
+            (" && pip install -q " + " ".join(t for t in ("pytest", "ruff", "mypy") if any(t in x for x in test + lint + typ))
+             if any(t in x for t in ("pytest", "ruff", "mypy") for x in test + lint + typ) else "")
+    elif lang == "JavaScript/TypeScript":
+        v = _resolve(str(vers.get("node-version", "")), vers) or "22"
+        comp["image"] = f"node:{v.split('.')[0]}-bookworm"
+        comp["install_command"] = ""
+        comp["network"] = "bridge"
+        ci = "npm ci --no-audit --no-fund" if (root / d / "package-lock.json").is_file() else "npm install --no-audit --no-fund"
+        test = [f"{ci} && {x}" for x in test[:1]]
+    elif lang == "PHP":
+        comp["image"] = "composer:2"
+        comp["install_command"] = ""
+        comp["network"] = "bridge"
+        test = [f"composer install -q && {x}" for x in test[:1]]
+    comp["test_command"] = " && ".join(dict.fromkeys(test))
+    comp["lint_command"] = " && ".join(dict.fromkeys(lint))
+    comp["typecheck_command"] = " && ".join(dict.fromkeys(typ))
+    if not (comp["test_command"] or comp["lint_command"] or comp["typecheck_command"]):
+        return None
+    comp["_from"] = f"job {job} di {js[0]['file']}"
+    return comp

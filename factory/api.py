@@ -1,0 +1,959 @@
+"""HTTP API + SSE + static UI."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import appsettings as AS
+from . import github as GH
+from .assistant import Assistant
+from .jobs import Jobs
+from . import config as C
+from . import connections as CN
+from . import llm as L
+from . import projects as P
+from .budget import start_of_day, start_of_month
+from .db import DB
+from .events import EventBus
+from .notify import Messenger
+from .pipeline import list_pipelines, load_pipeline
+from .runner import Runner
+from .sandbox import docker_available
+from .skills import SkillRegistry
+
+
+class State:
+    db: DB
+    bus: EventBus
+    runner: Runner
+    skills: SkillRegistry
+    messenger: Messenger
+    assistant: Assistant
+    jobs: Jobs
+
+
+S = State()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from . import procs as _procs
+    _procs.acquire_server_lock()  # before anything touches containers or worktrees
+    S.db = DB(C.DATA_DIR / "factory.db")
+    S.db.mark_interrupted()
+    S.bus = EventBus(S.db)
+    S.skills = SkillRegistry()
+    S.runner = Runner(S.db, S.bus, S.skills)
+    AS.apply_secrets()
+    S.jobs = Jobs(S.db, S.bus)
+    S.assistant = Assistant(S.db, S.runner, S.jobs)
+    S.messenger = Messenger(S.db, S.bus, S.runner)
+    await S.messenger.start()
+    from . import janitor, procs
+    S.janitor_report = None
+
+    async def sweep_forever() -> None:
+        # first pass right away: a crash or a kill of the previous server leaves things behind
+        while True:
+            try:
+                S.janitor_report = await janitor.sweep(S.db, _active_runs, _active_jobs)
+                if any(S.janitor_report[k] for k in ("containers", "workspaces")) or S.janitor_report["freed_bytes"]:
+                    S.bus.publish(None, "maintenance", None, message=janitor.summary(S.janitor_report))
+            except Exception as e:  # never take the server down for housekeeping
+                S.bus.publish(None, "warning", None, message=f"manutenzione: {e}")
+            await asyncio.sleep(6 * 3600)
+    sweeper = asyncio.create_task(sweep_forever())
+    yield
+    sweeper.cancel()
+    await asyncio.gather(sweeper, return_exceptions=True)
+    # stop runs and jobs, then wait for their own cleanup (containers, worktrees, wip commits)
+    tasks = [t for t in S.runner.tasks.values() if not t.done()]
+    for rid in S.runner.active():
+        S.runner.cancel(rid)
+    await S.jobs.shutdown()
+    if tasks:
+        await asyncio.wait(tasks, timeout=20)
+    await procs.stop_all()
+    await S.messenger.stop()
+    procs.release_server_lock()
+
+
+app = FastAPI(title="aiFactory", lifespan=lifespan)
+TOKEN = os.environ.get("FACTORY_TOKEN")
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("FACTORY_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
+def _host_ok(host: str) -> bool:
+    host = host.lower()
+    name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+    return name in LOCAL_HOSTS or host in EXTRA_HOSTS or name in EXTRA_HOSTS
+
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    # Without a token the server trusts local requests only. The Host check stops DNS rebinding,
+    # where a web page on another domain resolves its name to 127.0.0.1 to read this API.
+    if not TOKEN and not _host_ok(request.headers.get("host", "")):
+        return JSONResponse({"detail": "host not allowed"}, status_code=421)
+    # The OAuth callback is a browser redirect from the identity provider: it cannot carry the token,
+    # and the single-use random state it must present authenticates it instead.
+    if TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/oauth/callback":
+        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip() \
+            or request.query_params.get("token", "")
+        if not secrets.compare_digest(given, TOKEN):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+# -- models -------------------------------------------------------------------------
+
+class ProjectIn(BaseModel):
+    name: str
+    path: str
+    settings: dict[str, Any] = {}
+
+
+class SettingsIn(BaseModel):
+    settings: dict[str, Any]
+
+
+class RunIn(BaseModel):
+    project_id: str | None = None
+    pipeline: str
+    inputs: dict[str, Any] = {}
+    limits: dict[str, Any] = {}
+    simulate: bool = False
+
+
+class DecisionIn(BaseModel):
+    step_id: str
+    decision: str  # approve | reject
+    note: str | None = None
+
+
+class YamlIn(BaseModel):
+    yaml: str
+
+
+class RoleIn(BaseModel):
+    model: str
+    fallback: list[str] | None = None
+
+
+# -- state --------------------------------------------------------------------------
+
+@app.get("/api/state")
+def state() -> dict:
+    g = C.limits_config().get("global", {})
+    return {
+        "spend_today": round(S.db.spend_since(start_of_day()), 4),
+        "spend_month": round(S.db.spend_since(start_of_month()), 4),
+        "daily_usd": g.get("daily_usd"), "monthly_usd": g.get("monthly_usd"),
+        "active_runs": S.runner.active(), "active_jobs": S.jobs.active_count(), "mock": C.mock_enabled(), "keys": C.provider_keys(),
+        "docker": docker_available(), "node": shutil.which("node") is not None,
+        "skills": len(S.skills.skills), "usage_today": S.db.usage_by_model(start_of_day()),
+        "mock_forced": C.mock_forced(), "spark": _spark(30),
+        "messaging": {"telegram": S.messenger.status()["telegram"]["running"],
+                      "discord": bool(AS.load_prefs()["discord"]["enabled"] and os.environ.get("DISCORD_WEBHOOK_URL"))},
+    }
+
+
+def _spark(minutes: int) -> list[int]:
+    """LLM calls per minute over the last N minutes, oldest first."""
+    now = time.time()
+    start = now - minutes * 60
+    out = [0] * minutes
+    for r in S.db.query("SELECT ts FROM usage WHERE ts>=?", (start,)):
+        i = min(minutes - 1, int((r["ts"] - start) // 60))
+        out[i] += 1
+    return out
+
+
+# -- projects -----------------------------------------------------------------------
+
+@app.get("/api/projects")
+def projects() -> list[dict]:
+    return S.db.list_projects()
+
+
+@app.post("/api/projects")
+def add_project(p: ProjectIn) -> dict:
+    try:
+        return P.register(S.db, p.name, p.path, p.settings)
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/projects/{pid}/settings")
+def project_settings(pid: str, body: SettingsIn) -> dict:
+    if not S.db.get_project(pid):
+        raise HTTPException(404, "no such project")
+    try:
+        S.db.update_project_settings(pid, P.clean_settings(body.settings))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return S.db.get_project(pid)
+
+
+@app.get("/api/projects/{pid}/detect")
+def project_detect(pid: str) -> dict:
+    """Suggested settings read from the repository (CI workflows and manifests), with their evidence."""
+    from .detect import detect
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    return detect(proj["path"])
+
+
+@app.post("/api/projects/{pid}/prepare")
+async def project_prepare(pid: str) -> dict:
+    """Build the sandbox image with the project's dependencies now (otherwise the first run does it)."""
+    from . import sandbox
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    st = proj["settings"]
+    if not st.get("sandbox_image") and not st.get("components"):
+        raise HTTPException(400, "imposta prima l'immagine sandbox")
+    if not sandbox.docker_available():
+        raise HTTPException(409, "docker non trovato su questo computer")
+    base = C.limits_config().get("sandbox") or {}
+    targets = []  # (label, cfg, test command)
+    if st.get("sandbox_image"):
+        targets.append(("principale", {**base, "image": st["sandbox_image"], "install": st.get("install_command") or "",
+                                        "network": st.get("sandbox_network") or "none"}, st.get("test_command")))
+    for c in st.get("components") or []:
+        targets.append((c["name"], {**base, "image": c["image"], "install": c.get("install_command") or "",
+                                     "dir": c.get("dir", ""), "network": c.get("network") or "none"},
+                        c.get("test_command")))
+    if S.jobs.list(5, pid, active=True):
+        raise HTTPException(409, "c'è già un'attività in corso per questo progetto (vedi Monitor → Attività)")
+
+    async def work(job: Any) -> dict:
+        from . import workspace
+        w = None
+        try:
+            # a detached worktree: the repository itself is never written (caches, build output)
+            job.step("copia di lavoro separata del repository")
+            w = await workspace.create(f"prepare-{job.id}", Path(proj["path"]), "read")
+            res: dict[str, Any] = {"targets": []}
+            for label, cfg, test in targets:
+                job.step(f"{label}: immagine {cfg['image']} con le dipendenze (solo la prima volta o se cambiano)")
+                img, err = await sandbox.prepared_image(w["ws"], cfg, job.log)
+                item: dict[str, Any] = {"name": label, "image": img, "error": err}
+                if not err and test:
+                    job.step(f"{label}: test senza rete — {test}")
+                    r = await sandbox.run(test, w["ws"], cfg, timeout=1500, max_output=3000, on_line=job.log)
+                    item["test"] = {"code": r["code"], "tail": r["output"][-1500:]}
+                    outcome = "superati" if r["code"] == 0 else f"falliti (exit {r['code']})"
+                    job.step(f"{label}: test {outcome}")
+                elif err:
+                    job.step(f"{label}: preparazione non riuscita")
+                res["targets"].append(item)
+            bad = [x for x in res["targets"] if x["error"] or (x.get("test") or {}).get("code")]
+            if bad:
+                res["_failed"] = "; ".join(f"{x['name']}: " + ("preparazione non riuscita" if x["error"] else "test falliti")
+                                           for x in bad)
+            return res
+        finally:
+            if w:
+                await workspace.remove(w["ws"], w["source"])
+
+    return S.jobs.start("prepare", f"Prepara sandbox · {proj['name']}", work, project_id=pid)
+
+
+def _active_runs() -> set[str]:
+    return set(S.runner.active())
+
+
+def _active_jobs() -> set[str]:
+    return S.jobs.active_ids()
+
+
+@app.get("/api/maintenance")
+async def maintenance_report() -> dict:
+    """What a cleanup would remove now (nothing is touched), plus the last automatic sweep."""
+    from . import janitor
+    r = await janitor.sweep(S.db, _active_runs, _active_jobs, dry=True, image_grace_s=0)
+    return {"preview": r, "summary": janitor.summary(r), "last": S.janitor_report}
+
+
+@app.post("/api/maintenance/cleanup")
+async def maintenance_cleanup() -> dict:
+    from . import janitor
+    # on demand: superseded images go now, without the grace period of the automatic sweep
+    r = await janitor.sweep(S.db, _active_runs, _active_jobs, image_grace_s=0)
+    S.janitor_report = r
+    S.bus.publish(None, "maintenance", None, message=janitor.summary(r))
+    return {"report": r, "summary": janitor.summary(r)}
+
+
+@app.post("/api/demo")
+async def demo_project() -> dict:
+    """Create (once) a small sample repository and register it, to try the pipelines in simulation."""
+    from .demo import create_demo_repo
+    path = await create_demo_repo(C.DATA_DIR / "demo" / "shop-api")
+    existing = S.db.project_by_path(str(path))
+    if existing:
+        return existing
+    pid = secrets.token_hex(6)
+    S.db.add_project(pid, "demo-shop", str(path), {"notes": "Progetto demo creato dal tour guidato."})
+    return S.db.get_project(pid)
+
+
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: str) -> dict:
+    S.db.delete_project(pid)
+    return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/knowledge")
+def knowledge(pid: str) -> dict:
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    d = S.runner.knowledge_dir(p)
+    files = sorted(x.relative_to(d).as_posix() for x in d.rglob("*") if x.is_file()) if d.exists() else []
+    return {"dir": str(d), "files": files}
+
+
+@app.get("/api/projects/{pid}/knowledge/file", response_class=PlainTextResponse)
+def knowledge_file(pid: str, path: str) -> str:
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    d = S.runner.knowledge_dir(p).resolve()
+    f = (d / path).resolve()
+    if not f.is_relative_to(d) or not f.is_file():
+        raise HTTPException(404, "no such file")
+    return f.read_text(encoding="utf-8", errors="replace")
+
+
+# -- pipelines & skills ---------------------------------------------------------------
+
+@app.get("/api/pipelines")
+def pipelines() -> list[dict]:
+    return list_pipelines()
+
+
+@app.get("/api/pipelines/{name}", response_class=PlainTextResponse)
+def pipeline_source(name: str) -> str:
+    load_pipeline(name)
+    return (C.PIPELINES_DIR / f"{name}.yaml").read_text()
+
+
+@app.get("/api/skills")
+def skills() -> list[dict]:
+    S.skills.reload()
+    return S.skills.list()
+
+
+# -- runs ---------------------------------------------------------------------------
+
+@app.get("/api/runs")
+def runs(limit: int = 100, project_id: str | None = None) -> list[dict]:
+    return S.db.list_runs(limit, project_id)
+
+
+@app.post("/api/runs")
+async def create_run(body: RunIn) -> dict:
+    try:
+        rid = await S.runner.start(body.project_id, body.pipeline, body.inputs, body.limits, body.simulate)
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e))
+    return {"id": rid}
+
+
+@app.get("/api/runs/{rid}")
+def run_detail(rid: str) -> dict:
+    r = S.db.get_run(rid)
+    if not r:
+        raise HTTPException(404, "no such run")
+    adir = C.DATA_DIR / "runs" / rid / "artifacts"
+    arts = sorted(p.relative_to(adir).as_posix() for p in adir.rglob("*") if p.is_file()) if adir.exists() else []
+    r["summary"] = json.loads(r["summary"]) if r.get("summary") else None
+    return {"run": r, "steps": S.db.list_steps(rid), "approvals": S.db.approvals(rid), "artifacts": arts,
+            "project": S.db.get_project(r["project_id"]) if r.get("project_id") else None}
+
+
+@app.get("/api/runs/{rid}/artifacts/{name:path}", response_class=PlainTextResponse)
+def artifact(rid: str, name: str) -> str:
+    adir = (C.DATA_DIR / "runs" / rid / "artifacts").resolve()
+    f = (adir / name).resolve()
+    if not f.is_relative_to(adir) or not f.is_file():
+        raise HTTPException(404, "no such artifact")
+    return f.read_text(encoding="utf-8", errors="replace")
+
+
+@app.get("/api/runs/{rid}/files")
+def run_files(rid: str) -> list[str]:
+    d = (C.DATA_DIR / "runs" / rid).resolve()
+    if not d.exists():
+        raise HTTPException(404, "no such run")
+    return sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())[:2000]
+
+
+@app.get("/api/runs/{rid}/file", response_class=PlainTextResponse)
+def run_file(rid: str, path: str) -> str:
+    d = (C.DATA_DIR / "runs" / rid).resolve()
+    f = (d / path).resolve()
+    if not f.is_relative_to(d) or not f.is_file():
+        raise HTTPException(404, "no such file")
+    return f.read_text(encoding="utf-8", errors="replace")[:2_000_000]
+
+
+class ResumeIn(BaseModel):
+    limits: dict[str, Any] = {}
+
+
+@app.post("/api/runs/{rid}/resume")
+async def resume_run(rid: str, body: ResumeIn) -> dict:
+    try:
+        new = await S.runner.resume(rid, body.limits)
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e)) from e
+    return {"id": new}
+
+
+@app.post("/api/runs/{rid}/cancel")
+def cancel(rid: str) -> dict:
+    return {"ok": S.runner.cancel(rid)}
+
+
+@app.post("/api/runs/{rid}/decide")
+def decide(rid: str, body: DecisionIn) -> dict:
+    if body.decision not in ("approve", "reject"):
+        raise HTTPException(400, "decision must be approve or reject")
+    if not S.runner.decide(rid, body.step_id, body.decision, body.note):
+        raise HTTPException(409, "no pending approval for this step")
+    return {"ok": True}
+
+
+@app.get("/api/runs/{rid}/events")
+def run_events(rid: str, after: int = 0, limit: int = 1500) -> list[dict]:
+    return S.db.events_after(rid, after, limit=min(limit, 5000))
+
+
+@app.get("/api/events")
+async def events(request: Request, run_id: str | None = None, after: int = 0):
+    q = S.bus.subscribe(run_id)
+
+    async def gen():
+        try:
+            backlog = S.db.events_after(run_id, after, limit=800 if run_id else 200)
+            last = after
+            for e in backlog:
+                last = e["id"]
+                yield f"id: {e['id']}\ndata: {json.dumps(e, default=str)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    e = await asyncio.wait_for(q.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                if e["id"] <= last:
+                    continue
+                yield f"id: {e['id']}\ndata: {json.dumps(e, default=str)}\n\n"
+        finally:
+            S.bus.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# -- config -------------------------------------------------------------------------
+
+def _yaml_payload(path: Path) -> dict:
+    text = path.read_text() if path.exists() else ""
+    return {"yaml": text, "data": yaml.safe_load(text) or {}}
+
+
+@app.get("/api/config/{name}")
+def get_config(name: str) -> dict:
+    if name not in ("models", "limits", "skills"):
+        raise HTTPException(404, "unknown config")
+    return _yaml_payload(C.CONFIG_DIR / f"{name}.yaml")
+
+
+@app.put("/api/config/{name}")
+def put_config(name: str, body: YamlIn) -> dict:
+    if name not in ("models", "limits"):
+        raise HTTPException(404, "unknown config")
+    try:
+        data = yaml.safe_load(body.yaml) or {}
+    except yaml.YAMLError as e:
+        raise HTTPException(400, f"invalid YAML: {e}")
+    if not isinstance(data, dict):
+        raise HTTPException(400, "the document must be a mapping")
+    if name == "models":
+        for role, rc in (data.get("roles") or {}).items():
+            model = rc if isinstance(rc, str) else (rc or {}).get("model")
+            if not model or not isinstance(model, str):
+                raise HTTPException(400, f"role {role} has no model")
+    if name == "limits":
+        for k in ("daily_usd", "monthly_usd"):
+            v = (data.get("global") or {}).get(k)
+            if v is not None and (not isinstance(v, (int, float)) or v < 0):
+                raise HTTPException(400, f"global.{k} must be a non-negative number")
+    C.save_text_atomic(C.CONFIG_DIR / f"{name}.yaml", body.yaml)
+    return _yaml_payload(C.CONFIG_DIR / f"{name}.yaml")
+
+
+@app.put("/api/config/models/roles/{role}")
+def put_role(role: str, body: RoleIn) -> dict:
+    path = C.CONFIG_DIR / "models.yaml"
+    data = yaml.safe_load(path.read_text()) or {}
+    roles = data.setdefault("roles", {})
+    rc = roles.get(role)
+    rc = {"model": rc} if isinstance(rc, str) else dict(rc or {})
+    rc["model"] = body.model.strip()
+    if body.fallback is not None:
+        rc["fallback"] = [m.strip() for m in body.fallback if m.strip()]
+    roles[role] = rc
+    C.save_text_atomic(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+    return _yaml_payload(path)
+
+
+# -- monitor ------------------------------------------------------------------------
+
+PROVIDER_ORDER = ["gemini", "anthropic", "deepseek", "openrouter", "openai", "moonshot"]
+
+
+def provider_of(model: str | None) -> str:
+    m = (model or "").removeprefix("mock:").lower()
+    head = m.split("/", 1)[0] if "/" in m else ""
+    if head in ("vertex_ai", "google", "gemini"):
+        return "gemini"
+    if head in PROVIDER_ORDER:
+        return head
+    for key, p in (("claude", "anthropic"), ("gemini", "gemini"), ("deepseek", "deepseek"),
+                   ("gpt", "openai"), ("o3", "openai"), ("kimi", "moonshot"), ("moonshot", "moonshot")):
+        if m.startswith(key) or f"/{key}" in m:
+            return p
+    return "other"
+
+
+@app.get("/api/metrics")
+def metrics(minutes: int = 60, bucket: int = 60) -> dict:
+    minutes = max(5, min(minutes, 24 * 60))
+    bucket = max(10, min(bucket, 3600))
+    now = time.time()
+    n = max(1, int(minutes * 60 // bucket))
+    start = now - n * bucket
+    series: dict[str, dict[str, list[float]]] = {}
+    mock_calls = 0
+    rows = S.db.query("SELECT ts, model, role, tokens_in, tokens_out, cost_usd, mock FROM usage WHERE ts>=?", (start,))
+    for r in rows:
+        p = provider_of(r["model"])
+        s = series.setdefault(p, {"cost": [0.0] * n, "calls": [0] * n, "tokens": [0] * n})
+        i = min(n - 1, int((r["ts"] - start) // bucket))
+        s["cost"][i] += r["cost_usd"] or 0
+        s["calls"][i] += 1
+        s["tokens"][i] += (r["tokens_in"] or 0) + (r["tokens_out"] or 0)
+        mock_calls += 1 if r["mock"] else 0
+    today = S.db.query(
+        "SELECT model, role, COUNT(*) calls, SUM(cost_usd) cost, SUM(tokens_in) tin, SUM(tokens_out) tout,"
+        " MAX(mock) mock FROM usage WHERE ts>=? GROUP BY model, role", (start_of_day(),))
+    by_provider: dict[str, dict[str, float]] = {}
+    for r in today:
+        d = by_provider.setdefault(provider_of(r["model"]), {"cost": 0, "calls": 0, "tokens": 0, "mock": 0})
+        d["cost"] += r["cost"] or 0
+        d["calls"] += r["calls"]
+        d["tokens"] += (r["tin"] or 0) + (r["tout"] or 0)
+        d["mock"] = max(d["mock"], r["mock"] or 0)
+    order = [p for p in PROVIDER_ORDER if p in series or p in by_provider]
+    order += [p for p in list(series) + list(by_provider) if p not in order]
+    running = []
+    for rid in S.runner.active():
+        run = S.db.get_run(rid)
+        for st in S.db.query("SELECT step_id, name, type, role, model, started_at, cost_usd FROM steps"
+                             " WHERE run_id=? AND status='running' ORDER BY seq", (rid,)):
+            running.append({**st, "run_id": rid, "pipeline": run["pipeline"] if run else ""})
+    return {
+        "now": now, "start": start, "bucket": bucket, "n": n, "providers": list(dict.fromkeys(order)),
+        "series": series, "mock_calls": mock_calls, "total_calls": len(rows),
+        "today": by_provider, "inflight": sorted(L.INFLIGHT.values(), key=lambda x: x["started"]),
+        "running_steps": running,
+    }
+
+
+# -- app settings: keys, preferences, messaging ---------------------------------------
+
+class SecretIn(BaseModel):
+    value: str | None = None
+
+
+class PrefsIn(BaseModel):
+    prefs: dict[str, Any]
+
+
+@app.get("/api/settings/keys")
+def settings_keys() -> list[dict]:
+    return AS.key_status()
+
+
+@app.put("/api/settings/keys/{name}")
+def put_key(name: str, body: SecretIn) -> list[dict]:
+    try:
+        AS.set_secret(name, body.value)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if name == "TELEGRAM_BOT_TOKEN":
+        S.messenger.reload()
+    return AS.key_status()
+
+
+@app.post("/api/settings/keys/{name}/verify")
+async def verify_key(name: str) -> dict:
+    if name not in AS.KEY_NAMES:
+        raise HTTPException(404, "unknown key")
+    return await AS.verify(name)
+
+
+@app.get("/api/settings/prefs")
+def get_prefs() -> dict:
+    return {"prefs": AS.load_prefs(), "mock_forced": C.mock_forced(), "mock": C.mock_enabled(),
+            "data_dir": str(C.DATA_DIR), "config_dir": str(C.CONFIG_DIR), "token": bool(TOKEN),
+            "docker": docker_available(), "node": shutil.which("node") is not None,
+            "tools": {t: shutil.which(t) is not None for t in ("git", "rg", "gitleaks", "osv-scanner", "semgrep")}}
+
+
+@app.put("/api/settings/prefs")
+def put_prefs(body: PrefsIn) -> dict:
+    try:
+        AS.save_prefs(body.prefs)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    S.messenger.reload()
+    return get_prefs()
+
+
+@app.get("/api/messaging")
+def messaging() -> dict:
+    return S.messenger.status()
+
+
+@app.post("/api/messaging/telegram/pair")
+def telegram_pair() -> dict:
+    if not S.messenger.status()["telegram"]["running"]:
+        raise HTTPException(409, "enable Telegram and set a valid bot token first")
+    return S.messenger.new_pair_code()
+
+
+@app.delete("/api/messaging/telegram/chats/{chat_id}")
+def telegram_unpair(chat_id: int) -> dict:
+    AS.remove_chat(chat_id)
+    return S.messenger.status()
+
+
+@app.post("/api/messaging/test")
+async def messaging_test() -> dict:
+    from .notify import Note
+    res = await S.messenger.send(Note("🔔 Messaggio di prova da aiFactory",
+                                      ["Se lo leggi, le notifiche funzionano."]))
+    if not res:
+        raise HTTPException(409, "no channel is enabled and configured")
+    return {"results": res}
+
+
+# -- static UI ----------------------------------------------------------------------
+
+# -- setup assistant ------------------------------------------------------------------------
+
+class AsstMessageIn(BaseModel):
+    text: str
+
+
+class AsstCardIn(BaseModel):
+    action: str = "answer"  # answer | approve | reject
+    value: str | None = None
+    payload: dict[str, Any] | None = None
+    note: str | None = None
+
+
+@app.get("/api/assistant/sessions")
+def assistant_sessions() -> list[dict]:
+    return S.assistant.list()
+
+
+@app.post("/api/assistant/sessions")
+def assistant_new() -> dict:
+    return S.assistant.create()
+
+
+@app.get("/api/assistant/sessions/{sid}")
+def assistant_get(sid: str) -> dict:
+    try:
+        return S.assistant.get(sid)
+    except KeyError:
+        raise HTTPException(404, "no such conversation")
+
+
+@app.delete("/api/assistant/sessions/{sid}")
+def assistant_delete(sid: str) -> dict:
+    S.assistant.delete(sid)
+    return {"ok": True}
+
+
+@app.post("/api/assistant/sessions/{sid}/messages")
+async def assistant_message(sid: str, body: AsstMessageIn) -> dict:
+    try:
+        return S.assistant.post_message(sid, body.text)
+    except KeyError:
+        raise HTTPException(404, "no such conversation")
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/assistant/sessions/{sid}/cards/{cid}")
+async def assistant_card(sid: str, cid: str, body: AsstCardIn) -> dict:
+    try:
+        return S.assistant.answer(sid, cid, body.model_dump())
+    except KeyError:
+        raise HTTPException(404, "no such conversation")
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e))
+
+
+# -- GitHub ---------------------------------------------------------------------------------
+
+class CloneIn(BaseModel):
+    source: str
+    name: str | None = None
+    branch: str | None = None
+
+
+@app.get("/api/github/me")
+async def github_me() -> dict:
+    return {"connected": bool(GH.token()), "user": await GH.whoami() if GH.token() else None}
+
+
+@app.get("/api/github/repos")
+async def github_repos(q: str = "") -> list[dict]:
+    try:
+        return await GH.my_repos(q)
+    except PermissionError as e:
+        raise HTTPException(409, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/github/search")
+async def github_search(q: str) -> list[dict]:
+    try:
+        return await GH.search(q)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
+async def _register_clone(plan: dict) -> dict:
+    proj = P.register(S.db, plan["name"], plan["dest"])
+    return {"project_id": proj["id"], "name": proj["name"]}
+
+
+def start_clone_job(source: str, name: str | None, branch: str | None) -> dict:
+    plan = GH.plan_clone(source, name, branch)
+    return S.jobs.start("clone", f"Clona {plan['url'].removeprefix('https://')}",
+                        lambda job: GH.clone(job, plan, _register_clone), meta=plan)
+
+
+@app.post("/api/github/clone")
+async def github_clone(body: CloneIn) -> dict:
+    try:
+        return start_clone_job(body.source, body.name, body.branch or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/jobs")
+def jobs_list(project_id: str | None = None, active: bool = False, limit: int = 50) -> list[dict]:
+    return S.jobs.list(min(200, limit), project_id, active)
+
+
+@app.get("/api/jobs/{jid}")
+def job_status(jid: str) -> dict:
+    job = S.jobs.get(jid)
+    if not job:
+        raise HTTPException(404, "no such job")
+    return job
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def job_cancel(jid: str) -> dict:
+    if not S.jobs.cancel(jid):
+        raise HTTPException(409, "l'attività non è in corso")
+    return {"ok": True}
+
+
+# -- connections (third-party APIs) -----------------------------------------------------
+
+class ConnIn(BaseModel):
+    data: dict[str, Any]
+
+
+class SecretIn(BaseModel):
+    value: str | None = None
+
+
+class TestIn(BaseModel):
+    path: str = ""
+
+
+class SpecIn(BaseModel):
+    text: str | None = None
+
+
+def _redirect_uri() -> str:
+    return AS.load_prefs()["base_url"].rstrip("/") + "/api/oauth/callback"
+
+
+@app.get("/api/connections")
+def connections() -> dict:
+    return {"connections": CN.list_public(), "presets": CN.PRESETS, "kinds": CN.KINDS,
+            "auth_types": CN.AUTH_TYPES, "secret_fields": CN.SECRET_FIELDS, "redirect_uri": _redirect_uri()}
+
+
+@app.post("/api/connections")
+def create_connection(body: ConnIn) -> dict:
+    try:
+        return CN.save(body.data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/connections/{cid}")
+def update_connection(cid: str, body: ConnIn) -> dict:
+    try:
+        return CN.save({**body.data, "id": cid}, cid)
+    except KeyError:
+        raise HTTPException(404, "no such connection")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/connections/{cid}")
+def delete_connection(cid: str) -> dict:
+    CN.delete(cid)
+    return {"ok": True}
+
+
+@app.put("/api/connections/{cid}/secrets/{field}")
+def set_connection_secret(cid: str, field: str, body: SecretIn) -> dict:
+    try:
+        CN.set_secret(cid, field, body.value)
+    except KeyError:
+        raise HTTPException(404, "no such connection")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return CN.public(CN.get(cid))
+
+
+@app.post("/api/connections/{cid}/test")
+async def test_connection(cid: str, body: TestIn) -> dict:
+    if not CN.exists(cid):
+        raise HTTPException(404, "no such connection")
+    try:
+        return {"ok": True, **(await CN.test_call(cid, body.path, S.db))}
+    except Exception as e:
+        return {"ok": False, "output": str(e)[:1500]}
+
+
+@app.post("/api/connections/{cid}/spec")
+async def load_connection_spec(cid: str, body: SpecIn) -> dict:
+    try:
+        return {"ok": True, "spec": await CN.load_spec(cid, body.text)}
+    except KeyError:
+        raise HTTPException(404, "no such connection")
+    except Exception as e:
+        raise HTTPException(400, str(e)[:800])
+
+
+@app.get("/api/connections/{cid}/calls")
+def connection_calls(cid: str, limit: int = 100) -> list[dict]:
+    return S.db.http_calls(conn=cid, limit=min(limit, 500))
+
+
+@app.post("/api/connections/{cid}/oauth/start")
+def oauth_start(cid: str) -> dict:
+    try:
+        return {"url": CN.oauth_start(cid, _redirect_uri()), "redirect_uri": _redirect_uri()}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/connections/{cid}/oauth/forget")
+def oauth_forget(cid: str) -> dict:
+    CN.forget_tokens(cid)
+    return {"ok": True}
+
+
+def _oauth_page(title: str, text: str, ok: bool) -> HTMLResponse:
+    import html as _h
+    color = "#5fb07a" if ok else "#e0605a"
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>aiFactory</title><body style='background:#0e1418;color:#d8dee3;"
+        f"font:15px ui-monospace,monospace;display:grid;place-items:center;height:100vh;margin:0'>"
+        f"<div style='border:1px solid {color};padding:24px 32px;max-width:60ch'><b style='color:{color}'>"
+        f"{_h.escape(title)}</b><p>{_h.escape(text)}</p></div>", status_code=200 if ok else 400)
+
+
+@app.get("/api/oauth/callback")
+async def oauth_callback(state: str = "", code: str = "", error: str = "", error_description: str = ""):
+    if error:
+        return _oauth_page("Autorizzazione non riuscita", error_description or error, False)
+    try:
+        name = await CN.oauth_finish(state, code)
+    except Exception as e:
+        return _oauth_page("Autorizzazione non riuscita", str(e)[:400], False)
+    return _oauth_page("Connessione autorizzata", f"{name}: puoi chiudere questa scheda e tornare al pannello.", True)
+
+
+@app.get("/api/runs/{rid}/http")
+def run_http_calls(rid: str) -> list[dict]:
+    return S.db.http_calls(rid=rid, limit=1000)
+
+
+@app.get("/api/http/{call_id}")
+def http_call_detail(call_id: int) -> dict:
+    row = S.db.one("SELECT * FROM http_calls WHERE id=?", (call_id,))
+    if not row:
+        raise HTTPException(404, "no such call")
+    f = Path(row["file"] or "").resolve()
+    if not f.is_relative_to(C.DATA_DIR.resolve()) or not f.is_file():
+        raise HTTPException(404, "record not found")
+    return json.loads(f.read_text())
+
+
+if C.WEB_DIST.exists():
+    app.mount("/assets", StaticFiles(directory=C.WEB_DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}")
+    def spa(path: str):
+        f = (C.WEB_DIST / path).resolve()
+        if path and f.is_relative_to(C.WEB_DIST.resolve()) and f.is_file():
+            return FileResponse(f)
+        return FileResponse(C.WEB_DIST / "index.html")

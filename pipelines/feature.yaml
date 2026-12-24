@@ -1,0 +1,338 @@
+title: Nuova feature
+description: >
+  (Se ci sono sistemi esterni: esplorazione delle connessioni nello stesso run) → piano → verifica dei fatti sul web (agente senza accesso al codice) → critica di un altro provider con ricerca →
+  approvazione → loop (design, build in sandbox, gate,
+  revisori in parallelo, aggregatore che rimanda allo strato giusto) → approver → commit sul branch factory/<run>.
+workspace: write
+result: report
+inputs:
+  - {name: request, type: text, required: true, label: "Cosa sviluppare"}
+  - {name: xl, type: bool, default: false, label: "Feature grande (planner Fable)"}
+  - {name: approve_plan, type: bool, default: true, label: "Chiedi approvazione del piano"}
+  - {name: max_rounds, type: int, default: 3, label: "Round massimi build/review"}
+  - {name: semgrep, type: bool, default: false, label: "Esegui semgrep nei gate (scarica regole)"}
+  - {name: web, type: bool, default: true, label: "Ricerca web (fatti del piano, critica, advisory nelle review di sicurezza)"}
+  - {name: connections, type: connections, label: "Sistemi esterni coinvolti (connessioni)"}
+  - {name: explore, type: select, options: [auto, always, never], default: auto, label: "Esplora le connessioni prima del piano (auto = solo se manca la guida)"}
+
+steps:
+  - id: repomap
+    type: builtin
+    fn: repo_map
+
+  # Same run, nested pipeline: for each external system without an integration guide (or always,
+  # if asked), explore it with real read calls and save guide + recorded responses to the knowledge.
+  - id: integrations
+    name: Esplorazione integrazioni
+    type: map
+    when: "inputs.connections and inputs.explore != 'never'"
+    items: "inputs.connections"
+    concurrency: 1
+    as: conn
+    step:
+      id: explore
+      type: pipeline
+      pipeline: integration-explore
+      when: "inputs.explore == 'always' or not knowledge.exists('integrations/' ~ conn ~ '.md')"
+      inputs:
+        connection: "=conn"
+        goal: "=inputs.request"
+        web: "=inputs.web"
+        approve_plan: "=inputs.approve_plan"
+        rounds: 3
+
+  - id: plan
+    name: Piano
+    type: llm
+    role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
+    skills: [spec-writing]
+    prompt: feature/plan.md
+    schema: shared/plan.schema.json
+
+  # Web research isolated from the code: this agent can search and open pages but has no repository
+  # access, and gets only the planner's self-contained questions.
+  - id: plan_research
+    name: Ricerca web (isolata dal codice)
+    type: map
+    when: "inputs.web and web_ok and a.plan.web_questions"
+    items: "a.plan.web_questions[:5]"
+    concurrency: 3
+    as: q
+    step:
+      id: web_researcher
+      type: agent
+      role: researcher
+      no_brief: true
+      skills: [research-standards]
+      tools: [web]
+      max_steps: 12
+      prompt: feature/web_question.md
+      schema: shared/research_answer.schema.json
+      continue_on_error: true
+    continue_on_error: true
+
+  - id: plan_critique
+    name: Critica del piano (altro provider)
+    type: agent
+    role: plan_critic
+    tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
+    max_steps: 16
+    prompt: feature/plan_critique.md
+    schema: shared/critique.schema.json
+    continue_on_error: true
+
+  - id: plan_revised
+    name: Piano rivisto
+    type: llm
+    role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
+    when: "a.plan_critique.verdict == 'revise'"
+    skills: [spec-writing]
+    prompt: feature/plan_revise.md
+    schema: shared/plan.schema.json
+    output: plan
+
+  - id: plan_approval
+    name: Approvazione piano
+    type: human
+    auto_approve_if: "not inputs.approve_plan"
+    message: |
+      Piano per: {{ inputs.request }}
+
+      {{ a.plan.summary }}
+
+      Task:
+      {% for t in a.plan.tasks %}- [{{ t.id }}] {{ t.title }} ({{ t.files | join(', ') }})
+      {% endfor %}
+      Criteri di accettazione:
+      {% for c in a.plan.acceptance_criteria %}- {{ c }}
+      {% endfor %}
+      Dimensione: {{ a.plan.size }}. Rischi: {{ a.plan.risks | join('; ') }}
+
+  - id: build_loop
+    name: Build / review
+    type: loop
+    max_rounds: "=inputs.max_rounds"
+    until: "a.aggregate.route in ['done', 'human'] or a.stall.stalled or (a.diff and a.diff.too_large)"
+    reset_each_round: [diff, gates, reviews, security, sec_packet, sec_review, sec_gate, sec_comment,
+                       security_generic, bugs, tests, style, ux, stall]
+    steps:
+      - id: replan
+        name: Ri-pianificazione
+        type: llm
+        role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
+        when: "round > 1 and a.aggregate.route == 'plan'"
+        skills: [spec-writing]
+        prompt: feature/plan_revise.md
+        schema: shared/plan.schema.json
+        output: plan
+
+      - id: design
+        name: Design / spec
+        type: llm
+        role: designer
+        when: "round == 1 or a.aggregate.route in ['design', 'plan']"
+        skills: [spec-writing]
+        prompt: feature/design.md
+        max_tokens: 24000
+
+      - id: build
+        name: Build
+        type: agent
+        role: builder
+        tools: [read, write, exec]
+        max_steps: 60
+        escalation_level: "0 if round == 1 else (round - 1 if a.aggregate.route == 'build' else 0)"
+        prompt: feature/build.md
+
+      - id: diff
+        type: builtin
+        fn: diff
+
+      - id: gates
+        name: Gate deterministici
+        type: builtin
+        fn: run_gates
+        args: {semgrep: "=inputs.semgrep"}
+
+      - id: reviews
+        name: Revisori
+        type: parallel
+        when: "a.gates.ok and not a.diff.empty"
+        steps:
+          - id: security
+            name: Security (diff-review Cloudflare)
+            type: group
+            when: "skills.get('security-audit') and has('node')"
+            steps:
+              - id: sec_packet
+                type: shell
+                cwd: "{{ ws }}"
+                run: >
+                  node {{ (skills['security-audit'].dir ~ '/diff-review/build-packet.cjs') | shq }}
+                  --repo {{ ws | shq }} --base {{ base | shq }} --head WORKTREE
+                  --out {{ (run_dir ~ '/sec/r' ~ round ~ '/review-packet.md') | shq }}
+                  --meta {{ (run_dir ~ '/sec/r' ~ round ~ '/review-meta.json') | shq }}
+                  {% if knowledge.exists('security/baseline.json') %}--baseline {{ (kdir ~ '/security/baseline.json') | shq }}{% endif %}
+                ok_codes: [0, 10]
+              - id: sec_review
+                type: agent
+                role: reviewer_security
+                when: "a.sec_packet.code == 0"
+                no_brief: true
+                system_text: "You are a read-only security reviewer following a review packet."
+                vars: {marker: "=== CHANGE DATA ===", search: "=inputs.web and web_ok"}
+                tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
+                read_roots: ["{{ run_dir }}/sec"]
+                max_steps: 40
+                prompt: security/packet_task.md
+                save_as: "{{ run_dir }}/sec/r{{ round }}/review-output.txt"
+              - id: sec_gate
+                type: shell
+                when: "a.sec_packet.code == 0"
+                cwd: "{{ ws }}"
+                run: >
+                  node {{ (skills['security-audit'].dir ~ '/diff-review/gate.cjs') | shq }}
+                  --input {{ (run_dir ~ '/sec/r' ~ round ~ '/review-output.txt') | shq }}
+                  --meta {{ (run_dir ~ '/sec/r' ~ round ~ '/review-meta.json') | shq }} --repo {{ ws | shq }}
+                  --markdown {{ (run_dir ~ '/sec/r' ~ round ~ '/review-comment.md') | shq }}
+                  --json {{ (run_dir ~ '/sec/r' ~ round ~ '/review-result.json') | shq }}
+                ok_codes: [0, 1, 4]
+                allow_fail: true
+              - id: sec_comment
+                type: builtin
+                fn: read
+                when: "a.sec_packet.code == 0"
+                args: {path: "{{ run_dir }}/sec/r{{ round }}/review-comment.md", default: ""}
+            continue_on_error: true
+
+          - id: security_generic
+            name: Security (generico)
+            type: agent
+            role: reviewer_security
+            tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
+            max_steps: 20
+            when: "not (skills.get('security-audit') and has('node'))"
+            skills: [code-review]
+            prompt: review/security.md
+            schema: shared/review.schema.json
+            continue_on_error: true
+
+          - id: bugs
+            name: Bug / logica
+            type: llm
+            role: reviewer_bugs
+            skills: [code-review]
+            prompt: review/bugs.md
+            schema: shared/review.schema.json
+            continue_on_error: true
+
+          - id: tests
+            name: Test
+            type: llm
+            role: reviewer_tests
+            skills: [code-review]
+            prompt: review/tests.md
+            schema: shared/review.schema.json
+            continue_on_error: true
+
+          - id: style
+            name: Stile
+            type: llm
+            role: reviewer_style
+            skills: [code-review]
+            prompt: review/style.md
+            schema: shared/review.schema.json
+            continue_on_error: true
+
+          - id: ux
+            name: UX/UI
+            type: llm
+            role: reviewer_ux
+            when: "a.diff.stats.frontend"
+            skills: [code-review]
+            prompt: review/ux.md
+            schema: shared/review.schema.json
+            continue_on_error: true
+
+      - id: aggregate
+        name: Aggregatore
+        type: llm
+        role: aggregator
+        prompt: feature/aggregate.md
+        schema: shared/aggregate.schema.json
+
+      - id: stall
+        type: builtin
+        fn: stall
+        args: {artifact: aggregate, key: findings}
+
+  - id: approve
+    name: Approver
+    type: llm
+    role: approver
+    when: "a.aggregate.route == 'done' and not a.diff.empty"
+    prompt: feature/approve.md
+    schema: shared/approve.schema.json
+
+  - id: human_review
+    name: Decisione umana
+    type: human
+    when: "not (a.approve.decision == 'approve')"
+    on_reject: continue
+    message: |
+      La pipeline non ha approvato da sola.
+      Route finale: {{ a.aggregate.route }} — {{ a.aggregate.reason }}
+      {% if a.stall.stalled %}Stallo: gli stessi findings sono tornati.{% endif %}
+      {% if a.diff.too_large %}Il diff supera il limite di righe.{% endif %}
+      {% if a.approve %}Approver: {{ a.approve.decision }} — {{ a.approve.reason }}{% endif %}
+      Findings aperti:
+      {% for f in a.aggregate.findings %}- [{{ f.severity }}] {{ f.title }} ({{ f.source }})
+      {% endfor %}
+      Approva per fare commit sul branch {{ branch }} così com'è, rifiuta per lasciarlo senza commit.
+
+  - id: commit
+    type: builtin
+    fn: commit
+    when: "(a.approve.decision == 'approve' or a.human_review.decision == 'approve') and not a.diff.empty"
+    args:
+      message: "{{ a.approve.commit_message or ('aiFactory: ' ~ inputs.request[:60]) }}"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Feature: {{ inputs.request }}
+
+      Run `{{ run_id }}` — branch `{{ branch }}`{% if a.commit.sha %} — commit `{{ a.commit.sha[:10] }}`{% else %} — nessun commit{% endif %}
+
+      ## Piano
+      {{ a.plan.summary }}
+
+      {% for t in a.plan.tasks %}- [{{ t.id }}] {{ t.title }}
+      {% endfor %}
+
+      ## Esito
+      - Round: {{ a.build_loop.rounds }}
+      - Route finale: {{ a.aggregate.route }} — {{ a.aggregate.reason }}
+      - Approver: {{ a.approve.decision or 'n/a' }} — {{ a.approve.reason or '' }}
+      - Gate:
+      {{ a.gates.summary }}
+      - Diff: {{ a.diff.stats.changed }} file, +{{ a.diff.stats.added }} / -{{ a.diff.stats.removed }}
+
+      ## Findings aperti
+      {% for f in a.aggregate.findings %}- [{{ f.severity }}] {{ f.title }} — {{ f.action }} ({{ f.source }})
+      {% else %}nessuno
+      {% endfor %}
+
+      {% if a.approve.pr_body %}## Descrizione PR
+      **{{ a.approve.pr_title }}**
+
+      {{ a.approve.pr_body }}
+      {% endif %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

@@ -1,0 +1,74 @@
+{
+ "type": "object",
+ "properties": {
+  "module": {
+   "type": "string"
+  },
+  "purpose": {
+   "type": "string"
+  },
+  "key_files": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "role": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "role"
+    ]
+   }
+  },
+  "public_interfaces": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "dependencies": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "patterns": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "data_and_state": {
+   "type": "string"
+  },
+  "security_relevant": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "risks": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "tests": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "module",
+  "purpose",
+  "key_files",
+  "public_interfaces",
+  "patterns",
+  "risks",
+  "tests"
+ ]
+}

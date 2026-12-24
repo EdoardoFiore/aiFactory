@@ -1,0 +1,500 @@
+export type Json = Record<string, any>;
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  settings: Json;
+  created_at: number;
+}
+
+export interface Run {
+  id: string;
+  project_id: string | null;
+  pipeline: string;
+  status: string;
+  inputs: Json;
+  limits: Json;
+  cost_usd: number;
+  tokens_in: number;
+  tokens_out: number;
+  llm_calls: number;
+  branch: string | null;
+  workspace: string | null;
+  error: string | null;
+  summary: Json | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface Step {
+  run_id: string;
+  step_id: string;
+  seq: number;
+  name: string;
+  type: string;
+  status: string;
+  role: string | null;
+  model: string | null;
+  round: number | null;
+  cost_usd: number;
+  tokens_in: number;
+  tokens_out: number;
+  llm_calls: number;
+  output_name: string | null;
+  error: string | null;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface Approval {
+  run_id: string;
+  step_id: string;
+  status: string;
+  message: string;
+  note: string | null;
+}
+
+export interface RunDetail {
+  run: Run;
+  steps: Step[];
+  approvals: Approval[];
+  artifacts: string[];
+  project: Project | null;
+}
+
+export interface ConnAuth {
+  type: "none" | "api_key" | "bearer" | "basic" | "oauth2_client" | "oauth2_code";
+  in?: "header" | "query";
+  header?: string;
+  param?: string;
+  prefix?: string;
+  username?: string;
+  token_url?: string;
+  authorize_url?: string;
+  client_id?: string;
+  tenant?: string;
+  scopes?: string;
+}
+
+export interface Connection {
+  id: string;
+  name: string;
+  kind: "rest" | "odata" | "graphql" | "soap";
+  base_url: string;
+  allowed_hosts: string[];
+  env: "sandbox" | "production";
+  allow_writes: boolean;
+  auth: ConnAuth;
+  headers: Record<string, string>;
+  docs_url: string;
+  notes: string;
+  read_post_paths: string[];
+  spec: { source: "none" | "url"; value: string };
+  rate_per_min: number;
+  timeout_s: number;
+  redact_pii: boolean;
+  secrets: Record<string, { set: boolean; hint: string }>;
+  authorized?: boolean;
+  token_expires_at?: number | null;
+  spec_summary: { format: string; title: string; count: number; loaded_at: number } | null;
+  readiness: ConnReadiness;
+}
+
+export interface ConnReadiness {
+  ok: boolean;
+  items: { field: string; label: string; ok: boolean }[];
+  optional: { field: string; label: string; ok: boolean }[];
+}
+
+export interface ConnPreset extends Partial<Omit<Connection, "auth">> {
+  preset: string;
+  label: string;
+  auth: ConnAuth;
+}
+
+export interface ConnectionsInfo {
+  connections: Connection[];
+  presets: ConnPreset[];
+  kinds: string[];
+  auth_types: string[];
+  secret_fields: Record<string, string[]>;
+  redirect_uri: string;
+}
+
+export interface HttpCall {
+  id: number;
+  run_id: string | null;
+  step_id: string | null;
+  connection: string;
+  method: string;
+  url: string;
+  status: number | null;
+  ms: number;
+  is_read: number;
+  error: string | null;
+  ts: number;
+}
+
+export interface AsstItem {
+  id: string;
+  type: "user" | "assistant" | "tool" | "question" | "proposal" | "error";
+  ts: number;
+  text?: string;
+  model?: string;
+  name?: string;
+  args?: Json;
+  question?: string;
+  options?: string[];
+  allow_text?: boolean;
+  answer?: string;
+  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings";
+  title?: string;
+  explanation?: string;
+  payload?: Json;
+  status?: "pending" | "running" | "done" | "rejected" | "failed" | "answered" | "skipped";
+  result?: Json;
+  error?: string;
+  note?: string;
+}
+
+export interface AsstSession {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  items: AsstItem[];
+  busy: boolean;
+  error: string | null;
+}
+
+export interface GhRepo {
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  description: string;
+  default_branch: string;
+  updated_at: string;
+  html_url: string;
+  language: string | null;
+  stars: number;
+  archived: boolean;
+  fork: boolean;
+  size_kb: number;
+}
+
+export interface Detection {
+  components: { language: string; where: string[] }[];
+  language: string | null;
+  suggestions: Record<string, any>;
+  evidence: string[];
+  notes: string[];
+  ci_files: string[];
+}
+
+export interface Job {
+  id: string;
+  kind: "clone" | "prepare" | string;
+  title: string;
+  project_id: string | null;
+  status: "running" | "done" | "failed" | "cancelled" | "interrupted";
+  step: string | null;
+  log: string[];
+  error: string | null;
+  result: Json | null;
+  started: number;
+  finished: number | null;
+  meta?: string;
+}
+
+export interface PipelineInput {
+  name: string;
+  type?: "text" | "bool" | "int" | "select" | "connection" | "connections";
+  label?: string;
+  default?: any;
+  required?: boolean;
+  options?: string[];
+}
+
+export interface Pipeline {
+  name: string;
+  title: string;
+  description: string;
+  inputs: PipelineInput[];
+  workspace: string;
+  needs_project: boolean;
+  steps: number;
+  limits?: Json;
+  uses?: PipelineUses;
+  error?: string;
+}
+
+export interface Sweep {
+  containers: { name: string; state: string; image: string; status: string }[];
+  workspaces: { name: string; path: string; source: string | null; branch?: string | null; wip_commit?: string | null }[];
+  images: { tag: string; size: number; created: number; keep: boolean; why: string; removed?: boolean }[];
+  events_removed: number;
+  jobs_removed: number;
+  freed_bytes: number;
+  dry: boolean;
+  at: number;
+}
+
+/** What a pipeline can touch: true always, "optional" depending on a condition or input, false never. */
+export type Use = boolean | "optional";
+export interface PipelineUses {
+  sandbox: Use;
+  web: Use;
+  http: Use;
+  approvals: Use;
+  writes_code: Use;
+  llm: Use;
+}
+
+export interface FactoryEvent {
+  id: number;
+  run_id: string | null;
+  ts: number;
+  kind: string;
+  step_id: string | null;
+  data: Json;
+}
+
+export interface FactoryState {
+  spend_today: number;
+  spend_month: number;
+  daily_usd: number | null;
+  monthly_usd: number | null;
+  active_runs: string[];
+  active_jobs: number;
+  mock: boolean;
+  keys: Record<string, boolean>;
+  docker: boolean;
+  node: boolean;
+  skills: number;
+  usage_today: Json[];
+  mock_forced: boolean;
+  spark: number[];
+  messaging: { telegram: boolean; discord: boolean };
+}
+
+export interface KeyStatus {
+  name: string;
+  label: string;
+  provider: string;
+  group: "llm" | "search" | "code" | "messaging";
+  url: string;
+  set: boolean;
+  source: "app" | "env" | null;
+  hint: string;
+  verifiable: boolean;
+}
+
+export interface Prefs {
+  mock: boolean | null;
+  base_url: string;
+  notify: {
+    events: Record<string, boolean>;
+    include_details: boolean;
+    skip_mock: boolean;
+  };
+  telegram: { enabled: boolean; chats: { id: number; title: string; added_at: number }[] };
+  discord: { enabled: boolean };
+}
+
+export interface PrefsInfo {
+  prefs: Prefs;
+  mock_forced: boolean;
+  mock: boolean;
+  data_dir: string;
+  config_dir: string;
+  token: boolean;
+  docker: boolean;
+  node: boolean;
+  tools: Record<string, boolean>;
+}
+
+export interface Messaging {
+  prefs: Prefs;
+  telegram: {
+    configured: boolean;
+    enabled: boolean;
+    running: boolean;
+    error: string | null;
+    username: string | null;
+    last_poll: number | null;
+    chats: { id: number; title: string; added_at: number }[];
+    pairing: { code: string; expires_in: number } | null;
+  };
+  discord: { configured: boolean; enabled: boolean };
+}
+
+export type Metric = "cost" | "calls" | "tokens";
+
+export interface Inflight {
+  id: string;
+  run_id: string;
+  step_id: string | null;
+  role: string;
+  model: string;
+  started: number;
+  est_usd: number;
+}
+
+export interface Metrics {
+  now: number;
+  start: number;
+  bucket: number;
+  n: number;
+  providers: string[];
+  series: Record<string, Record<Metric, number[]>>;
+  mock_calls: number;
+  total_calls: number;
+  today: Record<string, { cost: number; calls: number; tokens: number; mock: number }>;
+  inflight: Inflight[];
+  running_steps: (Step & { pipeline: string })[];
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  dir: string;
+  source: string;
+  files: string[];
+  chars: number;
+}
+
+const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("factoryToken") || "";
+if (token) localStorage.setItem("factoryToken", token);
+
+function headers(extra: Json = {}): HeadersInit {
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+async function req<T>(method: string, path: string, body?: unknown, text = false): Promise<T> {
+  const r = await fetch(path, {
+    method,
+    headers: headers(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    let msg = `${r.status} ${r.statusText}`;
+    try {
+      const j = await r.json();
+      msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+    } catch {
+      /* not json */
+    }
+    throw new Error(msg);
+  }
+  return (text ? r.text() : r.json()) as Promise<T>;
+}
+
+export const api = {
+  state: () => req<FactoryState>("GET", "/api/state"),
+  projects: () => req<Project[]>("GET", "/api/projects"),
+  addProject: (name: string, path: string) => req<Project>("POST", "/api/projects", { name, path, settings: {} }),
+  saveProjectSettings: (id: string, settings: Json) =>
+    req<Project>("PUT", `/api/projects/${id}/settings`, { settings }),
+  deleteProject: (id: string) => req<Json>("DELETE", `/api/projects/${id}`),
+  knowledge: (id: string) => req<{ dir: string; files: string[] }>("GET", `/api/projects/${id}/knowledge`),
+  knowledgeFile: (id: string, path: string) =>
+    req<string>("GET", `/api/projects/${id}/knowledge/file?path=${encodeURIComponent(path)}`, undefined, true),
+  pipelines: () => req<Pipeline[]>("GET", "/api/pipelines"),
+  pipelineSource: (name: string) => req<string>("GET", `/api/pipelines/${name}`, undefined, true),
+  skills: () => req<Skill[]>("GET", "/api/skills"),
+  runs: () => req<Run[]>("GET", "/api/runs?limit=200"),
+  run: (id: string) => req<RunDetail>("GET", `/api/runs/${id}`),
+  runEvents: (id: string) => req<FactoryEvent[]>("GET", `/api/runs/${id}/events`),
+  artifact: (id: string, name: string) =>
+    req<string>("GET", `/api/runs/${id}/artifacts/${encodeURIComponent(name)}`, undefined, true),
+  createDemo: () => req<Project>("POST", "/api/demo"),
+  startRun: (body: { project_id: string | null; pipeline: string; inputs: Json; limits: Json; simulate?: boolean }) =>
+    req<{ id: string }>("POST", "/api/runs", body),
+  cancel: (id: string) => req<Json>("POST", `/api/runs/${id}/cancel`),
+  resume: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/resume`, { limits }),
+  decide: (id: string, step_id: string, decision: "approve" | "reject", note?: string) =>
+    req<Json>("POST", `/api/runs/${id}/decide`, { step_id, decision, note }),
+  config: (name: string) => req<{ yaml: string; data: Json }>("GET", `/api/config/${name}`),
+  saveConfig: (name: string, yaml: string) => req<{ yaml: string; data: Json }>("PUT", `/api/config/${name}`, { yaml }),
+  keys: () => req<KeyStatus[]>("GET", "/api/settings/keys"),
+  setKey: (name: string, value: string | null) => req<KeyStatus[]>("PUT", `/api/settings/keys/${name}`, { value }),
+  verifyKey: (name: string) => req<{ ok: boolean; message: string }>("POST", `/api/settings/keys/${name}/verify`),
+  prefs: () => req<PrefsInfo>("GET", "/api/settings/prefs"),
+  savePrefs: (prefs: Json) => req<PrefsInfo>("PUT", "/api/settings/prefs", { prefs }),
+  messaging: () => req<Messaging>("GET", "/api/messaging"),
+  pairTelegram: () => req<{ code: string; expires_in: number; username: string | null }>("POST", "/api/messaging/telegram/pair"),
+  unpairTelegram: (id: number) => req<Messaging>("DELETE", `/api/messaging/telegram/chats/${id}`),
+  testMessage: () => req<{ results: Record<string, boolean> }>("POST", "/api/messaging/test"),
+  metrics: (minutes: number, bucket: number) => req<Metrics>("GET", `/api/metrics?minutes=${minutes}&bucket=${bucket}`),
+  asstSessions: () => req<{ id: string; title: string; updated_at: number; busy: number }[]>("GET", "/api/assistant/sessions"),
+  asstNew: () => req<AsstSession>("POST", "/api/assistant/sessions"),
+  asstGet: (id: string) => req<AsstSession>("GET", `/api/assistant/sessions/${id}`),
+  asstDelete: (id: string) => req<Json>("DELETE", `/api/assistant/sessions/${id}`),
+  asstSend: (id: string, text: string) => req<AsstSession>("POST", `/api/assistant/sessions/${id}/messages`, { text }),
+  asstCard: (id: string, card: string, body: { action: string; value?: string; payload?: Json; note?: string }) =>
+    req<AsstSession>("POST", `/api/assistant/sessions/${id}/cards/${card}`, body),
+  githubMe: () => req<{ connected: boolean; user: Json | null }>("GET", "/api/github/me"),
+  githubRepos: (q = "") => req<GhRepo[]>("GET", `/api/github/repos?q=${encodeURIComponent(q)}`),
+  githubSearch: (q: string) => req<GhRepo[]>("GET", `/api/github/search?q=${encodeURIComponent(q)}`),
+  detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),
+  prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
+  clone: (source: string, name?: string, branch?: string) => req<Job>("POST", "/api/github/clone", { source, name, branch }),
+  job: (id: string) => req<Job>("GET", `/api/jobs/${id}`),
+  jobs: (q: { project_id?: string; active?: boolean; limit?: number } = {}) =>
+    req<Job[]>(
+      "GET",
+      `/api/jobs?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`,
+    ),
+  cancelJob: (id: string) => req<Json>("POST", `/api/jobs/${id}/cancel`),
+  maintenance: () => req<{ preview: Sweep; summary: string; last: Sweep | null }>("GET", "/api/maintenance"),
+  cleanup: () => req<{ report: Sweep; summary: string }>("POST", "/api/maintenance/cleanup"),
+  connections: () => req<ConnectionsInfo>("GET", "/api/connections"),
+  createConnection: (data: Json) => req<Connection>("POST", "/api/connections", { data }),
+  updateConnection: (id: string, data: Json) => req<Connection>("PUT", `/api/connections/${id}`, { data }),
+  deleteConnection: (id: string) => req<Json>("DELETE", `/api/connections/${id}`),
+  setConnSecret: (id: string, field: string, value: string | null) =>
+    req<Connection>("PUT", `/api/connections/${id}/secrets/${field}`, { value }),
+  testConnection: (id: string, path: string) => req<{ ok: boolean; output: string }>("POST", `/api/connections/${id}/test`, { path }),
+  loadSpec: (id: string, text?: string) => req<{ ok: boolean; spec: Json }>("POST", `/api/connections/${id}/spec`, { text: text ?? null }),
+  connectionCalls: (id: string) => req<HttpCall[]>("GET", `/api/connections/${id}/calls`),
+  oauthStart: (id: string) => req<{ url: string; redirect_uri: string }>("POST", `/api/connections/${id}/oauth/start`),
+  oauthForget: (id: string) => req<Json>("POST", `/api/connections/${id}/oauth/forget`),
+  runHttp: (id: string) => req<HttpCall[]>("GET", `/api/runs/${id}/http`),
+  httpCall: (callId: number) => req<Json>("GET", `/api/http/${callId}`),
+  saveRole: (role: string, model: string, fallback: string[]) =>
+    req<{ yaml: string; data: Json }>("PUT", `/api/config/models/roles/${role}`, { model, fallback }),
+};
+
+export function eventsUrl(runId?: string | null, after = 0): string {
+  const q = new URLSearchParams();
+  if (runId) q.set("run_id", runId);
+  if (after) q.set("after", String(after));
+  if (token) q.set("token", token);
+  return `/api/events?${q.toString()}`;
+}
+
+export function usd(v: number | null | undefined, digits = 2): string {
+  if (v === null || v === undefined) return "—";
+  if (v > 0 && v < 0.01) return `$${v.toFixed(4)}`;
+  return `$${v.toFixed(digits)}`;
+}
+
+export function ago(ts: number | null | undefined): string {
+  if (!ts) return "—";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+export function duration(a: number | null, b: number | null): string {
+  if (!a) return "";
+  const s = Math.max(0, (b || Date.now() / 1000) - a);
+  if (s < 60) return `${s.toFixed(0)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+}

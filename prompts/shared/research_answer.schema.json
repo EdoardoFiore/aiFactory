@@ -1,0 +1,72 @@
+{
+ "type": "object",
+ "properties": {
+  "question": {
+   "type": "string"
+  },
+  "answer": {
+   "type": "string"
+  },
+  "key_points": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "sources": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "standard",
+       "official-docs",
+       "paper",
+       "implementation",
+       "vendor",
+       "community",
+       "model-knowledge"
+      ]
+     },
+     "quote": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "url",
+     "kind"
+    ]
+   }
+  },
+  "confidence": {
+   "type": "string",
+   "enum": [
+    "high",
+    "medium",
+    "low"
+   ]
+  },
+  "gaps": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "question",
+  "answer",
+  "key_points",
+  "sources",
+  "confidence"
+ ]
+}

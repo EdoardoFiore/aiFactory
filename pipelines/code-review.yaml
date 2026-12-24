@@ -1,0 +1,128 @@
+title: Code review di un branch
+description: >
+  Revisione di un branch o di una PR esistente: diff contro la base, gate deterministici, revisori in
+  parallelo (security con la diff-review della skill Cloudflare, bug, test, stile, UX), aggregatore, report.
+workspace: read
+ref_input: head
+result: report
+inputs:
+  - {name: base, type: text, default: main, label: "Branch base"}
+  - {name: head, type: text, default: HEAD, label: "Branch o commit da rivedere"}
+  - {name: focus, type: text, label: "Cosa deve fare il cambiamento (opzionale)"}
+  - {name: language, type: text, default: italiano, label: "Lingua del report"}
+  - {name: web, type: bool, default: true, label: "Ricerca web per advisory e CVE (solo ricerca, niente pagine)"}
+
+steps:
+  - id: repomap
+    type: builtin
+    fn: repo_map
+  - id: diff
+    type: builtin
+    fn: diff
+    args: {base: "{{ inputs.base }}"}
+  - id: gates
+    name: Gate deterministici
+    type: builtin
+    fn: run_gates
+
+  - id: reviews
+    name: Revisori
+    type: parallel
+    when: "not a.diff.empty"
+    steps:
+      - id: security
+        name: Security (diff-review Cloudflare)
+        type: group
+        when: "skills.get('security-audit') and has('node')"
+        continue_on_error: true
+        steps:
+          - id: sec_packet
+            type: shell
+            cwd: "{{ ws }}"
+            run: >
+              node {{ (skills['security-audit'].dir ~ '/diff-review/build-packet.cjs') | shq }}
+              --repo {{ ws | shq }} --base {{ a.diff.base | shq }} --head HEAD
+              --out {{ (run_dir ~ '/sec/review-packet.md') | shq }} --meta {{ (run_dir ~ '/sec/review-meta.json') | shq }}
+              {% if knowledge.exists('security/baseline.json') %}--baseline {{ (kdir ~ '/security/baseline.json') | shq }}{% endif %}
+            ok_codes: [0, 10]
+          - id: sec_review
+            type: agent
+            role: reviewer_security
+            when: "a.sec_packet.code == 0"
+            no_brief: true
+            system_text: "You are a read-only security reviewer following a review packet."
+            vars: {packet: "{{ run_dir }}/sec/review-packet.md", marker: "=== CHANGE DATA ===",
+                   search: "=inputs.web and web_ok"}
+            tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
+            read_roots: ["{{ run_dir }}/sec"]
+            max_steps: 40
+            prompt: security/packet_task.md
+            save_as: "{{ run_dir }}/sec/review-output.txt"
+          - id: sec_gate
+            type: shell
+            when: "a.sec_packet.code == 0"
+            cwd: "{{ ws }}"
+            run: >
+              node {{ (skills['security-audit'].dir ~ '/diff-review/gate.cjs') | shq }}
+              --input {{ (run_dir ~ '/sec/review-output.txt') | shq }} --meta {{ (run_dir ~ '/sec/review-meta.json') | shq }}
+              --repo {{ ws | shq }} --markdown {{ (run_dir ~ '/sec/review-comment.md') | shq }}
+              --sarif {{ (run_dir ~ '/sec/review.sarif') | shq }} --json {{ (run_dir ~ '/sec/review-result.json') | shq }}
+            ok_codes: [0, 1, 4]
+            allow_fail: true
+          - id: sec_comment
+            type: builtin
+            fn: read
+            when: "a.sec_packet.code == 0"
+            args: {path: "{{ run_dir }}/sec/review-comment.md", default: ""}
+      - id: security_generic
+        type: agent
+        role: reviewer_security
+        tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
+        max_steps: 20
+        when: "not (skills.get('security-audit') and has('node'))"
+        skills: [code-review]
+        prompt: review/security.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: bugs
+        type: llm
+        role: reviewer_bugs
+        skills: [code-review]
+        prompt: review/bugs.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: tests
+        type: llm
+        role: reviewer_tests
+        skills: [code-review]
+        prompt: review/tests.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: style
+        type: llm
+        role: reviewer_style
+        skills: [code-review]
+        prompt: review/style.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: ux
+        type: llm
+        role: reviewer_ux
+        when: "a.diff.stats.frontend"
+        skills: [code-review]
+        prompt: review/ux.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+
+  - id: report
+    name: Report di revisione
+    type: llm
+    role: aggregator
+    skills: [code-review]
+    prompt: review/report.md
+    max_tokens: 12000
+
+  - id: save
+    type: write
+    path: "{{ run_dir }}/REVIEW.md"
+    content: "{{ a.report }}"

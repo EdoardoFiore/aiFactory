@@ -1,0 +1,100 @@
+# Role → model assignment. Model ids are LiteLLM ids: "<provider>/<model>".
+# Keys: ANTHROPIC_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY (see .env.example).
+# Verify the non-Anthropic model ids and prices before use: providers rename and reprice often.
+#
+#   model:     primary model
+#   fallback:  tried in order when the primary fails (rate limit, outage, provider error)
+#   escalate:  ladder used by steps that set escalation_level (builder: Haiku → Sonnet → Opus)
+#   params:    extra provider params passed through LiteLLM (e.g. reasoning_effort)
+#   max_tokens: output cap per call
+
+# Run every call through the offline mock provider (no API cost). FACTORY_MOCK=1 does the same.
+mock_all: false
+
+roles:
+  planner:
+    model: anthropic/claude-opus-5-5
+    fallback: [anthropic/claude-sonnet-5-5]
+    params: {reasoning_effort: high}
+  planner_xl:
+    model: anthropic/claude-fable-5-2
+    fallback: [anthropic/claude-opus-5-5]
+  plan_critic:
+    model: gemini/gemini-3.1-pro-preview
+    fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-5]
+  designer:
+    model: anthropic/claude-sonnet-5-5
+    fallback: [anthropic/claude-opus-5-5]
+  builder:
+    model: anthropic/claude-haiku-5-5
+    escalate: [anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5]
+    fallback: [deepseek/deepseek-v4.1-flash]
+    params: {reasoning_effort: medium}
+  reviewer_security:
+    model: anthropic/claude-opus-5-5
+    fallback: [anthropic/claude-sonnet-5-5]
+    params: {reasoning_effort: high}
+  reviewer_bugs:
+    model: gemini/gemini-3.1-pro-preview
+    fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-5]
+  reviewer_tests:
+    model: anthropic/claude-sonnet-5-5
+  reviewer_style:
+    model: anthropic/claude-haiku-5-5
+    params: {reasoning_effort: low}
+  reviewer_ux:
+    model: anthropic/claude-sonnet-5-5
+  aggregator:
+    model: anthropic/claude-sonnet-5-5
+  approver:
+    model: anthropic/claude-opus-5-5
+  summarizer:
+    model: anthropic/claude-haiku-5-5
+    params: {reasoning_effort: low}
+  synthesizer:
+    model: anthropic/claude-sonnet-5-5
+  cross_checker:
+    model: gemini/gemini-3.1-pro-preview
+    fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-5]
+  researcher:
+    model: anthropic/claude-sonnet-5-5
+  assistant:            # setup assistant in the panel: tool use, short turns
+    model: anthropic/claude-sonnet-5-5
+    fallback: [anthropic/claude-haiku-5-5, gemini/gemini-3.1-pro-preview]
+    params: {reasoning_effort: low}
+    max_tokens: 4000
+  integration_prober:   # calls third-party APIs and reasons about the responses
+    model: anthropic/claude-sonnet-5-5
+    fallback: [gemini/gemini-3.1-pro-preview]
+    params: {reasoning_effort: medium}
+    fallback: [gemini/gemini-3.8-flash]
+  fact_checker:
+    model: gemini/gemini-3.1-pro-preview
+    fallback: [anthropic/claude-opus-5-5]
+  # Cloudflare security-audit skill roles. The skill recommends the strongest model the budget
+  # allows at effort high; Sonnet keeps a full audit affordable, switch to Opus for high stakes.
+  sec_unit_reviewer:
+    model: anthropic/claude-sonnet-5-5
+    params: {reasoning_effort: high}
+    max_tokens: 32000
+  sec_checker:
+    model: anthropic/claude-opus-5-5
+    fallback: [gemini/gemini-3.1-pro-preview]
+    params: {reasoning_effort: high}
+  sec_cross_unit:
+    model: anthropic/claude-opus-5-5
+    params: {reasoning_effort: high}
+    max_tokens: 32000
+
+# USD per 1M tokens: [input, output, cached_input_read]. Used for cost accounting and estimates.
+# Anthropic prices from the official table (Haiku 5.5: prompts up to 100K tokens).
+# Others are approximate (sources disagree): verify on the provider pages.
+prices:
+  anthropic/claude-fable-5-2: [8.0, 40.0, 0.20]
+  anthropic/claude-opus-5-5: [4.0, 20.0, 0.20]
+  anthropic/claude-sonnet-5-5: [2.0, 10.0, 0.10]
+  anthropic/claude-haiku-5-5: [0.10, 0.50, 0.01]
+  gemini/gemini-3.1-pro-preview: [2.0, 12.0, 0.20]
+  gemini/gemini-3.8-flash: [0.75, 3.75, 0.075]
+  deepseek/deepseek-v4-pro: [1.32, 3.96, 0.13]
+  deepseek/deepseek-v4.1-flash: [0.30, 1.20, 0.03]

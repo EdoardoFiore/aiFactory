@@ -1,0 +1,34 @@
+{
+ "type": "object",
+ "properties": {
+  "install": {
+   "type": "string"
+  },
+  "test": {
+   "type": "string"
+  },
+  "lint": {
+   "type": "string"
+  },
+  "typecheck": {
+   "type": "string"
+  },
+  "build": {
+   "type": "string"
+  },
+  "run": {
+   "type": "string"
+  },
+  "sandbox_image": {
+   "type": "string"
+  },
+  "notes": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "test",
+  "lint",
+  "notes"
+ ]
+}

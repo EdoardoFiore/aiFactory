@@ -1,0 +1,184 @@
+"""GitHub discovery and repository cloning.
+
+The token (GITHUB_TOKEN, set in Settings → Chiavi API) is read from the environment. For cloning it is
+passed to git through GIT_CONFIG_* environment variables as an HTTP header, so it never appears in
+the command line, in the clone's .git/config or in the remote URL.
+
+Clones of third-party code land under DATA_DIR/repos. Cloning does not run any code from the
+repository (git does not copy hooks); pipelines run project code only inside the sandbox.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .config import DATA_DIR
+
+API = "https://api.github.com"
+SHORT_RX = re.compile(r"^([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})$")
+URL_RX = re.compile(r"^https://([A-Za-z0-9.-]+)(?::\d+)?/([A-Za-z0-9._~/-]+?)(?:\.git)?/?$")
+
+
+def token() -> str:
+    return os.environ.get("GITHUB_TOKEN", "").strip()
+
+
+def _headers() -> dict[str, str]:
+    h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+         "User-Agent": "aiFactory"}
+    if token():
+        h["Authorization"] = f"Bearer {token()}"
+    return h
+
+
+def _repo(r: dict[str, Any]) -> dict[str, Any]:
+    return {"full_name": r.get("full_name"), "name": r.get("name"), "owner": (r.get("owner") or {}).get("login"),
+            "private": bool(r.get("private")), "description": (r.get("description") or "")[:300],
+            "default_branch": r.get("default_branch"), "updated_at": r.get("pushed_at") or r.get("updated_at"),
+            "clone_url": r.get("clone_url"), "html_url": r.get("html_url"), "language": r.get("language"),
+            "stars": r.get("stargazers_count", 0), "archived": bool(r.get("archived")),
+            "fork": bool(r.get("fork")), "size_kb": r.get("size", 0)}
+
+
+async def whoami() -> dict[str, Any] | None:
+    if not token():
+        return None
+    async with httpx.AsyncClient(timeout=15) as c:
+        r = await c.get(f"{API}/user", headers=_headers())
+    if r.status_code != 200:
+        return {"error": f"GitHub ha risposto {r.status_code}"}
+    j = r.json()
+    return {"login": j.get("login"), "name": j.get("name"), "public_repos": j.get("public_repos"),
+            "private_repos": j.get("total_private_repos")}
+
+
+async def my_repos(query: str = "", limit: int = 300) -> list[dict[str, Any]]:
+    """Repositories the token can see: own, collaborator and organisation ones, most recently pushed first."""
+    if not token():
+        raise PermissionError("GitHub non collegato: aggiungi un token in Impostazioni → Chiavi API")
+    out: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=30) as c:
+        for page in range(1, 6):
+            r = await c.get(f"{API}/user/repos", headers=_headers(), params={
+                "per_page": 100, "page": page, "sort": "pushed",
+                "affiliation": "owner,collaborator,organization_member"})
+            if r.status_code != 200:
+                raise RuntimeError(f"GitHub ha risposto {r.status_code}: {r.text[:200]}")
+            batch = r.json()
+            out += [_repo(x) for x in batch]
+            if len(batch) < 100 or len(out) >= limit:
+                break
+    q = query.lower().strip()
+    if q:
+        out = [x for x in out if q in (x["full_name"] or "").lower() or q in x["description"].lower()]
+    return out[:limit]
+
+
+async def search(query: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Public repositories (and private ones the token can see) matching a GitHub search query."""
+    if not query.strip():
+        return []
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.get(f"{API}/search/repositories", headers=_headers(),
+                        params={"q": query, "per_page": min(50, limit), "sort": "best-match"})
+    if r.status_code == 403:
+        raise RuntimeError("limite di ricerche GitHub raggiunto: riprova tra un minuto o collega un token")
+    if r.status_code != 200:
+        raise RuntimeError(f"GitHub ha risposto {r.status_code}")
+    return [_repo(x) for x in r.json().get("items", [])][:limit]
+
+
+def normalise_url(src: str) -> tuple[str, str]:
+    """Return (https clone URL, suggested name) for 'owner/repo' or an https git URL. Other schemes are refused."""
+    s = src.strip()
+    m = SHORT_RX.match(s)
+    if m:
+        return f"https://github.com/{m.group(1)}/{m.group(2).removesuffix('.git')}.git", m.group(2).removesuffix(".git")
+    m = URL_RX.match(s)
+    if not m or ".." in m.group(2):
+        raise ValueError("indica owner/repo oppure un URL https di un repository git")
+    path = m.group(2)
+    name = path.rstrip("/").split("/")[-1]
+    return f"https://{m.group(1)}/{path}.git", name
+
+
+def _dest_for(name: str) -> Path:
+    base = DATA_DIR / "repos"
+    base.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")[:60] or "repo"
+    d = base / slug
+    i = 2
+    while d.exists():
+        d = base / f"{slug}-{i}"
+        i += 1
+    return d
+
+
+def _git_env(url: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD|WEBHOOK", k)}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="echo", GCM_INTERACTIVE="never")
+    if token() and url.startswith("https://github.com/"):
+        basic = base64.b64encode(f"x-access-token:{token()}".encode()).decode()
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                   GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {basic}")
+    return env
+
+
+def plan_clone(src: str, name: str | None, branch: str | None) -> dict[str, Any]:
+    """Validate a clone request and choose its destination (nothing is written yet)."""
+    url, suggested = normalise_url(src)
+    if branch and not re.match(r"^[A-Za-z0-9._/-]{1,200}$", branch):
+        raise ValueError("nome del branch non valido")
+    dest = _dest_for(name or suggested)
+    return {"url": url, "dest": str(dest), "name": name or suggested, "branch": branch or None}
+
+
+async def clone(job: Any, plan: dict[str, Any], on_done: Any = None) -> dict[str, Any]:
+    """Run git clone as a registry job (factory.jobs): progress lines go to the job log."""
+    url, dest, branch = plan["url"], Path(plan["dest"]), plan["branch"]
+    args = ["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never",
+            "-c", "core.hooksPath=/dev/null", "clone", "--progress"]
+    if branch:
+        args += ["--branch", branch]
+    args += ["--", url, str(dest)]
+    job.step(f"git clone {url} → {dest}")
+    last: list[str] = []
+
+    def line(s: str) -> None:
+        last[:] = (last + [s])[-3:]
+        job.log(s)
+    from . import procs
+    from .sandbox import _stream
+    # reserve the folder atomically: two clones planned with the same name must not share it, and a
+    # failing one must never delete the other's
+    try:
+        dest.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        dest = _dest_for(plan.get("name") or dest.name)
+        dest.mkdir(parents=True, exist_ok=False)
+        plan["dest"] = str(dest)
+        args[-1] = str(dest)
+    created = True
+    try:
+        proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                 env=_git_env(url))
+        _, timed_out = await _stream(proc, 1800, line)
+        if timed_out or proc.returncode != 0 or not (dest / ".git").exists():
+            raise RuntimeError(f"git clone non riuscito (codice {proc.returncode}): {' / '.join(last)}")
+        result: dict[str, Any] = {"path": str(dest)}
+        if on_done:
+            job.step("registrazione del progetto")
+            result.update(await on_done(plan) or {})
+        return result
+    except BaseException:
+        # a clone that failed or was stopped half-way is useless and would block the next attempt
+        if created and dest.exists():
+            import shutil
+            shutil.rmtree(dest, ignore_errors=True)
+        raise

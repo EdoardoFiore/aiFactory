@@ -1,0 +1,145 @@
+title: Onboarding progetto
+description: >
+  Analizza un progetto esistente (architettura, convenzioni, comandi, rischi) e scrive la knowledge
+  che istruisce gli agenti di ogni ruolo per i lavori futuri, più un threat model per l'audit.
+workspace: read
+result: project_md
+inputs:
+  - {name: focus, type: text, label: "Aree su cui concentrarsi (opzionale)"}
+  - {name: concurrency, type: int, default: 4, label: "Moduli analizzati in parallelo"}
+
+steps:
+  - id: repomap
+    name: Repo map
+    type: builtin
+    fn: repo_map
+
+  - id: docs
+    name: Documentazione esistente
+    type: builtin
+    fn: project_docs
+    args:
+      modules: "=a.repomap.modules"
+
+  - id: modules
+    name: Analisi moduli
+    type: map
+    items: a.repomap.modules
+    concurrency: "=inputs.concurrency"
+    as: module
+    step:
+      id: module
+      type: agent
+      role: summarizer
+      no_brief: true
+      skills: [project-onboarding]
+      tools: [read]
+      max_steps: 14
+      prompt: onboarding/module.md
+      schema: shared/module_summary.schema.json
+      continue_on_error: true
+
+  - id: project_md
+    name: Sintesi PROJECT.md
+    type: llm
+    role: synthesizer
+    no_brief: true
+    skills: [project-onboarding]
+    prompt: onboarding/synthesize.md
+    max_tokens: 16000
+
+  - id: crosscheck
+    name: Verifica incrociata
+    type: llm
+    role: cross_checker
+    no_brief: true
+    prompt: onboarding/crosscheck.md
+    schema: shared/critique.schema.json
+    continue_on_error: true
+
+  - id: project_md_revised
+    name: Revisione PROJECT.md
+    type: llm
+    role: synthesizer
+    no_brief: true
+    when: "a.crosscheck.verdict == 'revise'"
+    prompt: onboarding/revise.md
+    output: project_md
+    max_tokens: 16000
+
+  - id: commands
+    name: Comandi del progetto
+    type: llm
+    role: summarizer
+    no_brief: true
+    prompt: onboarding/commands.md
+    schema: shared/commands.schema.json
+
+  - id: briefs
+    name: Brief per ruolo
+    type: llm
+    role: synthesizer
+    no_brief: true
+    skills: [project-onboarding]
+    prompt: onboarding/briefs.md
+    schema: shared/briefs.schema.json
+    max_tokens: 24000
+
+  - id: threat_model
+    name: Threat model (formato security-audit)
+    type: llm
+    role: reviewer_security
+    no_brief: true
+    when: "skills.get('security-audit')"
+    prompt: onboarding/threat_model.md
+    max_tokens: 12000
+    continue_on_error: true
+
+  - id: save_project
+    type: write
+    path: "{{ kdir }}/PROJECT.md"
+    content: "{{ a.project_md }}"
+  - id: save_commands
+    type: write
+    path: "{{ kdir }}/commands.json"
+    content: "{{ a.commands | tojson }}"
+  - id: save_modules
+    type: write
+    path: "{{ kdir }}/modules.json"
+    content: "{{ a.modules | tojson }}"
+  - id: save_sources
+    type: write
+    path: "{{ kdir }}/sources.md"
+    content: |
+      # Documentation used by the onboarding ({{ today }})
+      {% for d in a.docs.agent_files %}- agent instructions: `{{ d.path }}`
+      {% endfor %}{% for d in a.docs.key_docs %}- read in full: `{{ d.path }}`
+      {% endfor %}{% for d in a.docs.index %}- indexed: `{{ d.path }}` ({{ d.title }})
+      {% endfor %}
+  - id: save_repomap
+    type: write
+    path: "{{ kdir }}/repomap.md"
+    content: |
+      # Repo map ({{ today }})
+      Languages: {{ a.repomap.languages | tojson(None) }}
+      Manifests: {{ a.repomap.manifests | join(', ') }}
+
+      ## Symbols
+      {{ a.repomap.symbols }}
+  - id: save_briefs
+    type: builtin
+    fn: write_files
+    args:
+      base: "{{ kdir }}/agents"
+      files: "=a.briefs.briefs"
+      path_key: role
+      suffix: ".md"
+  - id: save_agents_md
+    type: write
+    path: "{{ kdir }}/AGENTS.md"
+    content: "{{ a.briefs.agents_md }}"
+  - id: save_threat_model
+    type: write
+    when: "a.threat_model and not a.threat_model.error"
+    path: "{{ kdir }}/THREAT-MODEL.md"
+    content: "{{ a.threat_model }}"

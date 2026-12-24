@@ -1,0 +1,231 @@
+"""Command execution: Docker sandbox for agent/repo commands, scrubbed host env for trusted scripts."""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from . import procs
+from .procs import LABELS
+
+SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK)", re.I)
+
+
+def clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+
+
+def _tail(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return text[:half] + f"\n… [{len(text) - limit} chars elided] …\n" + text[-half:]
+
+
+async def _communicate(proc: asyncio.subprocess.Process, timeout: int) -> tuple[bytes, bool]:
+    out, _, timed_out = await procs.communicate(proc, timeout)
+    return out, timed_out
+
+
+async def _stream(proc: asyncio.subprocess.Process, timeout: int, on_line: Callable[[str], None] | None,
+                  container: str | None = None) -> tuple[bytes, bool]:
+    """Like _communicate, but hands every output line to on_line as it arrives. If the caller is cancelled,
+    the process (and its container) is stopped too."""
+    if on_line is None and container is None:
+        return await _communicate(proc, timeout)
+    assert proc.stdout
+    buf, pending = bytearray(), b""
+    deadline = time.time() + timeout
+    try:
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            chunk = await asyncio.wait_for(proc.stdout.read(4096), timeout=left)
+            if not chunk:
+                break
+            buf += chunk
+            if on_line:
+                *lines, pending = re.split(rb"[\r\n]", pending + chunk)
+                for ln in lines:
+                    if ln.strip():
+                        on_line(ln.decode("utf-8", "replace"))
+        await proc.wait()
+        procs.LIVE.discard(proc)
+        if on_line and pending.strip():
+            on_line(pending.decode("utf-8", "replace"))
+        return bytes(buf), False
+    except asyncio.TimeoutError:
+        await _stop(proc, container)
+        return bytes(buf), True
+    except asyncio.CancelledError:
+        await asyncio.shield(_stop(proc, container))
+        raise
+
+
+async def _stop(proc: asyncio.subprocess.Process, container: str | None) -> None:
+    if container:
+        await procs.docker_kill(container)
+    await procs.reap(proc)
+
+
+async def host_run(cmd: str, cwd: Path, timeout: int = 600, max_output: int = 60000) -> dict[str, Any]:
+    """Run a pipeline-defined command (trusted, pinned scripts) on the host without secrets in env."""
+    proc = await procs.spawn(
+        "/bin/sh", "-c", cmd, cwd=str(cwd), env=clean_env(),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    out, timed_out = await _communicate(proc, timeout)
+    code = proc.returncode if not timed_out else -9
+    return {"code": code, "output": _tail(out.decode("utf-8", "replace"), max_output), "timed_out": timed_out}
+
+
+def docker_available() -> bool:
+    return shutil.which("docker") is not None
+
+
+DEP_FILES = re.compile(r"^(requirements[\w.-]*\.(txt|in|lock)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
+                       r"setup\.(py|cfg)|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.(toml|lock)|"
+                       r"go\.(mod|sum)|composer\.(json|lock)|Gemfile(\.lock)?|manifest\.json)$")
+_PREP_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _dep_digest(cwd: Path, image: str, install: str) -> str:
+    """Hash of the base image, the install command and the dependency files: a new one means a new prepared image."""
+    import hashlib
+    h = hashlib.sha256(f"{image}\n{install}\n".encode())
+    skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__"}
+    for root, dirs, files in os.walk(cwd):
+        rel = Path(root).relative_to(cwd)
+        dirs[:] = sorted(d for d in dirs if d not in skip and len(rel.parts) < 4)
+        for f in sorted(files):
+            if DEP_FILES.match(f):
+                fp = Path(root) / f
+                try:
+                    if fp.stat().st_size < 2_000_000:
+                        h.update(str(rel / f).encode() + b"\0" + fp.read_bytes())
+                except OSError:
+                    pass
+    return h.hexdigest()[:16]
+
+
+async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] | None = None,
+                  container: str | None = None) -> tuple[int, str]:
+    proc = await procs.spawn("docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    out, timed_out = await _stream(proc, timeout, on_line, container)
+    return (proc.returncode if not timed_out else -9), out.decode("utf-8", "replace")
+
+
+# The install runs on a writable copy of the repository (CI scripts often write files next to the code,
+# e.g. a generated requirements file); the copy is removed before the image is committed, so only what
+# the install put outside the repository (packages, toolchains, caches) ends up in the image.
+PREP_SRC = "/tmp/aifactory-src"
+PREP_WRAPPER = (f'set -e; rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /work/. {PREP_SRC}/; '
+                f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; cd /; rm -rf {PREP_SRC}; exit $rc')
+
+
+async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str], None] | None = None,
+                         announce_ready: bool = True) -> tuple[str, str | None]:
+    """The project's image with its dependencies installed.
+
+    The install command runs once, with network, as root, with the repository mounted read-only at /work;
+    the container is then committed as aifactory-prep:<digest>. Later commands run from that image without
+    network. Returns (image, error)."""
+    image, install = cfg["image"], (cfg.get("install") or "").strip()
+    if not install:
+        return image, None
+    tag = f"aifactory-prep:{_dep_digest(cwd, image, install)}"
+    procs.touch_image(tag)  # before any await: the janitor must not remove it from under us
+    lock = _PREP_LOCKS.setdefault(tag, asyncio.Lock())
+    async with lock:
+        code, _ = await _docker("image", "inspect", tag)
+        if code == 0:
+            if on_line and announce_ready:
+                on_line(f"immagine già pronta: {tag}")
+            return tag, None
+        if on_line:
+            on_line(f"costruzione di {tag} da {image}: {install[:300]}")
+        name = f"factory-prep-{uuid.uuid4().hex[:10]}"
+        net = cfg.get("install_network", "bridge")
+        procs.CONTAINERS.add(name)
+        try:
+            return await _build(name, net, tag, image, install, cwd, cfg, on_line)
+        finally:
+            # also when cancelled or failed: a stopped container keeps its disk until removed
+            await asyncio.shield(procs.docker_kill(name, remove=True))
+            procs.CONTAINERS.discard(name)
+
+
+async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: Path, cfg: dict[str, Any],
+                 on_line: Callable[[str], None] | None) -> tuple[str, str | None]:
+    code, out = await _docker("run", "--name", name, *LABELS, "--network", net,
+                              "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
+                              "--pids-limit", "1024", "--security-opt", "no-new-privileges",
+                              "-v", f"{cwd}:/work:ro", "-w", "/",
+                              "-e", "HOME=/root", "-e", "CI=1", "-e", f"AIF_INSTALL={install}",
+                              "-e", f"AIF_DIR={cfg.get('dir') or '.'}", "-e", f"GITHUB_WORKSPACE={PREP_SRC}",
+                              image, "sh", "-c", PREP_WRAPPER, timeout=int(cfg.get("install_timeout_s", 1500)),
+                              on_line=on_line, container=name)
+    if code != 0:
+        return image, f"install command failed (exit {code}):\n{_tail(out, 6000)}"
+    c2, out2 = await _docker("commit", "--change", f"LABEL aifactory.data={procs.DATA_ID}",
+                             "--change", f"LABEL aifactory.base={image}", name, tag, timeout=300)
+    if c2 != 0:
+        return image, f"docker commit failed: {out2[-500:]}"
+    return tag, None
+
+
+async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
+              max_output: int = 20000, on_line: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Run an agent- or repo-defined command inside the sandbox."""
+    mode = cfg.get("mode", "docker")
+    if mode == "docker":
+        image = cfg.get("image")
+        if not image:
+            return {"code": 127, "timed_out": False, "output":
+                    "sandbox not configured: set a sandbox image in the project settings "
+                    "(or sandbox.default_image in config/limits.yaml)"}
+        if not docker_available():
+            return {"code": 127, "timed_out": False, "output": "docker not found on this machine"}
+        image, err = await prepared_image(cwd, cfg, on_line, announce_ready=False)
+        if err:
+            return {"code": 126, "timed_out": False, "output": "sandbox preparation: " + err}
+        name = f"factory-{uuid.uuid4().hex[:10]}"
+        args = [
+            "docker", "run", "--rm", "--name", name, *LABELS,
+            "--network", str(cfg.get("network", "none")),
+            "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
+            "--pids-limit", "512", "--security-opt", "no-new-privileges",
+            "-v", f"{cwd}:/work", "-w", "/work/" + cfg["dir"] if cfg.get("dir") else "/work",
+            "-e", "HOME=/tmp", "-e", "CI=1",
+        ]
+        if cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        args += [image, "sh", "-c", cmd]
+        procs.CONTAINERS.add(name)
+        procs.IMAGES_IN_USE[image] = procs.IMAGES_IN_USE.get(image, 0) + 1
+        try:
+            proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out, timed_out = await _stream(proc, timeout, on_line, name)
+        finally:
+            procs.CONTAINERS.discard(name)
+            procs.IMAGES_IN_USE[image] -= 1
+            if procs.IMAGES_IN_USE[image] <= 0:
+                procs.IMAGES_IN_USE.pop(image, None)
+            procs.touch_image(image)
+        code = proc.returncode if not timed_out else -9
+        return {"code": code, "output": _tail(out.decode("utf-8", "replace"), max_output), "timed_out": timed_out}
+    if mode == "local":
+        proc = await procs.spawn(
+            "/bin/sh", "-c", cmd, cwd=str(cwd), env={**clean_env(), "CI": "1"},
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        out, timed_out = await _communicate(proc, timeout)
+        code = proc.returncode if not timed_out else -9
+        return {"code": code, "output": _tail(out.decode("utf-8", "replace"), max_output), "timed_out": timed_out}
+    return {"code": 127, "timed_out": False, "output": f"unknown sandbox mode {mode}"}

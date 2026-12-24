@@ -1,0 +1,116 @@
+{
+ "type": "object",
+ "properties": {
+  "summary": {
+   "type": "string"
+  },
+  "capabilities": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "verified",
+       "partial",
+       "missing",
+       "blocked",
+       "untested"
+      ]
+     },
+     "calls": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "status",
+     "note"
+    ]
+   }
+  },
+  "endpoints": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "method": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "status": {
+      "type": "integer"
+     },
+     "notes": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "method",
+     "path",
+     "notes"
+    ]
+   }
+  },
+  "findings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "topic": {
+      "type": "string"
+     },
+     "detail": {
+      "type": "string"
+     },
+     "calls": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    },
+    "required": [
+     "topic",
+     "detail"
+    ]
+   }
+  },
+  "open_questions": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "next_probes": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "done": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "summary",
+  "capabilities",
+  "endpoints",
+  "findings",
+  "open_questions",
+  "next_probes",
+  "done"
+ ]
+}

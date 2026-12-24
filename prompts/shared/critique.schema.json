@@ -1,0 +1,38 @@
+{
+ "type": "object",
+ "properties": {
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "ok",
+    "revise"
+   ]
+  },
+  "issues": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "issue": {
+      "type": "string"
+     },
+     "why": {
+      "type": "string"
+     },
+     "suggestion": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "issue",
+     "why",
+     "suggestion"
+    ]
+   }
+  }
+ },
+ "required": [
+  "verdict",
+  "issues"
+ ]
+}

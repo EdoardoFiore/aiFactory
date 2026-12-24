@@ -1,0 +1,709 @@
+import { useEffect, useState } from "react";
+import { api, usd, type Detection, type FactoryState, type Json, type Pipeline, type Project, type Skill } from "../api";
+import { Bar, Empty, Markdown, Pane } from "../components/ui";
+import { ProviderIcon } from "../components/Provider";
+import { ImportProject } from "./ImportProject";
+import { JobCard } from "../components/Jobs";
+import { useJobs } from "../hooks";
+
+type Notify = (msg: string, tone?: string) => void;
+
+/* ---------------------------------------------------------------- Projects */
+
+const SETTINGS: [string, string, string][] = [
+  ["sandbox_image", "Immagine sandbox Docker", "es. node:22-bookworm, python:3.12-slim"],
+  ["sandbox_network", "Rete sandbox", "none (default) o bridge per installare dipendenze"],
+  ["install_command", "Comando install (una volta, con rete, in un'immagine preparata)", "es. pip install -r requirements.txt"],
+  ["test_command", "Comando test", "vuoto = rilevato dall'onboarding"],
+  ["lint_command", "Comando lint", ""],
+  ["typecheck_command", "Comando typecheck", ""],
+];
+
+export function ProjectsView(props: { projects: Project[]; reload: () => void; notify: Notify; onOnboard: (pid: string) => void }) {
+  const [sel, setSel] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Json>({});
+  const [det, setDet] = useState<Detection | null>(null);
+  const [detAsked, setDetAsked] = useState(false); // shown even when nothing differs: the user asked
+  const [detBusy, setDetBusy] = useState(false);
+  const p = props.projects.find((x) => x.id === sel) || props.projects[0];
+  const pjobs = useJobs({ project_id: p?.id, limit: 1 });
+  const job = pjobs[0] && (pjobs[0].status === "running" || Date.now() / 1000 - (pjobs[0].finished || 0) < 1800) ? pjobs[0] : null;
+
+  useEffect(() => {
+    if (p) setSettings(p.settings || {});
+    setDet(null);
+    setDetAsked(false);
+    // read the repository right away and offer what is missing or different
+    if (p) api.detectProject(p.id).then(setDet).catch(() => setDet(null));
+  }, [p?.id]);
+
+  const changed = p
+    ? SETTINGS.some(([k]) => (settings[k] ?? "") !== (p.settings?.[k] ?? "")) ||
+      JSON.stringify(settings.components || []) !== JSON.stringify(p.settings?.components || [])
+    : false;
+
+  return (
+    <div className="grid-two grid-two--wide">
+      <Pane title="Progetti" className="area-left" focused>
+        <ul className="list">
+          {props.projects.map((x) => (
+            <li key={x.id} className={`row ${x.id === p?.id ? "row--sel" : ""}`} onClick={() => setSel(x.id)}>
+              <span className="row__main">
+                <span className="row__title">{x.name}</span>
+                <span className="row__sub">{x.path}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        <ImportProject
+          notify={props.notify}
+          onAdded={(id) => {
+            setSel(id);
+            props.reload();
+          }}
+        />
+      </Pane>
+      <Pane title={p ? `Impostazioni · ${p.name}` : "Impostazioni"} className="area-right">
+        {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
+        {p && (
+          <form
+            className="form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.saveProjectSettings(p.id, settings);
+                props.reload();
+                props.notify("Impostazioni salvate", "ok");
+              } catch (err) {
+                props.notify(String(err), "bad");
+              }
+            }}
+          >
+            <p className="lead">
+              I run lavorano in un git worktree separato: il repository originale non viene modificato. Le pipeline di
+              scrittura fanno commit solo sul branch <code>factory/&lt;run&gt;</code>.
+            </p>
+            {det && (detAsked || Object.values(detDiff(det, settings)).some((v) => v !== "same") || !p.settings?.sandbox_image) && (
+              <div className="detect">
+                <div className="detect__head">
+                  <b>Rilevato dal repository</b>
+                  <button type="button" className="linklike small" onClick={() => { setDet(null); setDetAsked(false); }}>chiudi</button>
+                  <span className="dim small">{det.components.map((c) => `${c.language} (${c.where.slice(0, 2).join(", ")})`).join(" · ") || "stack non riconosciuto"}</span>
+                </div>
+                {Object.keys(det.suggestions).length > 0 ? (
+                  <>
+                    <ul className="detect__list small">
+                      {SETTINGS.filter(([k]) => det.suggestions[k]).map(([k, l]) => {
+                        const st = detDiff(det, settings)[k];
+                        return (
+                          <li key={k} className={st === "same" ? "detect__same" : ""}>
+                            <span className="dim">{l}:</span> <DetMark s={st} />{" "}
+                            {String(det.suggestions[k]).includes("\n") ? <pre className="code small">{det.suggestions[k]}</pre> : <code>{det.suggestions[k]}</code>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {(det.suggestions.components as unknown as Json[] | undefined)?.map((c) => (
+                      <div key={c.name} className="small">
+                        <span className="tag">componente {c.name}</span> <DetMark s={detDiff(det, settings)[`component:${c.name}`]} /> in <code>{c.dir || "."}</code>: <code>{c.image}</code>
+                        {["lint_command", "test_command", "typecheck_command"].filter((k) => c[k]).map((k) => (
+                          <span key={k}>
+                            {" · "}
+                            {k.replace("_command", "")} <code>{c[k]}</code>
+                          </span>
+                        ))}
+                      </div>
+                    ))}
+                    {det.evidence.length > 0 && <p className="dim small">Da: {det.evidence.join("; ")}.</p>}
+                  </>
+                ) : (
+                  <p className="small">Nessun comando riconosciuto: compila i campi a mano o lascia fare all'onboarding.</p>
+                )}
+                {det.notes.map((n) => (
+                  <p key={n} className="warn small">
+                    {n}
+                  </p>
+                ))}
+                <div className="actions">
+                  {Object.values(detDiff(det, settings)).every((v) => v === "same") && (
+                    <span className="ok small">Le impostazioni corrispondono già a quanto rilevato: niente da cambiare.</span>
+                  )}
+                  {Object.values(detDiff(det, settings)).some((v) => v !== "same") && (
+                    <button
+                      type="button"
+                      className="btn btn--small"
+                      onClick={() => {
+                        const s = det.suggestions;
+                        const have = ((settings.components as Json[]) || []).filter((c) => !((s.components as Json[]) || []).some((n) => n.name === c.name));
+                        setSettings({ ...settings, ...s, components: [...have, ...((s.components as Json[]) || [])] });
+                      }}
+                    >
+                      Usa questi valori
+                    </button>
+                  )}
+                  <span className="dim small">poi controlla e premi «Salva impostazioni»</span>
+                </div>
+              </div>
+            )}
+            {SETTINGS.map(([k, l, ph]) => (
+              <label key={k} className="field">
+                <span>{l}</span>
+                <CmdField k={k} value={settings[k] ?? ""} placeholder={ph} onChange={(v) => setSettings({ ...settings, [k]: v })} />
+              </label>
+            ))}
+            <Components value={(settings.components as Json[]) || []} onChange={(components) => setSettings({ ...settings, components })} />
+            <div className="actions">
+              <button className="btn btn--primary">Salva impostazioni</button>
+              <button
+                type="button"
+                className="btn"
+                disabled={detBusy}
+                onClick={async () => {
+                  setDetBusy(true);
+                  try {
+                    const d = await api.detectProject(p.id);
+                    setDet(d);
+                    setDetAsked(true);
+                    const diff = Object.values(detDiff(d, settings)).filter((v) => v !== "same").length;
+                    props.notify(diff ? `Rilevato: ${diff} valori nuovi o diversi, vedi il riquadro in alto` : "Rilevato: le impostazioni corrispondono già al repository", diff ? "ok" : "info");
+                    document.querySelector(".detect")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    setTimeout(() => document.querySelector(".detect")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                  } catch (e) {
+                    props.notify(String(e), "bad");
+                  } finally {
+                    setDetBusy(false);
+                  }
+                }}
+                title="Legge CI e manifest del repository (non esegue codice, non avvia lavori) e confronta con le impostazioni"
+              >
+                {detBusy ? "Rilevo…" : "Rileva dal repository"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={changed || !(p.settings?.sandbox_image || p.settings?.components?.length) || job?.status === "running"}
+                title={changed ? "salva prima le impostazioni" : !p.settings?.sandbox_image ? "serve un'immagine sandbox" : "installa le dipendenze nell'immagine e prova il comando di test"}
+                onClick={() =>
+                  api
+                    .prepareProject(p.id)
+                    .then(() => props.notify("Preparazione avviata: la segui qui sotto o in Monitor → Attività del portale", "ok"))
+                    .catch((e) => props.notify(String(e), "bad"))
+                }
+              >
+                Prepara sandbox e prova i test
+              </button>
+              <button type="button" className="btn" onClick={() => props.onOnboard(p.id)}>
+                Avvia onboarding
+              </button>
+              <button
+                type="button"
+                className="btn btn--bad"
+                onClick={async () => {
+                  if (!confirm(`Rimuovere ${p.name} dalla lista? Repository e knowledge restano su disco.`)) return;
+                  await api.deleteProject(p.id);
+                  setSel(null);
+                  props.reload();
+                }}
+              >
+                Rimuovi dalla lista
+              </button>
+            </div>
+            {job && <JobCard id={job.id} notify={props.notify} />}
+          </form>
+        )}
+      </Pane>
+    </div>
+  );
+}
+
+/** A command: one line, or a script (install steps copied from a CI) in a textarea that keeps newlines. */
+function CmdField(props: { k: string; value: string; placeholder?: string; onChange: (v: string) => void }) {
+  const multi = props.k === "install_command" || props.value.includes("\n");
+  return multi ? (
+    <textarea
+      className="cmd"
+      rows={Math.min(14, Math.max(2, props.value.split("\n").length))}
+      spellCheck={false}
+      value={props.value}
+      placeholder={props.placeholder}
+      onChange={(e) => props.onChange(e.target.value)}
+    />
+  ) : (
+    <input value={props.value} placeholder={props.placeholder} onChange={(e) => props.onChange(e.target.value)} />
+  );
+}
+
+type DetState = "new" | "changed" | "same";
+
+/** How each detected value compares with the settings in the form. */
+function detDiff(det: Detection, st: Json): Record<string, DetState> {
+  const s = det.suggestions;
+  const out: Record<string, DetState> = {};
+  for (const k of Object.keys(s)) {
+    if (k === "components" || !s[k]) continue;
+    out[k] = !st[k] ? "new" : String(st[k]).trim() === String(s[k]).trim() ? "same" : "changed";
+  }
+  const cur = new Map(((st.components as Json[]) || []).map((c) => [c.name, c]));
+  for (const c of (s.components as Json[]) || []) {
+    const have = cur.get(c.name);
+    const same = have && COMP_FIELDS.every(([k]) => String(have[k] || "").trim() === String(c[k] || "").trim()) && (have.dir || "") === (c.dir || "");
+    out[`component:${c.name}`] = !have ? "new" : same ? "same" : "changed";
+  }
+  return out;
+}
+
+const DET_LABEL: Record<DetState, string> = { new: "nuovo", changed: "diverso da quello attuale", same: "uguale" };
+
+function DetMark({ s }: { s?: DetState }) {
+  return s ? <span className={`detmark detmark--${s}`}>{DET_LABEL[s]}</span> : null;
+}
+
+const COMP_FIELDS: [string, string, string][] = [
+  ["image", "Immagine Docker", "es. rust:1-bookworm, golang:1.23-bookworm, node:22-bookworm"],
+  ["install_command", "Install (una volta, con rete)", "es. cargo fetch --locked"],
+  ["test_command", "Test", "es. cargo test --offline"],
+  ["lint_command", "Lint", "es. cargo clippy --offline -- -D warnings"],
+  ["typecheck_command", "Typecheck", ""],
+];
+
+/** Other stacks of the repository, each checked in its own image from its own directory. */
+function Components(props: { value: Json[]; onChange: (v: Json[]) => void }) {
+  const set = (i: number, patch: Json) => props.onChange(props.value.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  return (
+    <fieldset className="comps">
+      <legend>Componenti con un altro linguaggio</legend>
+      <p className="dim small">
+        Per i repository con più linguaggi (es. backend Python e demone Rust): ogni componente ha la sua immagine e i suoi comandi,
+        eseguiti dalla sua cartella. I controlli girano per tutti i componenti e gli agenti possono usarne la sandbox.
+      </p>
+      {props.value.map((c, i) => (
+        <div key={i} className="comp">
+          <div className="form-row">
+            <label className="field">
+              <span>Nome</span>
+              <input value={c.name || ""} onChange={(e) => set(i, { name: e.target.value.toLowerCase() })} placeholder="rust" />
+            </label>
+            <label className="field">
+              <span>Cartella</span>
+              <input value={c.dir || ""} onChange={(e) => set(i, { dir: e.target.value })} placeholder="es. services/api" />
+            </label>
+            <label className="field">
+              <span>Rete per i comandi</span>
+              <select value={c.network || ""} onChange={(e) => set(i, { network: e.target.value })}>
+                <option value="">none</option>
+                <option value="bridge">bridge</option>
+              </select>
+            </label>
+          </div>
+          {COMP_FIELDS.map(([k, l, ph]) => (
+            <label key={k} className="field">
+              <span>{l}</span>
+              <CmdField k={k} value={c[k] || ""} placeholder={ph} onChange={(v) => set(i, { [k]: v })} />
+            </label>
+          ))}
+          <button type="button" className="linklike small bad" onClick={() => props.onChange(props.value.filter((_, j) => j !== i))}>
+            rimuovi componente
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn btn--small" onClick={() => props.onChange([...props.value, { name: "", dir: "", image: "" }])}>
+        Aggiungi componente
+      </button>
+    </fieldset>
+  );
+}
+
+/* ---------------------------------------------------------------- Knowledge */
+
+export function KnowledgeView(props: { projects: Project[]; notify: Notify }) {
+  const [pid, setPid] = useState<string>("");
+  const [files, setFiles] = useState<string[]>([]);
+  const [dir, setDir] = useState("");
+  const [file, setFile] = useState<string | null>(null);
+  const [text, setText] = useState("");
+
+  useEffect(() => {
+    if (!pid && props.projects.length) setPid(props.projects[0].id);
+  }, [props.projects]);
+  useEffect(() => {
+    if (!pid) return;
+    api.knowledge(pid).then((k) => {
+      setFiles(k.files);
+      setDir(k.dir);
+      setFile(k.files.includes("PROJECT.md") ? "PROJECT.md" : k.files[0] || null);
+    });
+  }, [pid]);
+  useEffect(() => {
+    if (pid && file) api.knowledgeFile(pid, file).then(setText).catch(() => setText(""));
+    else setText("");
+  }, [pid, file]);
+
+  return (
+    <div className="grid-two">
+      <Pane title="Knowledge" className="area-left" focused>
+        <label className="field">
+          <span>Progetto</span>
+          <select value={pid} onChange={(e) => setPid(e.target.value)}>
+            {props.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {files.length === 0 && <Empty>Nessuna knowledge. Avvia la pipeline di onboarding su questo progetto.</Empty>}
+        <ul className="list">
+          {files.map((f) => (
+            <li key={f} className={`row ${f === file ? "row--sel" : ""}`} onClick={() => setFile(f)}>
+              <span className="row__main">
+                <span className="row__title">{f}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {dir && <div className="dim small">{dir}</div>}
+      </Pane>
+      <Pane title={file || "—"} className="area-right">
+        {file?.endsWith(".md") ? <Markdown text={text} /> : <pre className="code">{text}</pre>}
+      </Pane>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Models */
+
+export function ModelsView(props: { state: FactoryState | null; notify: Notify }) {
+  const [data, setData] = useState<Json | null>(null);
+  const [yaml, setYaml] = useState("");
+  const [raw, setRaw] = useState(false);
+  const [edit, setEdit] = useState<Json>({});
+
+  const load = () =>
+    api.config("models").then((c) => {
+      setData(c.data);
+      setYaml(c.yaml);
+    });
+  useEffect(() => {
+    load();
+  }, []);
+
+  const roles: [string, Json][] = Object.entries(data?.roles || {}).map(([k, v]) => [k, typeof v === "string" ? { model: v } : (v as Json)]);
+  const prices: Json = data?.prices || {};
+
+  return (
+    <div className="grid-one">
+      <Pane
+        title="Modelli per ruolo"
+        focused
+        right={
+          <button className="linklike" onClick={() => setRaw((v) => !v)}>
+            {raw ? "tabella" : "YAML"}
+          </button>
+        }
+      >
+        {raw ? (
+          <YamlEditor
+            value={yaml}
+            onSave={async (y) => {
+              try {
+                const c = await api.saveConfig("models", y);
+                setData(c.data);
+                setYaml(c.yaml);
+                props.notify("models.yaml salvato", "ok");
+              } catch (e) {
+                props.notify(String(e), "bad");
+              }
+            }}
+          />
+        ) : (
+          <>
+            <p className="lead">
+              {props.state?.mock ? "Modalità mock attiva: nessuna chiamata reale. " : ""}
+              Le chiavi dei provider si gestiscono in Impostazioni → Chiavi API.
+            </p>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>ruolo</th>
+                  <th>modello</th>
+                  <th>fallback</th>
+                  <th className="num">$/M in</th>
+                  <th className="num">$/M out</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {roles.map(([role, rc]) => {
+                  const e = edit[role];
+                  const price = prices[e?.model ?? rc.model];
+                  return (
+                    <tr key={role}>
+                      <td>{role}</td>
+                      <td className="cell-with-icon">
+                        <ProviderIcon model={e?.model ?? rc.model} />
+                        <input
+                          className="cell"
+                          value={e?.model ?? rc.model}
+                          onChange={(ev) => setEdit({ ...edit, [role]: { ...(e || rc), model: ev.target.value } })}
+                          aria-label={`Modello per ${role}`}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="cell"
+                          value={e?.fallbackText ?? (rc.fallback || []).join(", ")}
+                          onChange={(ev) => setEdit({ ...edit, [role]: { ...(e || rc), fallbackText: ev.target.value } })}
+                          aria-label={`Fallback per ${role}`}
+                        />
+                      </td>
+                      <td className="num">{price ? price[0] : <span className="warn">?</span>}</td>
+                      <td className="num">{price ? price[1] : <span className="warn">?</span>}</td>
+                      <td>
+                        {e && (
+                          <button
+                            className="btn btn--small"
+                            onClick={async () => {
+                              const fb = (e.fallbackText ?? (rc.fallback || []).join(","))
+                                .split(",")
+                                .map((s: string) => s.trim())
+                                .filter(Boolean);
+                              try {
+                                const c = await api.saveRole(role, e.model ?? rc.model, fb);
+                                setData(c.data);
+                                setYaml(c.yaml);
+                                const { [role]: _, ...rest } = edit;
+                                setEdit(rest);
+                                props.notify(`${role} → ${e.model ?? rc.model}`, "ok");
+                              } catch (err) {
+                                props.notify(String(err), "bad");
+                              }
+                            }}
+                          >
+                            salva
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="dim small">
+              Un modello senza prezzo in <code>prices</code> non entra nel calcolo dei limiti: aggiungilo dal YAML.
+            </p>
+            {props.state?.usage_today?.length ? (
+              <>
+                <div className="section-title">Uso di oggi</div>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>modello</th>
+                      <th>ruolo</th>
+                      <th className="num">chiamate</th>
+                      <th className="num">token in</th>
+                      <th className="num">token out</th>
+                      <th className="num">costo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {props.state.usage_today.map((u, i) => (
+                      <tr key={i}>
+                        <td>
+                          <ProviderIcon model={u.model} /> {String(u.model).replace(/^mock:/, "")}
+                        </td>
+                        <td>{u.role}</td>
+                        <td className="num">{u.calls}</td>
+                        <td className="num">{(u.tin || 0).toLocaleString("it-IT")}</td>
+                        <td className="num">{(u.tout || 0).toLocaleString("it-IT")}</td>
+                        <td className="num">
+                          {usd(u.cost, 4)}
+                          {u.mock ? " (sim.)" : ""}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            ) : null}
+          </>
+        )}
+      </Pane>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Limits */
+
+export function LimitsView(props: { state: FactoryState | null; notify: Notify }) {
+  const [yaml, setYaml] = useState("");
+  const [data, setData] = useState<Json>({});
+  useEffect(() => {
+    api.config("limits").then((c) => {
+      setYaml(c.yaml);
+      setData(c.data);
+    });
+  }, []);
+  const s = props.state;
+  const g = data.global || {};
+  const r = data.run_defaults || {};
+  return (
+    <div className="grid-two grid-two--wide">
+      <Pane title="Spesa" className="area-left" focused>
+        <dl className="kv kv--wide">
+          <dt>oggi</dt>
+          <dd>
+            {usd(s?.spend_today)} / {usd(g.daily_usd)} <Bar value={s?.spend_today || 0} max={g.daily_usd || 1} width={16} />
+          </dd>
+          <dt>mese</dt>
+          <dd>
+            {usd(s?.spend_month)} / {usd(g.monthly_usd)} <Bar value={s?.spend_month || 0} max={g.monthly_usd || 1} width={16} />
+          </dd>
+          <dt>per progetto/giorno</dt>
+          <dd>{usd(g.project_daily_usd)}</dd>
+          <dt>run concorrenti</dt>
+          <dd>{g.max_concurrent_runs}</dd>
+          <dt>chiamate parallele</dt>
+          <dd>{g.max_parallel_llm_calls}</dd>
+          <dt>run: spesa max</dt>
+          <dd>
+            {usd(r.max_usd)} · avviso al {Math.round((r.warn_ratio || 0) * 100)}%{r.pause_on_warn ? " con pausa" : ""}
+          </dd>
+          <dt>run: durata max</dt>
+          <dd>{r.max_wall_minutes} min</dd>
+          <dt>sandbox</dt>
+          <dd>
+            {data.sandbox?.mode} · rete {data.sandbox?.network} · docker {s?.docker ? "✓" : "assente"}
+          </dd>
+        </dl>
+        <p className="dim small">La spesa simulata della modalità mock non conta nei limiti giornalieri e mensili.</p>
+      </Pane>
+      <Pane title="limits.yaml" className="area-right">
+        <YamlEditor
+          value={yaml}
+          onSave={async (y) => {
+            try {
+              const c = await api.saveConfig("limits", y);
+              setYaml(c.yaml);
+              setData(c.data);
+              props.notify("Limiti salvati: valgono dalla prossima chiamata", "ok");
+            } catch (e) {
+              props.notify(String(e), "bad");
+            }
+          }}
+        />
+      </Pane>
+    </div>
+  );
+}
+
+function YamlEditor(props: { value: string; onSave: (v: string) => void }) {
+  const [v, setV] = useState(props.value);
+  useEffect(() => setV(props.value), [props.value]);
+  const dirty = v !== props.value;
+  return (
+    <div className="editor">
+      <textarea
+        className="editor__text"
+        spellCheck={false}
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+            e.preventDefault();
+            props.onSave(v);
+          }
+        }}
+        aria-label="Editor YAML"
+      />
+      <div className="actions">
+        <button className="btn btn--primary" disabled={!dirty} onClick={() => props.onSave(v)}>
+          Salva
+        </button>
+        <span className="dim small">⌘S / Ctrl+S · {dirty ? "modifiche non salvate" : "salvato"}</span>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Skills & pipelines */
+
+export function SkillsView() {
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [sel, setSel] = useState(0);
+  useEffect(() => {
+    api.skills().then(setSkills);
+  }, []);
+  const s = skills[sel];
+  return (
+    <div className="grid-two">
+      <Pane title="Skill" className="area-left" focused>
+        {skills.length === 0 && <Empty>Nessuna skill. Esegui python scripts/install_skills.py</Empty>}
+        <ul className="list">
+          {skills.map((x, i) => (
+            <li key={x.name} className={`row ${i === sel ? "row--sel" : ""}`} onClick={() => setSel(i)}>
+              <span className="row__main">
+                <span className="row__title">{x.name}</span>
+                <span className="row__sub">
+                  {x.source} · {x.files.length} file di riferimento
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Pane>
+      <Pane title={s ? s.name : "—"} className="area-right">
+        {s && (
+          <div className="output">
+            <p className="lead">{s.description}</p>
+            <dl className="kv">
+              <dt>origine</dt>
+              <dd>{s.source}</dd>
+              <dt>cartella</dt>
+              <dd>{s.dir}</dd>
+              <dt>SKILL.md</dt>
+              <dd>{(s.chars / 1000).toFixed(1)}k caratteri</dd>
+            </dl>
+            <div className="section-title">File di riferimento</div>
+            <ul className="plain">
+              {s.files.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Pane>
+    </div>
+  );
+}
+
+export function PipelinesView() {
+  const [list, setList] = useState<Pipeline[]>([]);
+  const [sel, setSel] = useState(0);
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    api.pipelines().then(setList);
+  }, []);
+  const p = list[sel];
+  useEffect(() => {
+    if (p) api.pipelineSource(p.name).then(setSrc);
+  }, [p?.name]);
+  return (
+    <div className="grid-two">
+      <Pane title="Pipeline" className="area-left" focused>
+        <ul className="list">
+          {list.map((x, i) => (
+            <li key={x.name} className={`row ${i === sel ? "row--sel" : ""}`} onClick={() => setSel(i)}>
+              <span className="row__main">
+                <span className="row__title">{x.title}</span>
+                <span className="row__sub">pipelines/{x.name}.yaml</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Pane>
+      <Pane title={p ? `pipelines/${p.name}.yaml` : "—"} className="area-right">
+        <pre className="code code--yaml">{src}</pre>
+      </Pane>
+    </div>
+  );
+}

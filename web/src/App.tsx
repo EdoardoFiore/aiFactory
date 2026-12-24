@@ -1,0 +1,374 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, usd, type FactoryState, type Project, type Run } from "./api";
+import { Bar, Kbd } from "./components/ui";
+import { ProviderIcon } from "./components/Provider";
+import { GettingStarted, Tour, checklist } from "./components/Tour";
+import { tourSteps } from "./tourSteps";
+import { useInterval, useKeys, useLive } from "./hooks";
+import { KnowledgeView, PipelinesView, ProjectsView, SkillsView } from "./views/Config";
+import MonitorView from "./views/Monitor";
+import NewRunView, { type RunPreset } from "./views/NewRun";
+import RunsView from "./views/Runs";
+import SettingsView from "./views/Settings";
+import AssistantView from "./views/Assistant";
+
+const VIEWS = [
+  { key: "1", id: "runs", label: "Run" },
+  { key: "2", id: "monitor", label: "Monitor" },
+  { key: "3", id: "new", label: "Nuovo run" },
+  { key: "4", id: "projects", label: "Progetti" },
+  { key: "5", id: "knowledge", label: "Knowledge" },
+  { key: "6", id: "skills", label: "Skill" },
+  { key: "7", id: "pipelines", label: "Pipeline" },
+  { key: "8", id: "settings", label: "Impostazioni" },
+  { key: "9", id: "assistant", label: "Assistente" },
+] as const;
+type ViewId = (typeof VIEWS)[number]["id"];
+
+const HINTS: Record<ViewId, [string, string][]> = {
+  runs: [["j k", "muovi"], ["Tab", "pannello"], ["Enter", "apri"], ["a", "approva"], ["r", "rifiuta"], ["x", "ferma"], ["f", "filtra eventi"], ["n", "nuovo"]],
+  monitor: [["c s k", "chiamate / costo / token"], ["[ ]", "finestra"], ["t", "tabella"]],
+  new: [["j k", "pipeline"], ["Enter", "avvia"]],
+  projects: [],
+  knowledge: [],
+  skills: [],
+  pipelines: [],
+  settings: [["j k", "sezione"]],
+  assistant: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
+};
+
+/** Calls per minute over the last 30 minutes: a glance at whether the factory is busy. */
+function Spark({ data, onClick }: { data: number[]; onClick: () => void }) {
+  const w = 64;
+  const h = 14;
+  const max = Math.max(1, ...data);
+  const pts = data.map((v, i) => `${(i / Math.max(1, data.length - 1)) * w},${h - 1 - (v / max) * (h - 2)}`).join(" ");
+  const last = data[data.length - 1] || 0;
+  const total = data.reduce((a, b) => a + b, 0);
+  return (
+    <button className="topbar__item spark" onClick={onClick} title={`Chiamate LLM al minuto, ultimi 30 minuti: ${total} in tutto`}>
+      <svg width={w} height={h} aria-hidden="true">
+        <polyline points={pts} fill="none" className="spark__line" />
+        <circle cx={w} cy={h - 1 - (last / max) * (h - 2)} r="2" className="spark__dot" />
+      </svg>
+      <span>{last}/min</span>
+    </button>
+  );
+}
+
+function parseHash(): { view: ViewId; run: string | null } {
+  const [v, rest] = location.hash.slice(1).split("/");
+  const view = (VIEWS.some((x) => x.id === v) ? v : "runs") as ViewId;
+  return { view, run: view === "runs" && rest ? rest : null };
+}
+
+export default function App() {
+  const initial = parseHash();
+  const [view, setView] = useState<ViewId>(initial.view);
+  const [state, setState] = useState<FactoryState | null>(null);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selected, setSelected] = useState<string | null>(initial.run);
+  const [help, setHelp] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; tone: string } | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [tour, setTour] = useState(false);
+  const [preset, setPreset] = useState<RunPreset | null>(null);
+
+  const notify = useCallback((msg: string, tone = "") => {
+    setToast({ msg, tone });
+    window.setTimeout(() => setToast((t) => (t?.msg === msg ? null : t)), 4500);
+  }, []);
+
+  const refreshRuns = useCallback(() => {
+    api
+      .runs()
+      .then((r) => {
+        setRuns(r);
+        setOffline(false);
+        setSelected((s) => s ?? r[0]?.id ?? null);
+      })
+      .catch(() => setOffline(true));
+  }, []);
+  const refreshProjects = useCallback(() => {
+    api.projects().then(setProjects).catch(() => {});
+  }, []);
+
+  const refreshState = useCallback(() => {
+    api.state().then(setState).catch(() => setOffline(true));
+  }, []);
+  useInterval(refreshState, 5000);
+  useInterval(refreshRuns, 15000);
+  useEffect(refreshProjects, []);
+  useEffect(() => {
+    // keep sub-paths (#runs/<id>, #settings/<section>) that belong to the current view
+    if (location.hash.slice(1).split("/")[0] !== view) history.replaceState(null, "", `#${view}`);
+  }, [view]);
+  useEffect(() => {
+    const onHash = () => {
+      const h = parseHash();
+      setView(h.view);
+      if (h.run) setSelected(h.run);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const openRun = (id: string) => {
+    setSelected(id);
+    setView("runs");
+  };
+  const go = (hash: string) => {
+    setHelp(false);
+    if (location.hash === hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+    else location.hash = hash;
+  };
+
+  // first visit: start the tour once the API answered
+  useEffect(() => {
+    if (state && !localStorage.getItem("factoryTour")) setTour(true);
+  }, [state === null]);
+  const closeTour = () => {
+    localStorage.setItem("factoryTour", "done");
+    setTour(false);
+  };
+
+  const startDemo = async () => {
+    try {
+      const p = await api.createDemo();
+      refreshProjects();
+      setPreset({ pipeline: "onboarding", projectId: p.id, simulate: true });
+      setHelp(false);
+      setView("new");
+      notify("Progetto demo pronto: premi «Avvia run» per l'onboarding simulato", "ok");
+    } catch (e) {
+      notify(String(e), "bad");
+    }
+  };
+  const presetFor = (pipeline: string) => {
+    const demo = projects.find((p) => p.name === "demo-shop");
+    const pid = demo && projects.length === 1 ? demo.id : projects[0]?.id;
+    setPreset({
+      pipeline,
+      projectId: pid,
+      simulate: !!demo && pid === demo.id,
+      inputs: pipeline === "feature" && demo && pid === demo.id ? { request: "Aggiungi la paginazione a list_orders (parametri limit e offset, default 50)" } : undefined,
+    });
+    setHelp(false);
+    setView("new");
+  };
+  const steps = checklist(state, projects, runs, { hash: go, demo: startDemo, preset: presetFor });
+  const required = steps.filter((s) => !s.optional);
+  const doneCount = required.filter((s) => s.done).length;
+
+  // global stream: refresh the run list when any run changes status
+  useLive((batch) => {
+    if (batch.some((e) => e.kind === "run" || e.kind === "approval")) refreshRuns();
+    if (batch.some((e) => e.kind === "job" && e.data.status !== "running")) {
+      refreshState();
+      refreshProjects(); // a clone registers a project
+      const done = batch.filter((e) => e.kind === "job" && e.data.status !== "running");
+      for (const e of done)
+        notify(`${e.data.title}: ${e.data.status === "done" ? "completata" : e.data.status === "failed" ? "non riuscita" : e.data.status}`, e.data.status === "done" ? "ok" : "bad");
+    } else if (batch.some((e) => e.kind === "job")) refreshState();
+  });
+
+  useKeys(
+    (e) => {
+      const v = VIEWS.find((x) => x.key === e.key);
+      if (v) {
+        setView(v.id);
+        return;
+      }
+      if (e.key === "?") setHelp((h) => !h);
+      else if (e.key === "Escape") setHelp(false);
+      else if (e.key === "n" && view === "runs") setView("new");
+    },
+    [view],
+  );
+
+  const waiting = runs.filter((r) => r.status === "waiting").length;
+  const active = state?.active_runs.length || 0;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <span className="brand">aiFactory</span>
+        <span className="topbar__item">
+          oggi {usd(state?.spend_today)}
+          {state?.daily_usd ? <span className="dim"> / {usd(state.daily_usd)}</span> : null}{" "}
+          <Bar value={state?.spend_today || 0} max={state?.daily_usd || 1} width={8} />
+        </span>
+        <span className="topbar__item">
+          mese {usd(state?.spend_month)}
+          {state?.monthly_usd ? <span className="dim"> / {usd(state.monthly_usd)}</span> : null}
+        </span>
+        <span className="topbar__item">{active} attivi</span>
+        {state && <Spark data={state.spark || []} onClick={() => setView("monitor")} />}
+        {(state?.active_jobs || 0) > 0 && (
+          <button className="topbar__item linklike topbar__jobs" onClick={() => setView("monitor")} title="Clonazioni, preparazione sandbox… (Monitor → Attività del portale)">
+            ◐ {state!.active_jobs} attività in corso
+          </button>
+        )}
+        {waiting > 0 && (
+          <button className="topbar__item topbar__alert" onClick={() => setView("runs")}>
+            {waiting} in attesa di decisione
+          </button>
+        )}
+        <span className="topbar__spacer" />
+        {state?.messaging?.telegram && (
+          <span className="topbar__item tag" title="Bot Telegram in ascolto">
+            <ProviderIcon provider="telegram" size={12} /> attivo
+          </span>
+        )}
+        {state?.mock && <span className="topbar__item tag tag--mock" title={state.mock_forced ? "forzato da FACTORY_MOCK" : "modificabile in Impostazioni → Generale"}>mock</span>}
+        {state && !state.docker && <span className="topbar__item tag tag--warn">no docker</span>}
+        {state && !state.node && <span className="topbar__item tag tag--warn">no node</span>}
+        {offline && <span className="topbar__item tag tag--bad">API offline</span>}
+        {state && doneCount < required.length && (
+          <button className="topbar__item linklike start__nudge" onClick={() => setHelp(true)} title="Apri la lista dei primi passi">
+            primi passi {doneCount}/{required.length}
+          </button>
+        )}
+        <button className="topbar__item linklike asst__top" onClick={() => setView("assistant")} title="Assistente di configurazione (9)">
+          ✦ assistente
+        </button>
+        <button className="topbar__item linklike" onClick={() => setHelp(true)}>
+          <Kbd>?</Kbd> aiuto
+        </button>
+      </header>
+
+      <nav className="tabs" aria-label="Sezioni">
+        {VIEWS.map((v) => (
+          <button
+            key={v.id}
+            className={`tab ${view === v.id ? "tab--on" : ""}`}
+            onClick={() => setView(v.id)}
+            aria-current={view === v.id ? "page" : undefined}
+          >
+            <span className="tab__key">{v.key}</span>
+            {v.label}
+          </button>
+        ))}
+      </nav>
+
+      <main className="main">
+        {view === "runs" && (
+          <RunsView
+            runs={runs}
+            projects={projects}
+            selected={selected}
+            onSelect={setSelected}
+            onNew={() => setView("new")}
+            refreshRuns={refreshRuns}
+            notify={notify}
+            empty={<GettingStarted items={steps} onTour={() => setTour(true)} />}
+          />
+        )}
+        {view === "new" && (
+          <NewRunView
+            projects={projects}
+            state={state}
+            notify={notify}
+            preset={preset}
+            onStarted={(id) => {
+              setPreset(null);
+              refreshRuns();
+              setSelected(id);
+              setView("runs");
+            }}
+          />
+        )}
+        {view === "projects" && (
+          <ProjectsView
+            projects={projects}
+            reload={refreshProjects}
+            notify={notify}
+            onOnboard={(pid) => {
+              setPreset({ pipeline: "onboarding", projectId: pid });
+              setView("new");
+            }}
+          />
+        )}
+        {view === "knowledge" && <KnowledgeView projects={projects} notify={notify} />}
+        {view === "monitor" && <MonitorView onOpenRun={openRun} />}
+        {view === "settings" && (
+          <SettingsView
+            state={state}
+            notify={notify}
+            refreshState={refreshState}
+            onExplore={(cid) => {
+              setPreset({ pipeline: "integration-explore", projectId: projects[0]?.id, inputs: { connection: cid } });
+              setView("new");
+            }}
+          />
+        )}
+        {view === "skills" && <SkillsView />}
+        {view === "assistant" && (
+          <AssistantView projects={projects} notify={notify} openRun={openRun} refreshProjects={refreshProjects} />
+        )}
+        {view === "pipelines" && <PipelinesView />}
+      </main>
+
+      <footer className="statusbar">
+        {HINTS[view].map(([k, l]) => (
+          <span key={k} className="hint">
+            <Kbd>{k}</Kbd> {l}
+          </span>
+        ))}
+        <span className="hint">
+          <Kbd>1-9</Kbd> sezioni
+        </span>
+        <span className="topbar__spacer" />
+        {toast && <span className={`toast t-${toast.tone}`}>{toast.msg}</span>}
+      </footer>
+
+      {tour && <Tour steps={tourSteps({ demo: startDemo })} onNavigate={go} onClose={closeTour} />}
+
+      {help && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="Aiuto" onClick={() => setHelp(false)}>
+          <div className="pane pane--focus help" onClick={(e) => e.stopPropagation()}>
+            <header className="pane__title">
+              <span>Aiuto</span>
+            </header>
+            <div className="pane__body">
+              <GettingStarted
+                items={steps}
+                compact
+                onTour={() => {
+                  setHelp(false);
+                  setTour(true);
+                }}
+              />
+              <div className="section-title">Tasti</div>
+              <table className="table">
+                <tbody>
+                  {[
+                    ["1 … 8", "cambia sezione"],
+                    ["c s k · [ ]", "monitor: misura e finestra del grafico"],
+                    ["Tab / Shift+Tab", "pannello successivo / precedente"],
+                    ["j k ↑ ↓", "muovi la selezione"],
+                    ["Enter", "apri (run → step → output)"],
+                    ["g / G", "primo / ultimo step"],
+                    ["a / r", "approva / rifiuta la decisione in attesa"],
+                    ["x", "ferma il run selezionato"],
+                    ["f", "eventi: tutti o solo dello step selezionato"],
+                    ["n", "nuovo run"],
+                    ["?", "questo aiuto · Esc chiude"],
+                  ].map(([k, d]) => (
+                    <tr key={k}>
+                      <td>
+                        <Kbd>{k}</Kbd>
+                      </td>
+                      <td>{d}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="dim small">I tasti non agiscono mentre scrivi in un campo.</p>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

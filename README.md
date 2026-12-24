@@ -1,0 +1,333 @@
+# aiFactory
+
+Multi-model, multi-provider pipeline factory for analysing code and writing new features.
+Every pipeline is a YAML file; each step runs with a role whose model is configured in
+`config/models.yaml`. Limits are in `config/limits.yaml`. Both files can be edited from the web UI.
+The full plan is in [PLAN.md](PLAN.md).
+
+Pipelines included:
+
+| pipeline | what it does | writes to the repo? |
+|---|---|---|
+| `onboarding` | studies the project, writes PROJECT.md, commands, a threat model and per-role briefs into the knowledge folder | no |
+| `research` | in-depth research on standards and features, with a fact-check from a different provider | no |
+| `feature` | plan → critique from a different provider → spec → cheap builder → gates → parallel reviewers → aggregator → approver | only on branch `factory/<run>` |
+| `security-audit` | full audit with Cloudflare's `security-audit` skill: unit review, check, cross-unit, report | no |
+| `code-review` | review of an existing branch, including the skill's diff-review | no |
+
+## Setup
+
+```bash
+python3.11 -m venv .venv            # litellm does not support Python 3.15 yet
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python scripts/install_skills.py   # Cloudflare security-audit skill, pinned commit
+cp .env.example .env                # optional: keys can also be set in the UI
+cd web && npm install && npm run build && cd ..
+.venv/bin/python -m factory serve   # http://127.0.0.1:8765
+```
+
+Requirements: git, Node 20+ (the skill scripts), Docker (sandbox for agent commands and gates),
+and optionally `gitleaks`, `osv-scanner`, `semgrep` and `rg`.
+
+## Trying it at no cost
+
+`FACTORY_MOCK=1` replaces every LLM call with a simulated reply that respects the JSON schemas
+and counts a simulated cost. Simulated spend does not count towards the daily or monthly limits.
+
+```bash
+FACTORY_MOCK=1 .venv/bin/python -m factory serve
+.venv/bin/python -m pytest -q       # tests always run in mock mode
+```
+
+Without the global switch, a single run can be simulated: tick «Simulazione» in the run form
+(API: `"simulate": true` in `POST /api/runs`). Simulated runs carry a `sim` badge and are
+skipped by notifications when «Non avvisare per i run simulati» is on.
+
+### Guided tour and demo project
+
+On first visit the panel opens a guided tour (16 steps, keyboard: → ← Esc) through keys,
+models, limits, projects, pipelines, the run view, decisions, the monitor, knowledge and
+Telegram, with mockups where a section is still empty. It can be replayed from `?`, which also
+holds the «Primi passi» checklist (shown in the run view while there are no runs, and as
+`primi passi n/4` in the top bar until done).
+
+«Crea progetto demo» (last tour step, checklist, or `POST /api/demo`) creates a small git repo
+under `DATA_DIR/demo/shop-api`: an order API with deliberate flaws (an SQL injection, a missing
+ownership check, no pagination), registers it as project `demo-shop` and opens the run form on a
+simulated onboarding. After that, «Nuova feature» in the checklist pre-fills a pagination
+request for the same project. The tour state lives in the browser (`localStorage.factoryTour`).
+
+## Settings, keys and messaging
+
+**8 Impostazioni** in the UI groups every configuration:
+
+- **Chiavi API**: provider keys (Anthropic, Gemini, DeepSeek, OpenRouter, OpenAI, Moonshot),
+  web search (Tavily, Brave), GitHub and messaging credentials. They are stored in `data/secrets.json`
+  (mode 600), applied immediately, and never sent back to the browser (only the last 4 characters
+  are shown). A key saved here takes precedence over `.env`. "Verifica" makes one free read-only
+  request to the service.
+- **Messaggistica**:
+  - Telegram is two-way: notifications, Approve/Reject buttons and the commands
+    `/status /runs /pending /approve /reject /stop`. It uses long polling, so the server does not
+    need to be reachable from the internet. Create a bot with @BotFather, paste its token, enable it,
+    then link a chat with a one-time code (`/pair 123456`). Only linked chats can give commands.
+  - Discord sends notifications only, through a channel webhook.
+  - WhatsApp is not included: its API needs a verified Meta Business account and a public HTTPS webhook.
+- **Modelli**, **Limiti**: role → model table and `limits.yaml`.
+- **Generale**: mock mode on or off without restarting, the panel URL used in message links, and
+  which tools are installed.
+
+**2 Monitor** shows LLM activity per minute, stacked by provider (calls, cost or tokens; 15m to 24h),
+the LLM calls and steps in progress, and today's spend per provider. Each model is shown with a
+simplified mark in its provider's colour.
+
+**Gemini without a Google billing account**: if `GEMINI_API_KEY` is not set and `OPENROUTER_API_KEY`
+is, every `gemini/...` model is called as `openrouter/google/...` automatically (same model, card
+payment, prepaid credit). Costs are still computed with the Google prices in `models.yaml`;
+OpenRouter adds a fee when you buy credit.
+
+## Setup assistant
+
+**9 Assistente** (or "✦ assistente" in the top bar) is a chat that prepares work in the panel with
+you. Describe the goal ("I want to add CSV export of orders, set everything up", "onboard this
+project", "import an app from GitHub"): it reads the panel state (projects and whether they are
+onboarded, keys and which roles they cover, connections, budgets, recent runs, knowledge files,
+your GitHub repositories), asks one question at a time with choice buttons, and for a feature drafts
+the request with you (goal, expected behaviour, acceptance criteria, out of scope, constraints,
+external systems).
+
+It never changes anything itself. Every action is a card you can edit before approving: start a run
+(pipeline, project, inputs, simulation), add a local project, clone a repository and register it,
+change project settings. Rejecting with a note sends the note back to it. After an approved action
+it sees the result and continues with the next step.
+
+- Model: role `assistant` in `config/models.yaml`, Claude Sonnet 5.5 at low reasoning effort, with
+  Haiku and Gemini as fallbacks. Its calls are recorded like any LLM call and count towards the
+  daily and monthly caps; each turn is capped by `assistant.max_usd_per_turn` in `limits.yaml`
+  (default $0.50).
+- In mock mode a scripted assistant (read state → question → simulated run proposal) shows the flow at no cost.
+- Conversations are kept in the database (`assistant_sessions`).
+
+## Projects from GitHub
+
+**4 Progetti → Aggiungi progetto** accepts a local folder, one of your GitHub repositories (own,
+collaborator and organisation ones), a public repository found with GitHub search, or any https
+git URL (`owner/repo` is short for github.com). Clones go to `data/repos/<name>` and are registered
+as projects; then run onboarding.
+
+- Connect GitHub with a fine-grained personal access token in **Chiavi API → GitHub** (read access
+  to *Contents* and *Metadata* of the repositories you want is enough). Search of public
+  repositories works without a token, with a lower rate limit.
+- The token reaches git through `GIT_CONFIG_*` environment variables as an HTTP header, only for
+  github.com. It does not appear in the command line, in the remote URL or in `.git/config`.
+  Other hosts must be public.
+- Only https URLs are accepted (`ext::`, `file://`, ssh and local paths are refused), hooks are
+  disabled for the clone, and no code from the repository runs outside the Docker sandbox.
+
+## Web access
+
+Models can search the web, under one rule: **a step that can open arbitrary pages never sees the
+repository**, so a prompt injection cannot send code out inside a URL. The engine enforces it
+(`tools: [web]` cannot be combined with `read`, `write` or `exec`).
+
+| step | tools | sees the code |
+|---|---|---|
+| `feature` → web research | search + open pages | no: gets only the planner's self-contained `web_questions` |
+| `feature` → plan critique, security reviewers; `code-review` security | search only | yes |
+| `research` → researchers | search + open pages | no: gets the stack (languages, manifests) only |
+| builder | none | yes |
+
+Search queries go only to the search API (Tavily or Brave), never to a site chosen by the model.
+The prompts tell models to keep code, secrets, paths and internal names out of queries; this is
+an instruction, not something the engine can check. Each run has a quota (`max_web_searches`,
+`max_web_fetches` in `limits.yaml`, also editable per run). `feature` and `code-review` have a
+`web` switch. Without a search key the web steps are skipped. Mock runs never call the network.
+
+## Integrations with third-party systems
+
+**Settings → Connessioni** holds the external systems you want to integrate with: any REST, OData, GraphQL
+or SOAP API, with presets for Microsoft Graph (user login or app-only), Dynamics 365 Business Central and
+generic services. A connection has a base URL, an allow-list of hosts, an environment (sandbox or
+production), an auth method (API key, bearer token, basic, OAuth2 client credentials, OAuth2 authorization
+code with PKCE through the browser) and optionally an API description (OpenAPI/Swagger, Postman,
+OData `$metadata`, WSDL, GraphQL SDL or introspection) that agents can page through.
+
+Agents reach a connection only through the `http_request` tool of the gate (`factory/connections.py`):
+
+| Rule | How |
+|---|---|
+| Credentials never reach the model or the browser | stored in `DATA_DIR/connections.json` (0600), added to each request by the gate; the browser sees hints only |
+| Only allowed hosts | the base URL's host plus the allow-list; redirects to other hosts are not followed |
+| Reads by default | GET/HEAD/OPTIONS; POST counts as a read only for GraphQL queries and listed paths (e.g. `/$batch`) |
+| Writes | only on sandbox connections with writes enabled, only in steps/runs that allow them, and every single call waits for a human approval (panel or Telegram). Production connections are always read-only |
+| Isolation | `http` tools cannot be combined with `write`, `exec` or `web` in one step: code is written in a later step from the recorded calls |
+| Limits | `max_http_calls` per run (80, 150 for `integration-explore`), per-connection calls per minute, timeouts |
+| Redaction | secret values and JWTs are replaced in everything the model sees and in the records; with «Oscura dati personali» also e-mail local parts, phone numbers, IBANs, Italian tax codes and card numbers (Luhn) |
+| Audit | every call (also the tests from the settings page) is logged in the database and saved, redacted, under `runs/<id>/…/http/` |
+
+PII redaction is pattern-based: names, addresses and free text are not recognised. Point exploration at
+test tenants and test data.
+
+**Pipeline `integration-explore`** (dynamic, no fixed spec needed): plan of capabilities to prove and first
+calls → documentation research on the web by an agent with no access to the system or the code → approval
+→ up to N rounds where the prober agent decides the next calls from the responses → integration guide
+(synthesizer) → cross-check by another provider against the recorded calls → revision. It saves
+`knowledge/<project>/integrations/<connection>.md` and the redacted responses under
+`integrations/<connection>/fixtures/`, and optionally a reference client draft.
+
+**One run for the whole job.** A new step type, `type: pipeline`, runs another pipeline inside the current
+run (same workspace, budget and limits; its own inputs and artifacts, shown nested in the step tree).
+`feature` uses it: pick the connections involved and, for each one without a guide (or always), the
+exploration runs first; the planner, designer and builder then get the guide and build against the
+fixtures, with tests that never call the real system. Loops inside a pipeline (`type: loop`) repeat
+exploration rounds and build/review rounds as needed.
+
+OAuth with Microsoft: register an app in Entra ID with the redirect URI shown in the connection
+(`<base URL of the panel>/api/oauth/callback`, e.g. `http://localhost:8765/api/oauth/callback`; set the
+panel URL in Settings → Generale to match), only the delegated permissions you need, then «Autorizza».
+The callback is exempt from `FACTORY_TOKEN` because the single-use `state` authenticates it.
+
+### What an exploration needs
+
+Required (the panel lists what is missing and disables «Esplora con gli agenti» until it is complete;
+a real run on an incomplete connection is refused, a simulated one is allowed):
+
+- name and base URL;
+- the credential of the chosen access type: API key (and header or parameter name), bearer token,
+  user and password, OAuth client credentials (token URL, client id, client secret), or OAuth user
+  login (authorize URL, token URL, client id, then «Autorizza»);
+- in the run: the goal of the integration.
+
+Optional but useful: an API description (OpenAPI, `$metadata`, WSDL, Postman), a documentation link,
+notes on what not to touch and which test data exist.
+
+## CLI
+
+```bash
+.venv/bin/python -m factory pipelines
+.venv/bin/python -m factory run onboarding --project /path/to/repo
+.venv/bin/python -m factory run feature --project /path/to/repo \
+    --input request="Add CSV export to the reports page" --max-usd 3
+```
+
+Without `--yes`, human-approval steps wait for input in the terminal.
+
+## Sandbox per project
+
+**4 Progetti** reads the repository (CI workflows first, then manifests; no code is run) and suggests
+the settings, with the CI job each command comes from. «Usa questi valori» fills the form,
+«Prepara sandbox e prova i test» builds the images and runs the test commands on a separate
+worktree, so the repository is not touched.
+
+- **The project's own install.** Detection has no per-project rules: the suggested install is the
+  shell the CI job runs before its tests, as written (matrix values filled with their first value,
+  `sudo` dropped, diagnostics such as `pip freeze` and other checks left out). A step that needs a
+  secret or another CI context is skipped and listed in the notes. Without a CI, the manifests
+  (requirements, pyproject, lockfiles) give a standard install. Linters used by the suggested checks
+  but installed in another job are added.
+- **Install once, test offline.** The install command runs with network, as root, on a writable copy
+  of the repository (CI scripts often write files next to the code); the copy is deleted and the
+  container is committed as `aifactory-prep:<hash>`. The hash
+  covers the base image, the command and the dependency files (requirements, lockfiles,
+  `package.json`, `Cargo.lock`, `go.sum`…), so the image is rebuilt only when they change. Tests,
+  linters and agent commands then run from that image with `--network none`.
+- **Components.** A repository with several stacks (e.g. a Python backend and a Rust daemon) gets
+  one component per extra stack: name, directory, image, install, test, lint, typecheck. Gates run
+  for every component (`lint[rust]`, `test[rust]`…), and agents run commands in a component's sandbox
+  with `run_command(component=…)`. Detection builds them from the CI job that checks each stack;
+  for Rust it fetches the toolchain of `rust-toolchain.toml` and the crates in the install step,
+  then runs cargo with `--offline`.
+- Stacks that install dependencies inside the project folder (Node, PHP) run their component
+  commands with network (`bridge`), installing at the start of the test command.
+
+## Limits, and resuming a stopped run
+
+Each pipeline's definition is read to tell what it can use (`pipeline_uses`): models, the project
+sandbox, the web, third-party APIs, your approvals, code changes — always, only under a condition or
+input, or never. **Nuovo run** lists this for the selected pipeline, flags what is missing (e.g. a
+pipeline that runs tests on a project without a sandbox image) and greys out the limits that would
+have no effect. Onboarding, for instance, uses models only: it reads the code and never runs it, so it
+does not need the sandbox. Pipelines that do run commands build the prepared image on first use.
+
+Default limits live in `config/limits.yaml` (`run_defaults`, then one entry per pipeline), editable in
+**8 Impostazioni → Limiti**. The **Nuovo run** form shows each default greyed out; a value typed there
+applies to that run only.
+
+A run stopped by its budget, by a human, by an error or by a server restart keeps everything it
+completed: every finished `llm`, `agent` and `builtin` step is cached under `data/runs/<id>/cache/`,
+keyed by the step definition, its scope (map item, loop round), the inputs and the commit. **↺ Riprendi
+da dove si è fermato** (Run view) starts a new run of the same pipeline on the same commit; steps whose
+key matches are marked `reused` (↺) and cost nothing, so the new budget pays only for the missing work.
+Failed steps, steps with side effects (`write`, `write_files`, `commit`) and pipelines that change code
+(`workspace: write`) always run again.
+
+## Onboarding reads the docs the repository already has
+
+Before analysing modules, onboarding collects the instructions written for coding agents (`CLAUDE.md`,
+`AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/`, `.github/copilot-instructions.md`, nested ones
+too), reads in full the architecture, design, decision and contributing docs and the READMEs, and indexes
+the rest of `docs/`. Module agents see the docs inside their module and the owner's rules; the synthesis
+starts from the docs, keeps what the code confirms and reports contradictions; the generated `AGENTS.md`
+builds on the existing one. The list of sources used is saved as `sources.md` in the project knowledge.
+
+## Nothing left behind
+
+- **Processes.** Every subprocess runs in its own process group; a timeout, a stop or a cancelled
+  run kills the whole tree and reaps it. Containers are named, labelled with the data directory and
+  killed with the task that started them; prepared-image build containers are always removed.
+- **Shutdown.** The server stops runs and jobs, waits for their cleanup, then kills whatever is left.
+- **Worktrees.** A run's worktree is removed when the run ends; on a code-changing run, work not yet
+  committed is first committed to its `factory/<run>` branch, so a stopped run loses nothing.
+- **Janitor** (at startup, every 6 hours, and from **8 Impostazioni → Manutenzione** with a preview):
+  removes containers and worktrees a crash left behind, prunes git worktree records, deletes prepared
+  images no project resolves to any more (after 24 hours; at once when run by hand) and old job
+  progress events.
+- **Collisions.** One server per data directory (lock file `data/.server.lock`, taken before any
+  cleanup); the janitor re-checks ownership right before each removal and ignores anything younger than
+  two minutes; images used by a command in the last hour or running now are never removed; worktree
+  operations on a repository are serialised; a clone reserves its folder atomically; run ids carry 32
+  random bits.
+
+## What the portal is doing
+
+Besides runs, the panel tracks every background activity (clones, sandbox preparation) as a job:
+stored in the database with its steps, the last 400 output lines and the result, and announced as
+`job` events. The top bar shows "◐ N attività in corso" from any page; **2 Monitor → Attività del
+portale** lists recent jobs with the live log and a stop button that also stops the container; the
+project page shows its latest job again after navigating away or reloading. Jobs that were running
+when the server stopped are marked as interrupted. Gates inside runs stream their output to the run
+log (one line a second).
+
+## Recommended flow for a project
+
+0. Unsure where to start? Ask **9 Assistente**: it checks prerequisites and proposes each step.
+1. Add the project in the UI (**4 Progetti**: local folder or GitHub) and set its Docker sandbox image, for example
+   `node:22-bookworm` or `python:3.12-slim`. Without an image, tests and lint are not run.
+2. Run `onboarding` once. Later pipelines read the knowledge it produces
+   (`data/knowledge/<project>/`), and each role receives its own brief.
+3. Use `research` before large features, then `feature`. The result stays on a branch
+   `factory/<run>` for you to review and merge yourself.
+4. Run `security-audit` periodically. Its baseline is kept for comparisons between runs.
+
+## Security
+
+- Runs work in a separate git worktree. The original repo is not modified and nothing is merged into main.
+- Agent commands run in Docker with `--network none` and no secrets in the environment. Files such as
+  `.git`, CI configuration, `.env` and keys are write-protected (`safety.write_protect`).
+- Repository content, web pages and model output are treated as data, not instructions.
+  LLM output shown in the UI is sanitised with DOMPurify.
+- The server listens on 127.0.0.1. To expose it on other interfaces, set `FACTORY_TOKEN`
+  (sent as a Bearer header or `?token=`); without it the server refuses to start.
+  Without a token, requests whose `Host` is not local are refused, which blocks DNS rebinding
+  (add names to `FACTORY_ALLOWED_HOSTS` if needed).
+- Notifications can include plan and finding text, which then leaves the machine for Telegram or
+  Discord. There is a switch to send titles and status only.
+
+## Important caveats
+
+- Claude ids and prices come from Anthropic's official table. **Gemini, DeepSeek and the other
+  non-Anthropic model ids and prices are estimates and have not been verified.** Check them in
+  `config/models.yaml` before using real keys. A model without a price is not counted in the limits.
+- Web search needs `TAVILY_API_KEY` or `BRAVE_API_KEY` (Settings → Chiavi API).
+- The security-audit skill is MIT-licensed (Cloudflare). It is downloaded into `skills/vendor/`
+  and not versioned here.

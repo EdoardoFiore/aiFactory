@@ -1,0 +1,163 @@
+import asyncio
+import json
+import secrets
+
+import pytest
+
+from factory import config as C
+from factory.db import DB
+from factory.events import EventBus
+from factory.pipeline import list_pipelines, load_pipeline
+from factory.runner import Runner
+from factory.skills import SkillRegistry
+
+
+def make_runner():
+    db = DB(C.DATA_DIR / "factory.db")
+    bus = EventBus(db)
+    return db, bus, Runner(db, bus, SkillRegistry())
+
+
+async def run_pipeline(name, repo, inputs, approve=True, max_usd=50):
+    db, bus, runner = make_runner()
+    pid = None
+    if repo is not None:
+        pid = secrets.token_hex(6)
+        db.add_project(pid, "sample", str(repo), {})
+    q = bus.subscribe(None)
+    rid = await runner.start(pid, name, inputs, {"max_usd": max_usd, "pause_on_warn": False})
+    while True:
+        e = await asyncio.wait_for(q.get(), timeout=120)
+        if e["run_id"] != rid:
+            continue
+        if e["kind"] == "approval" and e["data"].get("status") == "pending":
+            runner.decide(rid, e["step_id"], "approve" if approve else "reject", "test")
+        if e["kind"] == "run" and e["data"]["status"] not in ("queued", "running", "waiting"):
+            break
+    return db, rid, db.get_run(rid)
+
+
+def test_pipelines_load():
+    names = {p["name"] for p in list_pipelines()}
+    assert {"onboarding", "research", "feature", "security-audit", "code-review"} <= names
+    for n in names:
+        load_pipeline(n)
+
+
+async def test_onboarding(sample_repo):
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {})
+    assert run["status"] == "done", run["error"]
+    kd = C.DATA_DIR / "knowledge" / f"sample-{run['project_id'][:6]}"  # this run's project, not another test's
+    assert (kd / "PROJECT.md").exists()
+    assert (kd / "commands.json").exists()
+    assert any((kd / "agents").glob("*.md"))
+    assert run["cost_usd"] > 0  # simulated cost of the mock provider
+
+
+async def test_feature(sample_repo):
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "Use a parametrized query in find_user"})
+    assert run["status"] == "done", run["error"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
+    assert steps["plan"] == "done"
+    assert any(k.startswith("build_loop.r1.build") for k in steps)
+    assert (C.DATA_DIR / "runs" / rid / "REPORT.md").exists()
+
+
+async def test_feature_reject_plan(sample_repo):
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x"}, approve=False)
+    assert run["status"] == "failed"
+    assert "rejected" in run["error"]
+
+
+async def test_research_without_project():
+    db, rid, run = await run_pipeline("research", None, {"topic": "OAuth 2.1 for SPAs", "questions": 3})
+    assert run["status"] == "done", run["error"]
+
+
+async def test_code_review(sample_repo):
+    db, rid, run = await run_pipeline("code-review", sample_repo, {"base": "main", "head": "HEAD"})
+    assert run["status"] == "done", run["error"]
+
+
+async def test_budget_stop(sample_repo):
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {}, max_usd=0.0001)
+    assert run["status"] == "budget_exceeded"
+
+
+@pytest.mark.skipif(not SkillRegistry().get("security-audit"), reason="security-audit skill not installed")
+async def test_security_audit(sample_repo):
+    db, rid, run = await run_pipeline("security-audit", sample_repo, {"max_units": 2})
+    assert run["status"] == "done", run["error"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
+    assert steps["plan_units"] == "done"
+    assert steps["merge"] in ("done", "skipped")
+
+
+async def _wait(bus_q, runner, rid):
+    while True:
+        e = await asyncio.wait_for(bus_q.get(), timeout=120)
+        if e["run_id"] == rid and e["kind"] == "run" and e["data"]["status"] not in ("queued", "running", "waiting"):
+            return
+
+
+async def test_resume_reuses_completed_steps(sample_repo):
+    # interrupted by its budget: the deterministic steps finished, the first LLM call did not
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {}, max_usd=0.0001)
+    assert run["status"] == "budget_exceeded"
+    _, bus, runner = make_runner()
+    q = bus.subscribe(None)
+    new = await runner.resume(rid, {"max_usd": 50})
+    await _wait(q, runner, new)
+    second = db.get_run(new)
+    assert second["status"] == "done", second["error"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(new)}
+    assert steps["repomap"] == "reused" and steps["docs"] == "reused"
+    assert steps["project_md"] == "done"
+
+    # resuming a finished run reuses every model call: nothing is spent again
+    q = bus.subscribe(None)
+    third = await runner.resume(new)
+    await _wait(q, runner, third)
+    r3 = db.get_run(third)
+    assert r3["status"] == "done", r3["error"]
+    assert r3["cost_usd"] == 0
+    s3 = {s["step_id"]: s["status"] for s in db.list_steps(third)}
+    assert s3["project_md"] == "reused" and s3["briefs"] == "reused"
+    assert any(k.startswith("modules[") and v == "reused" for k, v in s3.items())
+
+
+async def test_resume_refuses_code_writing_runs(sample_repo):
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x"}, approve=False)
+    _, _, runner = make_runner()
+    with pytest.raises(ValueError, match="non si riprendono"):
+        await runner.resume(rid)
+
+
+def test_project_docs_finds_agent_files(sample_repo):
+    from factory import projdocs
+    import subprocess
+    (sample_repo / "CLAUDE.md").write_text("# Rules\nRun `pytest -q`. Never use f-strings in SQL.\n")
+    (sample_repo / "app" / "AGENTS.md").write_text("# app\nKeep services thin.\n")
+    (sample_repo / "docs").mkdir()
+    (sample_repo / "docs" / "architecture.md").write_text("# Architecture\nOne process.\n")
+    (sample_repo / "docs" / "howto.md").write_text("# How to deploy\n...\n")
+    subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
+    d = projdocs.collect(sample_repo, [{"path": "app", "id": "m1"}])
+    assert [x["path"] for x in d["agent_files"]] == ["CLAUDE.md", "app/AGENTS.md"]
+    assert {x["path"] for x in d["key_docs"]} == {"README.md", "docs/architecture.md"}
+    assert "docs/howto.md" in {x["path"] for x in d["index"]}
+    assert d["by_module"]["app"] == ["app/AGENTS.md"]
+    assert "Never use f-strings" in d["text"]
+
+
+def test_pipeline_uses_is_read_from_the_definition():
+    from factory.pipeline import pipeline_uses
+    u = {p["name"]: p["uses"] for p in list_pipelines()}
+    assert u["onboarding"]["sandbox"] is False and u["onboarding"]["web"] is False and u["onboarding"]["llm"] is True
+    assert u["feature"]["sandbox"] is True and u["feature"]["writes_code"] is True
+    assert u["feature"]["http"] == "optional"  # only through the nested integration-explore, under a condition
+    assert u["research"]["web"] is True
+    d = {"steps": [{"id": "a", "type": "agent", "tools": "=['read', 'exec'] if inputs.x else ['read']"},
+                   {"id": "b", "type": "group", "when": "inputs.y", "steps": [{"id": "c", "type": "human"}]}]}
+    got = pipeline_uses(d)
+    assert got["sandbox"] == "optional" and got["approvals"] == "optional" and got["web"] is False

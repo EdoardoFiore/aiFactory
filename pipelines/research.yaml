@@ -1,0 +1,97 @@
+title: Ricerca approfondita
+description: >
+  Esplorazione di standard, librerie e funzionalità: piano di domande, ricercatori in parallelo con
+  web e repo, sintesi, fact-check di un altro provider, feature brief pronto per la pipeline feature.
+workspace: read
+needs_project: false
+result: report
+inputs:
+  - {name: topic, type: text, required: true, label: "Argomento o domanda"}
+  - {name: goal, type: select, options: [standard, feature, library, comparison, architecture], default: feature, label: "Obiettivo"}
+  - {name: questions, type: int, default: 5, label: "Domande (3-8)"}
+  - {name: language, type: text, default: italiano, label: "Lingua del report"}
+
+steps:
+  - id: repomap
+    type: builtin
+    fn: repo_map
+    when: "ws"
+
+  - id: research_plan
+    name: Piano di ricerca
+    type: llm
+    role: planner
+    skills: [research-standards]
+    prompt: research/plan.md
+    schema: shared/research_plan.schema.json
+
+  - id: answers
+    name: Ricercatori
+    type: map
+    items: "a.research_plan.questions[: inputs.questions]"
+    concurrency: 4
+    as: q
+    step:
+      id: researcher
+      type: agent
+      role: researcher
+      skills: [research-standards]
+      no_brief: true
+      tools: [web]   # pages and search, no repository: nothing read from the code can leave in a URL
+      max_steps: 24
+      prompt: research/question.md
+      schema: shared/research_answer.schema.json
+      continue_on_error: true
+
+  - id: draft
+    name: Sintesi
+    type: llm
+    role: synthesizer
+    skills: [research-standards]
+    prompt: research/synthesize.md
+    max_tokens: 20000
+
+  - id: fact_check
+    name: Fact-check (altro provider)
+    type: llm
+    role: fact_checker
+    skills: [research-standards]
+    prompt: research/fact_check.md
+    schema: shared/fact_check.schema.json
+    continue_on_error: true
+
+  - id: report
+    name: Revisione finale
+    type: llm
+    role: synthesizer
+    when: "a.fact_check.verdict == 'revise'"
+    prompt: research/revise.md
+    max_tokens: 20000
+
+  - id: report_fallback
+    type: builtin
+    fn: set
+    when: "not a.report"
+    args: {value: "=a.draft"}
+    output: report
+
+  - id: feature_brief
+    name: Feature brief
+    type: llm
+    role: planner
+    when: "inputs.goal in ['feature', 'library', 'architecture']"
+    prompt: research/feature_brief.md
+    max_tokens: 6000
+
+  - id: save
+    type: write
+    path: "{{ kdir }}/research/{{ today }}-{{ run_id[-4:] }}.md"
+    content: |
+      {{ a.report or a.draft }}
+
+      {% if a.feature_brief %}
+      ---
+      ## Feature brief (input per la pipeline feature)
+
+      {{ a.feature_brief }}
+      {% endif %}

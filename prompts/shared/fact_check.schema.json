@@ -1,0 +1,48 @@
+{
+ "type": "object",
+ "properties": {
+  "verdict": {
+   "type": "string",
+   "enum": [
+    "ok",
+    "revise"
+   ]
+  },
+  "unsupported_claims": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "claim": {
+      "type": "string"
+     },
+     "problem": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "claim",
+     "problem"
+    ]
+   }
+  },
+  "contradictions": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "missing": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "verdict",
+  "unsupported_claims",
+  "contradictions",
+  "missing"
+ ]
+}

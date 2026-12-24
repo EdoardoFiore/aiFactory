@@ -1,0 +1,113 @@
+"""Per-run workspaces as git worktrees: the source repository is never modified."""
+from __future__ import annotations
+
+import asyncio
+import shutil
+from pathlib import Path
+from typing import Any
+
+from .config import DATA_DIR
+
+GIT_ID = ["-c", "user.name=aiFactory", "-c", "user.email=factory@localhost", "-c", "commit.gpgsign=false"]
+FRONTEND_EXT = {".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html"}
+COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
+                                     ".next", "target", ".mypy_cache", ".pytest_cache")
+
+
+async def git(*args: str, cwd: Path, check: bool = True) -> str:
+    from . import procs
+    proc = await procs.spawn("git", *args, cwd=str(cwd), stdout=asyncio.subprocess.PIPE,
+                             stderr=asyncio.subprocess.PIPE)
+    out, err, timed_out = await procs.communicate(proc, 600)
+    if timed_out:
+        raise RuntimeError(f"git {' '.join(args)}: timed out")
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {err.decode().strip()[:500]}")
+    return out.decode("utf-8", "replace")
+
+
+_REPO_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def repo_lock(repo: Path) -> asyncio.Lock:
+    """Worktree add/remove/prune on one repository, one at a time (git keeps shared admin files)."""
+    return _REPO_LOCKS.setdefault(str(repo.resolve()), asyncio.Lock())
+
+
+async def is_git_repo(path: Path) -> bool:
+    try:
+        out = await git("rev-parse", "--is-inside-work-tree", cwd=path)
+        return out.strip() == "true"
+    except Exception:
+        return False
+
+
+async def create(run_id: str, project_path: Path, mode: str, ref: str | None = None) -> dict[str, Any]:
+    """mode: write (new branch factory/<run>) | read (detached). Returns ws, base_commit, branch, warnings."""
+    ws = DATA_DIR / "workspaces" / run_id
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
+    if await is_git_repo(project_path):
+        top = Path((await git("rev-parse", "--show-toplevel", cwd=project_path)).strip())
+        base = (await git("rev-parse", ref or "HEAD", cwd=top)).strip()
+        dirty = (await git("status", "--porcelain", cwd=top)).strip()
+        if dirty and not ref:
+            warnings.append("the repository has uncommitted changes: the run uses the last commit only")
+        branch = None
+        if ws.exists():
+            raise RuntimeError(f"workspace {ws} already exists")
+        async with repo_lock(top):
+            if mode == "write":
+                branch = f"factory/{run_id}"
+                await git("worktree", "add", "-b", branch, str(ws), base, cwd=top)
+            else:
+                await git("worktree", "add", "--detach", str(ws), base, cwd=top)
+        return {"ws": ws, "base_commit": base, "branch": branch, "source": str(top), "warnings": warnings}
+    # not a git repository: copy it and make a private git history for diffs
+    shutil.copytree(project_path, ws, ignore=COPY_IGNORE, symlinks=True)
+    await git("init", "-q", cwd=ws)
+    await git("add", "-A", cwd=ws)
+    await git(*GIT_ID, "commit", "-q", "--allow-empty", "-m", "factory base", cwd=ws)
+    base = (await git("rev-parse", "HEAD", cwd=ws)).strip()
+    warnings.append("the project is not a git repository: the run works on a copy")
+    return {"ws": ws, "base_commit": base, "branch": None, "source": None, "warnings": warnings}
+
+
+async def diff(ws: Path, base: str, max_chars: int = 200000) -> dict[str, Any]:
+    await git("add", "-A", cwd=ws)
+    text = await git("diff", "--cached", "--no-color", base, cwd=ws)
+    numstat = await git("diff", "--cached", "--numstat", base, cwd=ws)
+    files, added, removed = [], 0, 0
+    for line in numstat.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            a = int(parts[0]) if parts[0].isdigit() else 0
+            r = int(parts[1]) if parts[1].isdigit() else 0
+            added += a
+            removed += r
+            files.append({"path": parts[2], "added": a, "removed": r})
+    frontend = any(Path(f["path"]).suffix in FRONTEND_EXT for f in files)
+    truncated = len(text) > max_chars
+    return {
+        "text": text[:max_chars] + ("\n… [diff truncated]" if truncated else ""),
+        "stats": {"files": files, "added": added, "removed": removed, "changed": len(files),
+                  "frontend": frontend, "truncated": truncated},
+        "empty": not files,
+    }
+
+
+async def commit(ws: Path, message: str) -> str | None:
+    await git("add", "-A", cwd=ws)
+    status = (await git("status", "--porcelain", cwd=ws)).strip()
+    if not status:
+        return None
+    await git(*GIT_ID, "commit", "-q", "-m", message, cwd=ws)
+    return (await git("rev-parse", "HEAD", cwd=ws)).strip()
+
+
+async def remove(ws: Path, source: str | None) -> None:
+    if source:
+        async with repo_lock(Path(source)):
+            await git("worktree", "remove", "--force", str(ws), cwd=Path(source), check=False)
+    if ws.exists():
+        shutil.rmtree(ws, ignore_errors=True)

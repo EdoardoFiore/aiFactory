@@ -1,0 +1,253 @@
+title: Security audit (skill Cloudflare)
+description: >
+  Unit review della skill security-audit di Cloudflare: advise, piano a unità, un revisore read-only per
+  unità, second check indipendente, cross-unit pass, FINAL-REPORT.md. La fabbrica guida gli script
+  della skill e non aggiunge findings o verdetti propri.
+workspace: read
+result: brief
+inputs:
+  - {name: scope, type: text, label: "Scope (percorsi separati da virgola, vuoto = tutto)"}
+  - {name: exclude, type: text, label: "Escludi (percorsi separati da virgola)"}
+  - {name: max_units, type: int, default: 40, label: "Unità massime (tetto di costo)"}
+  - {name: concurrency, type: int, default: 4, label: "Revisori in parallelo"}
+  - {name: second_check, type: bool, default: true, label: "Second check di ogni finding"}
+  - {name: cross_unit, type: bool, default: true, label: "Cross-unit pass"}
+  - {name: language, type: text, default: italiano, label: "Lingua del brief"}
+
+steps:
+  - id: preflight
+    type: builtin
+    fn: set
+    args:
+      skill: "{{ skills['security-audit'].dir }}"
+      out: "{{ run_dir }}/sec"
+      scope_args: >-
+        {% for s in (inputs.scope or '').split(',') if s.strip() %}--scope {{ s.strip() | shq }} {% endfor %}
+        {% for s in (inputs.exclude or '').split(',') if s.strip() %}--exclude {{ s.strip() | shq }} {% endfor %}
+      threat_model_args: >-
+        {% if knowledge.exists('THREAT-MODEL.md') %}--threat-model {{ (kdir ~ '/THREAT-MODEL.md') | shq }}{% endif %}
+
+  - id: require_skill
+    type: shell
+    when: "not skills.get('security-audit') or not has('node')"
+    run: "echo 'the security-audit skill (python scripts/install_skills.py) and Node.js 18+ are required' && exit 1"
+
+  - id: advise
+    name: Advise (skill)
+    type: shell
+    requires: [node]
+    run: >
+      node {{ (a.preflight.skill ~ '/advise.cjs') | shq }} --repo {{ ws | shq }} --skip-symlinks
+      {{ a.preflight.scope_args }}
+
+  - id: scanners
+    name: Scanner deterministici
+    type: parallel
+    steps:
+      - id: gitleaks
+        type: shell
+        requires: [gitleaks]
+        run: "gitleaks detect --no-git --source {{ ws | shq }} --redact --no-banner --exit-code 0"
+        allow_fail: true
+      - id: osv
+        type: shell
+        requires: [osv-scanner]
+        run: "osv-scanner scan source -r {{ ws | shq }}"
+        ok_codes: [0, 1]
+        allow_fail: true
+
+  - id: plan_units
+    name: Piano a unità (skill)
+    type: shell
+    run: >
+      node {{ (a.preflight.skill ~ '/unit-review/plan-units.cjs') | shq }} --repo {{ ws | shq }}
+      --out {{ (a.preflight.out ~ '/plan') | shq }} --skip-symlinks
+      {{ a.preflight.scope_args }} {{ a.preflight.threat_model_args }}
+    ok_codes: [0, 10]
+
+  - id: packets
+    type: builtin
+    fn: glob
+    args: {pattern: "{{ a.preflight.out }}/plan/packets/*.md"}
+
+  - id: estimate
+    type: builtin
+    fn: estimate
+    args:
+      role: sec_unit_reviewer
+      calls: "=([a.packets | length, inputs.max_units] | min) * (1.4 if inputs.second_check else 1.1)"
+      tokens_in: 700000
+      tokens_out: 14000
+      cached_share: 0.75
+
+  - id: approval
+    name: Approvazione audit
+    type: human
+    when: "a.packets | length > 0"
+    message: |
+      Audit di sicurezza di {{ project.name }}: {{ a.packets | length }} unità{% if (a.packets | length) > inputs.max_units %}, limitate a {{ inputs.max_units }} (le altre risulteranno "not reviewed"){% endif %}.
+      Revisore: {{ a.estimate.model }}. Stima grezza: ~${{ a.estimate.usd }} (limite del run ${{ limits.max_usd }}).
+
+      Output di advise.cjs:
+      {{ a.advise.output | trunc(6000) }}
+
+  - id: unit_reviews
+    name: Revisori di unità
+    type: map
+    when: "a.packets | length > 0"
+    items: "a.packets[: inputs.max_units]"
+    concurrency: "=inputs.concurrency"
+    vars: {marker: "=== REVIEW DATA ==="}
+    output: false
+    step:
+      id: review
+      type: agent
+      role: sec_unit_reviewer
+      no_brief: true
+      system_text: "You are a read-only security reviewer. Follow the review packet exactly."
+      tools: [read]
+      read_roots: ["{{ a.preflight.out }}"]
+      max_steps: 70
+      prompt: security/packet_task.md
+      save_as: "{{ a.preflight.out }}/results/{{ item | stem }}.json"
+      continue_on_error: true
+
+  - id: merge
+    name: Merge (skill)
+    type: shell
+    when: "a.packets | length > 0"
+    run: >
+      node {{ (a.preflight.skill ~ '/unit-review/merge-units.cjs') | shq }}
+      --plan {{ (a.preflight.out ~ '/plan/plan.json') | shq }} --results {{ (a.preflight.out ~ '/results') | shq }}
+      --out {{ (a.preflight.out ~ '/report') | shq }} --repo {{ ws | shq }}
+      --sarif {{ (a.preflight.out ~ '/report/audit.sarif') | shq }}
+      --model {{ models.sec_unit_reviewer | shq }} --effort high
+      {% if inputs.second_check %}--check-packets {{ (a.preflight.out ~ '/check') | shq }} --check-severity low{% endif %}
+    ok_codes: [0, 3]
+
+  - id: check_prompts
+    type: builtin
+    fn: glob
+    when: "inputs.second_check and a.packets | length > 0"
+    args: {pattern: "{{ a.preflight.out }}/check/*.md"}
+
+  - id: checks
+    name: Second check
+    type: map
+    when: "a.check_prompts | length > 0"
+    items: a.check_prompts
+    concurrency: "=inputs.concurrency"
+    vars: {marker: "=== FINDINGS TO CHECK ==="}
+    output: false
+    step:
+      id: check
+      type: agent
+      role: sec_checker
+      no_brief: true
+      system_text: "You are an independent, read-only checker of security findings. Follow the prompt file exactly."
+      tools: [read]
+      read_roots: ["{{ a.preflight.out }}"]
+      max_steps: 50
+      prompt: security/packet_task.md
+      save_as: "{{ a.preflight.out }}/check-results/{{ item | stem }}.json"
+      continue_on_error: true
+
+  - id: merge_verdicts
+    name: Merge verdetti (skill)
+    type: shell
+    when: "a.check_prompts | length > 0"
+    run: >
+      node {{ (a.preflight.skill ~ '/unit-review/merge-units.cjs') | shq }}
+      --plan {{ (a.preflight.out ~ '/plan/plan.json') | shq }} --results {{ (a.preflight.out ~ '/results') | shq }}
+      --out {{ (a.preflight.out ~ '/report') | shq }} --repo {{ ws | shq }}
+      --sarif {{ (a.preflight.out ~ '/report/audit.sarif') | shq }}
+      --model {{ models.sec_unit_reviewer | shq }} --effort high
+      --verdicts {{ (a.preflight.out ~ '/check-results') | shq }} --check-severity low
+    ok_codes: [0, 3]
+    allow_fail: true
+
+  - id: cross_unit
+    name: Cross-unit pass
+    type: group
+    when: "inputs.cross_unit and a.packets | length > 0"
+    continue_on_error: true
+    steps:
+      - id: xu_prompts
+        type: shell
+        run: >
+          node {{ (a.preflight.skill ~ '/unit-review/cross-unit.cjs') | shq }}
+          --report {{ (a.preflight.out ~ '/report/findings.json') | shq }}
+          --plan {{ (a.preflight.out ~ '/plan/plan.json') | shq }}
+          --out {{ (a.preflight.out ~ '/cross-unit') | shq }} --repo {{ ws | shq }}
+        ok_codes: [0, 10]
+      - id: xu_files
+        type: builtin
+        fn: glob
+        args: {pattern: "{{ a.preflight.out }}/cross-unit/*.md"}
+      - id: xu_agents
+        type: map
+        when: "a.xu_files | length > 0"
+        items: a.xu_files
+        concurrency: "=inputs.concurrency"
+        vars: {marker: "=== CROSS-UNIT DATA ==="}
+        output: false
+        step:
+          id: xu
+          type: agent
+          role: sec_cross_unit
+          no_brief: true
+          system_text: "You are a read-only security analyst resolving cross-unit questions. Follow the prompt file exactly."
+          tools: [read]
+          read_roots: ["{{ a.preflight.out }}"]
+          max_steps: 80
+          prompt: security/packet_task.md
+          save_as: "{{ a.preflight.out }}/cross-unit-replies/{{ item | stem }}.json"
+          continue_on_error: true
+      - id: xu_merge
+        type: shell
+        when: "a.xu_files | length > 0"
+        run: >
+          node {{ (a.preflight.skill ~ '/unit-review/cross-unit.cjs') | shq }}
+          --report {{ (a.preflight.out ~ '/report/findings.json') | shq }}
+          --packets {{ (a.preflight.out ~ '/cross-unit') | shq }}
+          --replies {{ (a.preflight.out ~ '/cross-unit-replies') | shq }}
+          --out {{ (a.preflight.out ~ '/report') | shq }} --repo {{ ws | shq }}
+        ok_codes: [0, 3]
+        allow_fail: true
+
+  - id: final_report_cmd
+    name: Final report (skill)
+    type: shell
+    when: "a.packets | length > 0"
+    run: "node {{ (a.preflight.skill ~ '/unit-review/final-report.cjs') | shq }} --out {{ a.preflight.out | shq }}"
+    ok_codes: [0, 3]
+    allow_fail: true
+
+  - id: final_report
+    type: builtin
+    fn: read
+    args: {path: "{{ a.preflight.out }}/FINAL-REPORT.md", default: ""}
+
+  - id: brief
+    name: Brief esecutivo
+    type: llm
+    role: synthesizer
+    no_brief: true
+    prompt: security/brief.md
+    max_tokens: 8000
+
+  - id: save_report
+    type: write
+    when: "a.final_report"
+    path: "{{ kdir }}/security/FINAL-REPORT-{{ today }}.md"
+    content: "{{ a.final_report }}"
+  - id: save_brief
+    type: write
+    path: "{{ kdir }}/security/BRIEF-{{ today }}.md"
+    content: "{{ a.brief }}"
+  - id: save_baseline
+    type: shell
+    when: "a.packets | length > 0"
+    run: >
+      test -f {{ (a.preflight.out ~ '/report/baseline.json') | shq }} &&
+      cp {{ (a.preflight.out ~ '/report/baseline.json') | shq }} {{ (kdir ~ '/security/baseline.json') | shq }} || true
