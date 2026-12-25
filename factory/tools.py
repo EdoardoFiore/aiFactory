@@ -47,6 +47,8 @@ class ToolContext:
     on_write: Callable[[str], None] | None = None
     on_read: Callable[[str, int, int, int], None] | None = None  # (path, first line, last line, total lines)
     http: Any = None       # connections.HttpGate: third-party API calls with injected credentials
+    session: Any = None    # sandbox.Session: one container kept for the step (run_command without component)
+    web_ask: Callable[[str], Any] | None = None  # server-side web (factory.webserver) for steps with the repository
 
 
 def _fn(name: str, desc: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -89,6 +91,10 @@ SPECS: dict[str, tuple[str, dict]] = {
                                "max_results": {"type": "integer", "minimum": 1, "maximum": 10}}, ["query"])),
     "fetch_url": ("web", _fn("fetch_url", "Fetch a public web page and return its text.",
                              {"url": {"type": "string"}}, ["url"])),
+    "web_ask": ("webask", _fn("web_ask", "Ask the web a question (documentation, versions, error messages, APIs). "
+                              "A separate model searches and reads pages and answers with its sources. Never put "
+                              "code, secrets, file paths or internal names in the question.",
+                              {"question": {"type": "string"}}, ["question"])),
     "list_connections": ("http", _fn("list_connections", "List the third-party API connections enabled for "
                                      "this step: id, kind, base URL, environment, whether writes are allowed, "
                                      "docs and whether an API description is loaded.", {}, [])),
@@ -313,7 +319,10 @@ async def t_run_command(ctx: ToolContext, command: str, timeout_s: int | None = 
             names = ", ".join(n for n in ctx.sandboxes if n) or "none"
             raise ToolError(f"unknown component {component} (components: {names})")
         cfg = ctx.sandboxes[component]
-    res = await sandbox.run(command, ctx.ws, cfg, timeout=timeout, max_output=ctx.max_output)
+    if ctx.session is not None and not component:
+        res = await ctx.session.run(command, timeout=timeout, max_output=ctx.max_output)
+    else:
+        res = await sandbox.run(command, ctx.ws, cfg, timeout=timeout, max_output=ctx.max_output)
     status = "timed out" if res["timed_out"] else f"exit code {res['code']}"
     return f"[{status}]\n{res['output']}"
 
@@ -465,6 +474,12 @@ async def t_http_request(ctx: ToolContext, connection: str, method: str, path: s
         raise ToolError(str(e)) from e
 
 
+async def t_web_ask(ctx: ToolContext, question: str) -> str:
+    if ctx.web_ask is None:
+        raise ToolError("web access is not enabled for this step")
+    return await ctx.web_ask(question)
+
+
 async def execute(ctx: ToolContext, name: str, arguments: str) -> tuple[str, bool]:
     """Run a tool. Returns (output, is_error)."""
     spec = SPECS.get(name)
@@ -472,7 +487,8 @@ async def execute(ctx: ToolContext, name: str, arguments: str) -> tuple[str, boo
         return f"error: unknown tool {name}", True
     group = spec[0]
     allowed = {"read": ctx.read, "skill": bool(ctx.allowed_skills), "write": ctx.write,
-               "exec": ctx.exec, "search": ctx.search or ctx.web, "web": ctx.web, "http": ctx.http is not None}
+               "exec": ctx.exec, "search": ctx.search or ctx.web, "web": ctx.web, "http": ctx.http is not None,
+               "webask": ctx.web_ask is not None}
     if not allowed.get(group):
         return f"error: tool {name} is not enabled for this step", True
     try:
@@ -486,6 +502,7 @@ async def execute(ctx: ToolContext, name: str, arguments: str) -> tuple[str, boo
         "write_file": t_write_file, "edit_file": t_edit_file, "run_command": t_run_command,
         "read_skill": t_read_skill, "web_search": t_web_search, "fetch_url": t_fetch_url,
         "list_connections": t_list_connections, "api_spec": t_api_spec, "http_request": t_http_request,
+        "web_ask": t_web_ask,
     }[name]
     try:
         out = fn(ctx, **args)

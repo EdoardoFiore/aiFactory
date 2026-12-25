@@ -841,6 +841,26 @@ def assistant_get(sid: str) -> dict:
         raise HTTPException(404, "no such conversation")
 
 
+class AsstContextIn(BaseModel):
+    project_id: str | None = None
+    model: str | None = None
+
+
+@app.get("/api/assistant/models")
+def assistant_models() -> list[str]:
+    return S.assistant.models()
+
+
+@app.put("/api/assistant/sessions/{sid}/context")
+def assistant_context(sid: str, body: AsstContextIn) -> dict:
+    try:
+        return S.assistant.set_context(sid, body.project_id, body.model)
+    except KeyError:
+        raise HTTPException(404, "no such session")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.delete("/api/assistant/sessions/{sid}")
 def assistant_delete(sid: str) -> dict:
     S.assistant.delete(sid)

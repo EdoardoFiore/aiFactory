@@ -6,6 +6,8 @@ import { ProviderIcon } from "../components/Provider";
 type Notify = (msg: string, tone?: string) => void;
 
 const STARTERS: [string, string][] = [
+  ["Domanda sul codice", "Dove e come viene gestita l'autenticazione in questo progetto?"],
+  ["Modifica rapida", "Correggi un piccolo bug: ti descrivo cosa succede e cosa mi aspetto."],
   ["Nuova feature", "Voglio implementare una nuova feature: aiutami a prepararla e a scrivere una richiesta precisa."],
   ["Onboarding", "Voglio fare l'onboarding di un progetto: controlla cosa serve e preparalo."],
   ["Importa da GitHub", "Voglio importare un'applicazione esistente da GitHub e prepararla per lavorarci."],
@@ -22,6 +24,15 @@ const TOOL_LABEL: Record<string, string> = {
   run_status: "stato del run",
   github_repos: "repository GitHub",
   github_search: "ricerca su GitHub",
+  code_tree: "file del progetto",
+  code_read: "lettura del codice",
+  code_search: "ricerca nel codice",
+  code_history: "storia git",
+  activity: "attività recente",
+  run_report: "report del run",
+  read_run_artifact: "artefatto del run",
+  project_branches: "branch della fabbrica",
+  run_followups: "dopo il run",
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -29,6 +40,7 @@ const KIND_LABEL: Record<string, string> = {
   add_project: "Nuovo progetto",
   clone_repo: "Clonazione repository",
   project_settings: "Impostazioni progetto",
+  open_pr: "Apri PR",
 };
 
 export default function AssistantView(props: { projects: Project[]; notify: Notify; openRun: (id: string) => void; refreshProjects: () => void }) {
@@ -37,13 +49,27 @@ export default function AssistantView(props: { projects: Project[]; notify: Noti
   const [s, setS] = useState<AsstSession | null>(null);
   const [text, setText] = useState("");
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  const [models, setModels] = useState<string[]>([]);
+  const [draftCtx, setDraftCtx] = useState<{ project_id?: string; model?: string }>({});
   const endRef = useRef<HTMLDivElement>(null);
 
   const reloadList = () => api.asstSessions().then(setList).catch(() => setList([]));
   useEffect(() => {
     reloadList().then(() => undefined);
     api.pipelines().then(setPipelines).catch(() => setPipelines([]));
+    api.asstModels().then(setModels).catch(() => setModels([]));
   }, []);
+  // project and model of the conversation: kept on the session (a new one gets the draft choice)
+  const setCtx = async (patch: { project_id?: string; model?: string }) => {
+    if (!s) return setDraftCtx({ ...draftCtx, ...patch });
+    try {
+      setS(await api.asstContext(s.id, patch));
+    } catch (e) {
+      props.notify(String(e), "bad");
+    }
+  };
+  const ctxProject = s ? s.project_id || "" : draftCtx.project_id || "";
+  const ctxModel = s ? s.model || "" : draftCtx.model || "";
   useEffect(() => {
     if (!sid && list.length) setSid(list[0].id);
   }, [list.length]);
@@ -81,6 +107,7 @@ export default function AssistantView(props: { projects: Project[]; notify: Noti
         const n = await api.asstNew();
         id = n.id;
         setSid(id);
+        if (draftCtx.project_id || draftCtx.model) await api.asstContext(id, draftCtx);
       }
       setS(await api.asstSend(id, msg));
       setText("");
@@ -149,6 +176,35 @@ export default function AssistantView(props: { projects: Project[]; notify: Noti
         }
         className="asst__chat"
       >
+        <div className="asst__ctx small">
+          <label>
+            progetto{" "}
+            <select value={ctxProject} onChange={(e) => setCtx({ project_id: e.target.value })} aria-label="Progetto della conversazione">
+              <option value="">nessuno</option>
+              {props.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            modello{" "}
+            <select value={ctxModel} onChange={(e) => setCtx({ model: e.target.value })} aria-label="Modello dell'assistente">
+              <option value="">predefinito{models[0] ? ` (${models[0].split("/").pop()})` : ""}</option>
+              {models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="dim">
+            {ctxProject
+              ? "domande sul codice lette da git (solo file versionati); richieste → pipeline adatta, altrimenti modifica rapida"
+              : "scegli un progetto per domande sul codice e modifiche rapide"}
+          </span>
+        </div>
         <div className="asst__thread">
           {(!s || s.items.length === 0) && (
             <div className="asst__intro">

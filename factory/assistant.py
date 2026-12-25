@@ -66,6 +66,20 @@ SPECS = [
     _fn("project_branches", "The factory's branches of a project (factory/<run>): last commit, date, commits ahead "
         "of the main branch and files changed, plus the specs/ directories on each. Read-only git.",
         {"project_id": {"type": "string"}}, ["project_id"]),
+    _fn("code_tree", "List the files of a project committed in git (HEAD, or a branch such as factory/<run>). "
+        "Untracked and ignored files are never visible.", {"project_id": {"type": "string"}, "path": {"type": "string"},
+                                                         "ref": {"type": "string"}}, ["project_id"]),
+    _fn("code_read", "Read a committed file of a project with line numbers (max 600 lines per call; use "
+        "start_line to page). Files that usually hold secrets are refused and credential-looking lines masked.",
+        {"project_id": {"type": "string"}, "path": {"type": "string"}, "ref": {"type": "string"},
+         "start_line": {"type": "integer"}, "max_lines": {"type": "integer"}}, ["project_id", "path"]),
+    _fn("code_search", "Search the committed code of a project with a regular expression (git grep -E). "
+        "glob limits the files, e.g. '*.py' or 'src/'.", {"project_id": {"type": "string"}, "pattern": {"type": "string"},
+                                                         "ref": {"type": "string"}, "glob": {"type": "string"},
+                                                         "ignore_case": {"type": "boolean"}}, ["project_id", "pattern"]),
+    _fn("code_history", "Recent commits of a project (optionally of one path), or one commit in full with "
+        "its diff when `commit` is given.", {"project_id": {"type": "string"}, "path": {"type": "string"},
+                                              "ref": {"type": "string"}, "commit": {"type": "string"}}, ["project_id"]),
     _fn("ask_user", "Show the user a question with 2-6 choices (they can also type a free answer). Use it "
         "for every decision in a guided setup, one question at a time. Ends your turn.",
         {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
@@ -163,6 +177,32 @@ class Assistant:
                           "AND json_extract(data,'$.channel.ref')=? ORDER BY updated_at DESC LIMIT 1", (kind, ref))
         return self.get(row["id"]) if row else self.create(title, {"kind": kind, "ref": ref})
 
+    def set_context(self, sid: str, project_id: str | None = None, model: str | None = None) -> dict[str, Any]:
+        """The project the conversation is about and the model that answers (None keeps, "" clears)."""
+        s = self._load(sid)
+        d = s["data"]
+        if project_id is not None:
+            if project_id and not self.db.get_project(project_id):
+                raise ValueError("project does not exist")
+            d["project_id"] = project_id or None
+        if model is not None:
+            if model and model not in self.models():
+                raise ValueError(f"unknown model {model} (choose one listed in config/models.yaml)")
+            d["model"] = model or None
+        self._save(s)
+        return self.get(sid)
+
+    @staticmethod
+    def models() -> list[str]:
+        """Models the assistant may use: the role's own and every model configured for a role."""
+        from .config import role_config
+        rc = role_config("assistant")
+        out = [rc["model"], *(rc.get("fallback") or [])]
+        for m in role_models().values():
+            if m not in out:
+                out.append(m)
+        return out
+
     def set_delivered(self, sid: str, n: int) -> None:
         self.db.execute("UPDATE assistant_sessions SET data=json_set(data,'$.delivered',?) WHERE id=?", (n, sid))
 
@@ -187,7 +227,7 @@ class Assistant:
         d = s["data"]
         return {"id": s["id"], "title": s["title"], "created_at": s["created_at"], "updated_at": s["updated_at"],
                 "items": d["items"], "busy": d["busy"], "error": d.get("error"), "channel": d.get("channel"),
-                "delivered": int(d.get("delivered") or 0)}
+                "delivered": int(d.get("delivered") or 0), "project_id": d.get("project_id"), "model": d.get("model")}
 
     def delete(self, sid: str) -> None:
         t = self.tasks.pop(sid, None)
@@ -294,9 +334,23 @@ class Assistant:
                     except Exception:  # a messaging failure must not break the conversation
                         pass
 
-    def _system(self, channel: dict | None = None) -> str:
-        return render_file("assistant/system.md", {"today": time.strftime("%Y-%m-%d"),
-                                                   "channel": (channel or {}).get("kind") or "panel"})
+    def _system(self, channel: dict | None = None, project_id: str | None = None) -> str:
+        from .pipeline import list_pipelines
+        proj = self.db.get_project(project_id) if project_id else None
+        knowledge = ""
+        if proj:
+            kv = self._kview(proj)
+            knowledge = kv.get("PROJECT.md")[:8000]
+            cons = kv.get("constitution.md")[:2500]
+            if cons:
+                knowledge += "\n\n### Constitution\n" + cons
+        pipes = [{"name": p["name"], "title": p.get("title"), "description": " ".join(str(p.get("description") or "").split())[:600],
+                  "inputs": [i["name"] for i in p.get("inputs") or []], "needs_project": p.get("needs_project", True)}
+                 for p in list_pipelines()]
+        return render_file("assistant/system.md", {
+            "today": time.strftime("%Y-%m-%d"), "channel": (channel or {}).get("kind") or "panel",
+            "project": {"id": proj["id"], "name": proj["name"]} if proj else None, "knowledge": knowledge,
+            "pipelines": pipes})
 
     def _history(self, msgs: list[dict]) -> list[dict]:
         """Keep the tail of the conversation under ~120k chars, starting at a user message."""
@@ -326,10 +380,10 @@ class Assistant:
         ctx = AssistantCtx(run_id=f"assistant-{s['id']}", project_id=None, limits=limits, db=self.db, bus=QuietBus())
         ctx.budget = RunBudget(ctx.run_id, None, limits, self.db, ctx.bus)
         llm = LLM(ctx)  # type: ignore[arg-type]
-        system = {"role": "system", "content": self._system(d.get("channel"))}
+        system = {"role": "system", "content": self._system(d.get("channel"), d.get("project_id"))}
         for _ in range(MAX_ITER):
             res = await llm.call("assistant", [system, *self._history(d["messages"])], tools=SPECS,
-                                 max_tokens=int(cfg.get("max_tokens", 4000)))
+                                 max_tokens=int(cfg.get("max_tokens", 4000)), model_override=d.get("model"))
             d["messages"].append(res.message)
             if res.text.strip():
                 d["items"].append({"id": _id(), "type": "assistant", "text": res.text.strip(), "ts": _now(),
@@ -378,7 +432,7 @@ class Assistant:
             d["items"].append({"id": _id(), "type": "tool", "name": name, "args": args, "ts": _now()})
             text = json.dumps(out, ensure_ascii=False, default=str) if not isinstance(out, str) else out
             return text[:30000], False
-        except (ValueError, KeyError, PermissionError, FileNotFoundError, RuntimeError) as e:
+        except (ValueError, KeyError, PermissionError, FileNotFoundError, IsADirectoryError, RuntimeError) as e:
             return f"error: {e}", False
 
     def _payload(self, kind: str, a: dict[str, Any]) -> dict[str, Any]:
@@ -406,7 +460,13 @@ class Assistant:
                 raise ValueError(f"project {p['project_id']} does not exist")
             if pl.get("needs_project", True) and not proj:
                 raise ValueError(f"pipeline {pl['name']} needs a project_id")
-            inputs = validate_inputs(pl, p.get("inputs") or {})
+            raw = dict(p.get("inputs") or {})
+            if pl["name"] == "quick" and raw.get("previous") and not raw.get("base"):
+                prev = self.db.get_run(str(raw["previous"]))
+                if not prev or prev.get("project_id") != (proj or {}).get("id") or not prev.get("branch"):
+                    raise ValueError("previous must be a run of the same project with a branch")
+                raw["base"] = prev["branch"]  # the follow-up starts where the previous change ended
+            inputs = validate_inputs(pl, raw)
             limits = {k: v for k, v in (p.get("limits") or {}).items() if k in LIMIT_KEYS}
             return {"pipeline": pl["name"], "project_id": proj["id"] if proj else None, "inputs": inputs,
                     "limits": limits, "simulate": bool(p.get("simulate"))}
@@ -617,6 +677,25 @@ class Assistant:
                             "files_changed": len(files), "specs": sorted({"/".join(f.split("/")[:2]) for f in files
                                                                           if f.startswith("specs/")})})
             return {"main": head, "branches": out}
+        if name in ("code_tree", "code_read", "code_search", "code_history"):
+            from pathlib import Path
+            from . import codeview as CV
+            pr = db.get_project(str(a.get("project_id", "")))
+            if not pr:
+                raise ValueError("no such project")
+            repo = Path(pr["path"])
+            ref = a.get("ref") or None
+            if name == "code_tree":
+                return await CV.tree(repo, str(a.get("path") or ""), ref)
+            if name == "code_read":
+                return await CV.read(repo, str(a.get("path") or ""), ref, int(a.get("start_line") or 1),
+                                     int(a.get("max_lines") or 300))
+            if name == "code_search":
+                return await CV.search(repo, str(a.get("pattern") or ""), ref, a.get("glob") or None,
+                                       bool(a.get("ignore_case")))
+            if a.get("commit"):
+                return await CV.show(repo, str(a["commit"]))
+            return await CV.log(repo, a.get("path") or None, ref)
         if name == "run_followups":
             if not self.followups:
                 return {"error": "not available"}

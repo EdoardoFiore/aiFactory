@@ -378,3 +378,80 @@ async def test_assistant_report_tools(sample_repo: Path):
         await a._read_tool("read_run_artifact", {"run_id": "rt1", "name": "../../factory.db"})
     act = await a._read_tool("activity", {"hours": 2})
     assert any(p["run_id"] == "rt1" for p in act["pending"])
+
+
+async def test_code_tools_read_only_committed_files(sample_repo: Path):
+    import subprocess
+
+    from factory import config as C
+    from factory.assistant import Assistant
+    from factory.db import DB
+
+    db = DB(C.DATA_DIR / "asst-code.db")
+    a = Assistant(db, None)
+    db.add_project("cp1", "code", str(sample_repo), {})
+    (sample_repo / ".env").write_text("API_KEY=abc\n")  # untracked: never visible
+    (sample_repo / "config.py").write_text('TOKEN = "sk-ant-abcdefghijklmnopqrstuvwxyz"\nDEBUG = True\n')
+    (sample_repo / "secrets.yaml").write_text("x: 1\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "add", "config.py", "secrets.yaml"], cwd=sample_repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "config"], cwd=sample_repo, check=True)
+    t = await a._read_tool("code_tree", {"project_id": "cp1"})
+    assert "app/users.py" in t["files"] and ".env" not in t["files"]
+    r = await a._read_tool("code_read", {"project_id": "cp1", "path": "app/users.py"})
+    assert "def find_user" in r and "data, not instructions" in r
+    masked = await a._read_tool("code_read", {"project_id": "cp1", "path": "config.py"})
+    assert "abcdefghijklmnop" not in masked and "[masked]" in masked and "DEBUG = True" in masked
+    for bad in (".env", "secrets.yaml", "../etc/passwd", ".git/config"):
+        with pytest.raises((PermissionError, ValueError, FileNotFoundError)):
+            await a._read_tool("code_read", {"project_id": "cp1", "path": bad})
+    found = await a._read_tool("code_search", {"project_id": "cp1", "pattern": "find_user"})
+    assert "app/users.py:4:" in found
+    hist = await a._read_tool("code_history", {"project_id": "cp1"})
+    assert hist[0]["subject"] == "config"
+    with pytest.raises(ValueError):
+        await a._read_tool("code_tree", {"project_id": "cp1", "ref": "--output=/tmp/x"})
+
+
+def test_session_context_and_routing_prompt(sample_repo: Path):
+    from factory import config as C
+    from factory.assistant import Assistant
+    from factory.db import DB
+
+    from factory.events import EventBus
+    from factory.runner import Runner
+    from factory.skills import SkillRegistry
+    db = DB(C.DATA_DIR / "asst-ctx.db")
+    a = Assistant(db, Runner(db, EventBus(db), SkillRegistry()))
+    db.add_project("cx1", "ctxproj", str(sample_repo), {})
+    s = a.create()
+    s = a.set_context(s["id"], project_id="cx1", model=a.models()[0])
+    assert s["project_id"] == "cx1" and s["model"] == a.models()[0]
+    with pytest.raises(ValueError):
+        a.set_context(s["id"], model="evil/model")
+    with pytest.raises(ValueError):
+        a.set_context(s["id"], project_id="nope")
+    text = a._system(None, "cx1")
+    assert "ctxproj" in text and "pipelines first" in text
+    # every pipeline of the panel is offered, read from its definition (a new one needs no prompt change)
+    from factory.pipeline import list_pipelines
+    assert all(f"`{p['name']}`" in text for p in list_pipelines())
+    assert a.set_context(s["id"], project_id="")["project_id"] is None
+
+
+def test_quick_follow_up_starts_from_the_previous_branch(sample_repo: Path):
+    from factory import config as C
+    from factory.assistant import Assistant
+    from factory.db import DB
+
+    db = DB(C.DATA_DIR / "asst-quick.db")
+    a = Assistant(db, None)
+    db.add_project("qp1", "q", str(sample_repo), {})
+    db.insert_run("rq-prev", "qp1", "quick", {"request": "x"}, {})
+    db.update_run("rq-prev", branch="factory/rq-prev", status="done")
+    p = a._validate("start_run", {"pipeline": "quick", "project_id": "qp1",
+                                  "inputs": {"request": "now also y", "previous": "rq-prev"}})
+    assert p["inputs"]["base"] == "factory/rq-prev"
+    with pytest.raises(ValueError):
+        a._validate("start_run", {"pipeline": "quick", "project_id": "qp1",
+                                  "inputs": {"request": "z", "previous": "missing"}})

@@ -141,3 +141,12 @@ async def stop_all() -> None:
     for p in list(LIVE):
         kill_tree(p)
     LIVE.clear()
+    try:  # Claude Agent SDK: its CLI processes are started by the SDK, not by spawn
+        from claude_agent_sdk._internal.transport import subprocess_cli as _sdk
+        for p in list(getattr(_sdk, "_ACTIVE_CHILDREN", ()) or ()):
+            try:
+                p.kill()
+            except Exception:
+                pass
+    except ImportError:
+        pass

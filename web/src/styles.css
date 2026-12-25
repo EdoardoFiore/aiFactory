@@ -647,3 +647,5 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .quickfeat textarea { width: 100%; }
 .quickfeat__specs { margin: 0.3rem 0 0 1rem; padding: 0; }
 .quickfeat__specs li { margin: 0.2rem 0; }
+
+.asst__ctx { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; padding: 0.3rem 0 0.5rem; border-bottom: 1px solid var(--line, #333); margin-bottom: 0.5rem; }

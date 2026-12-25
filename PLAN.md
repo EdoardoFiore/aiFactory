@@ -197,7 +197,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.16 | fatto | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
-| F1.18 | da fare | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
+| F1.18 | fatto | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -428,11 +428,21 @@ che verifica la proposta attesa nel mock.
   repository montato e con gli indirizzi privati bloccati, condiviso con le verifiche della demo (F1.17).
 
 **Livello 4, iterazione**
-- «Ancora», «no, così» proseguono sullo stesso worktree e branch della conversazione invece di aprire
-  un run nuovo; ogni giro è un run collegato con il suo costo.
-- Un container della sandbox resta pronto per la conversazione (in `procs.CONTAINERS`, visibile nel
-  Monitor) e si spegne dopo un tempo di inattività; il worktree è rilasciato con
-  `janitor.release_workspace` quando la conversazione si chiude o scade.
+- «Ancora», «no, così» proseguono dal branch del giro precedente (`previous` → `base`): ogni giro è
+  un run collegato, con il suo branch `factory/<run>` sopra il precedente e il suo costo; la PR si apre
+  dall'ultimo.
+- Un container della sandbox resta pronto per tutto lo step dell'agente (`sandbox.Session`, in
+  `procs.CONTAINERS`, `docker exec` per ogni comando) e viene rimosso alla fine; tra un giro e l'altro
+  resta pronta l'immagine preparata. Fatto così invece che per conversazione: niente container acceso
+  in attesa di un messaggio che può non arrivare.
+
+Esito della verifica preliminare (Agent SDK 0.2.205, licenza MIT; il CLI incluso segue i termini di
+Claude Code, da rivedere per la distribuzione nell'app desktop F2.0): `tools` limita gli strumenti
+integrati (sessione vista con solo Read, Edit, Write, Glob, Grep e i nostri), strumenti personalizzati
+in-process via MCP, hook PreToolUse per i percorsi, `setting_sources=[]` e `strict_mcp_config`,
+`CLAUDE_CONFIG_DIR` privata e memoria automatica spenta, `max_turns` e `max_budget_usd`, costo e token
+nel messaggio finale. Restano elencati (non utilizzabili senza lo strumento Skill) i plugin e le skill
+integrate del CLI.
 
 Resta a Claude Code in locale: debug interattivo dell'app in esecuzione, strumenti della macchina
 dell'utente, sessioni esplorative lunghe. La fabbrica produce branch, spec e knowledge che Claude Code

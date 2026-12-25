@@ -229,3 +229,71 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
         code = proc.returncode if not timed_out else -9
         return {"code": code, "output": _tail(out.decode("utf-8", "replace"), max_output), "timed_out": timed_out}
     return {"code": 127, "timed_out": False, "output": f"unknown sandbox mode {mode}"}
+
+
+class Session:
+    """One sandbox container kept running for a whole agent step, so each command starts at once
+    (`docker exec`) instead of creating a container. Same image, mounts, limits and network as `run`.
+    Registered in procs.CONTAINERS, removed by `close` (and by the janitor if the server dies).
+    Falls back to `run` for anything but docker mode."""
+
+    def __init__(self, cwd: Path, cfg: dict[str, Any]):
+        self.cwd, self.cfg = cwd, cfg
+        self.name: str | None = None
+        self.image: str | None = None
+        self._lock = asyncio.Lock()
+
+    async def _start(self, on_line: Callable[[str], None] | None) -> str | None:
+        image, err = await prepared_image(self.cwd, self.cfg, on_line, announce_ready=False)
+        if err:
+            return "sandbox preparation: " + err
+        name = f"factory-s-{uuid.uuid4().hex[:10]}"
+        args = ["docker", "run", "-d", "--rm", "--name", name, *LABELS,
+                "--network", str(self.cfg.get("network", "none")),
+                "--memory", str(self.cfg.get("memory", "2g")), "--cpus", str(self.cfg.get("cpus", 2)),
+                "--pids-limit", "512", "--security-opt", "no-new-privileges",
+                "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1"]
+        if self.cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        args += ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait; done"]
+        procs.CONTAINERS.add(name)
+        proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _, timed_out = await procs.communicate(proc, 120)
+        if timed_out or proc.returncode:
+            procs.CONTAINERS.discard(name)
+            await procs.docker_kill(name, remove=True)
+            return f"sandbox start failed: {out.decode('utf-8', 'replace')[-300:]}"
+        self.name, self.image = name, image
+        procs.IMAGES_IN_USE[image] = procs.IMAGES_IN_USE.get(image, 0) + 1
+        return None
+
+    async def run(self, cmd: str, timeout: int = 300, max_output: int = 20000,
+                  on_line: Callable[[str], None] | None = None, workdir: str = "") -> dict[str, Any]:
+        if self.cfg.get("mode", "docker") != "docker" or not self.cfg.get("image") or not docker_available():
+            return await run(cmd, self.cwd, self.cfg, timeout, max_output, on_line)
+        async with self._lock:
+            if not self.name:
+                err = await self._start(on_line)
+                if err:
+                    return {"code": 126, "timed_out": False, "output": err}
+        wd = "/work/" + workdir.strip("/") if workdir else ("/work/" + self.cfg["dir"] if self.cfg.get("dir") else "/work")
+        proc = await procs.spawn("docker", "exec", "-w", wd, self.name, "sh", "-c", cmd,
+                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, timed_out = await _stream(proc, timeout, on_line, None)
+        if timed_out:
+            # the command keeps running inside the container: replace the container
+            await self.close()
+        code = proc.returncode if not timed_out else -9
+        return {"code": code, "output": _tail(out.decode("utf-8", "replace"), max_output), "timed_out": timed_out}
+
+    async def close(self) -> None:
+        name, image = self.name, self.image
+        self.name = self.image = None
+        if name:
+            await procs.docker_kill(name, remove=True)
+            procs.CONTAINERS.discard(name)
+        if image:
+            procs.IMAGES_IN_USE[image] = procs.IMAGES_IN_USE.get(image, 1) - 1
+            if procs.IMAGES_IN_USE[image] <= 0:
+                procs.IMAGES_IN_USE.pop(image, None)
+            procs.touch_image(image)

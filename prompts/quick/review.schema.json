@@ -1,0 +1,9 @@
+{
+ "type": "object",
+ "properties": {
+  "decision": {"type": "string", "enum": ["approve", "changes"]},
+  "issues": {"type": "array", "items": {"type": "string"}},
+  "commit_message": {"type": "string"}
+ },
+ "required": ["decision", "commit_message"]
+}

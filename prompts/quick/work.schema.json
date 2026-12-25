@@ -1,0 +1,13 @@
+{
+ "type": "object",
+ "properties": {
+  "status": {"type": "string", "enum": ["done", "too_big", "blocked"]},
+  "summary": {"type": "string", "description": "what changed and why, two or three sentences"},
+  "files_changed": {"type": "array", "items": {"type": "string"}},
+  "tests_run": {"type": "string", "description": "commands run and their result"},
+  "reason": {"type": "string", "description": "for too_big or blocked"},
+  "feature_request": {"type": "string", "description": "for too_big: the request for the feature pipeline"},
+  "sources": {"type": "array", "items": {"type": "string"}, "description": "web pages used, if any"}
+ },
+ "required": ["status", "summary"]
+}

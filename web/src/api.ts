@@ -195,6 +195,9 @@ export interface AsstSession {
   items: AsstItem[];
   busy: boolean;
   error: string | null;
+  project_id?: string | null;
+  model?: string | null;
+  channel?: { kind: string; ref: unknown } | null;
 }
 
 export interface GhRepo {
@@ -518,6 +521,9 @@ export const api = {
   metrics: (minutes: number, bucket: number) => req<Metrics>("GET", `/api/metrics?minutes=${minutes}&bucket=${bucket}`),
   asstSessions: () => req<{ id: string; title: string; updated_at: number; busy: number }[]>("GET", "/api/assistant/sessions"),
   asstNew: () => req<AsstSession>("POST", "/api/assistant/sessions"),
+  asstModels: () => req<string[]>("GET", "/api/assistant/models"),
+  asstContext: (id: string, ctx: { project_id?: string; model?: string }) =>
+    req<AsstSession>("PUT", `/api/assistant/sessions/${id}/context`, ctx),
   asstGet: (id: string) => req<AsstSession>("GET", `/api/assistant/sessions/${id}`),
   asstDelete: (id: string) => req<Json>("DELETE", `/api/assistant/sessions/${id}`),
   asstSend: (id: string, text: string) => req<AsstSession>("POST", `/api/assistant/sessions/${id}/messages`, { text }),

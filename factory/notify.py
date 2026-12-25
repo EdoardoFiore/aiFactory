@@ -53,6 +53,7 @@ HELP = (
     "/stop &lt;run&gt;: ferma un run\n"
     "/digest: riepilogo delle ultime 24 ore\n"
     "/new: nuova conversazione con l'assistente\n"
+    "/project [nome]: progetto della conversazione · /model [nome]: modello che risponde\n"
     "Scrivi liberamente per parlare con l'assistente (stato dei lavori, verifiche, avvio di ricerche e "
     "progettazioni: ogni azione chiede conferma).\n"
     "&lt;run&gt; può essere la parte finale dell'id, es. 9aaa\n"
@@ -957,6 +958,43 @@ class Messenger:
             who = (msg.get("from") or {}).get("username") or "telegram"
             ok = self.runner.decide(rid, pend[0][1], decision, (note or "") + f" (via Telegram {who})")
             await self._reply(token, chat_id, ("Fatto." if ok else "Non riuscito."))
+        elif cmd in ("/project", "/model"):
+            if not self.assistant:
+                await self._reply(token, chat_id, "Assistente non disponibile.")
+                return
+            title = chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id)
+            sess = self.assistant.for_channel("telegram", chat_id, f"Telegram · {title}")
+            want = rest.strip()
+            try:
+                if cmd == "/project":
+                    projs = self.db.list_projects()
+                    if not want:
+                        cur = next((p["name"] for p in projs if p["id"] == sess.get("project_id")), "nessuno")
+                        await self._reply(token, chat_id, f"Progetto: <b>{html.escape(cur)}</b>. Scegli con /project NOME: "
+                                          + ", ".join(html.escape(p["name"]) for p in projs[:30]))
+                        return
+                    hit = next((p for p in projs if want.lower() in (p["id"].lower(), p["name"].lower())), None) \
+                        or next((p for p in projs if want.lower() in p["name"].lower()), None)
+                    if not hit and want != "-":
+                        await self._reply(token, chat_id, "Progetto non trovato.")
+                        return
+                    self.assistant.set_context(sess["id"], project_id=hit["id"] if hit else "")
+                    await self._reply(token, chat_id, f"Progetto della conversazione: <b>{html.escape(hit['name']) if hit else 'nessuno'}</b>")
+                else:
+                    models = self.assistant.models()
+                    if not want:
+                        await self._reply(token, chat_id, f"Modello: <code>{html.escape(sess.get('model') or models[0])}</code>. "
+                                          "Cambia con /model NOME (- = predefinito): " + ", ".join(
+                                              f"<code>{html.escape(m.split('/')[-1])}</code>" for m in models[:12]))
+                        return
+                    hit = next((m for m in models if want in (m, m.split("/")[-1])), None)
+                    if not hit and want != "-":
+                        await self._reply(token, chat_id, "Modello non configurato.")
+                        return
+                    self.assistant.set_context(sess["id"], model=hit or "")
+                    await self._reply(token, chat_id, f"Modello: <code>{html.escape(hit or models[0])}</code>")
+            except ValueError as e:
+                await self._reply(token, chat_id, html.escape(str(e)))
         elif cmd == "/new":
             if not self.assistant:
                 await self._reply(token, chat_id, "Assistente non disponibile.")

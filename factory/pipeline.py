@@ -22,7 +22,7 @@ from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, SKILLS_DIR, limits_co
                      role_models)
 from .db import DB
 from .events import EventBus
-from .llm import LLM
+from .llm import LLM, parse_json, schema_instruction, validate
 from .skills import SkillRegistry
 from .templating import evaluate, render, render_file, render_value, track_cuts
 
@@ -90,7 +90,7 @@ def pipeline_uses(d: dict[str, Any], _stack: tuple[str, ...] = ()) -> dict[str, 
             if typ == "builtin" and s.get("fn") == "run_gates" or typ == "shell" and s.get("sandbox") \
                     or re.search(r"\bexec\b", tools_s):
                 mark("sandbox", c or (dyn and "exec" in tools_s))
-            if re.search(r"\b(web|search)\b", tools_s) or s.get("web"):
+            if re.search(r"\b(web|search|webask)\b", tools_s) or s.get("web"):
                 mark("web", c or dyn or isinstance(s.get("web"), str))
             if re.search(r"\bhttp\b", tools_s):
                 mark("http", c or dyn)
@@ -515,6 +515,14 @@ def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | 
     return text
 
 
+class _Bad:
+    """A final reply of the SDK engine shaped like an LLMResult, for repair_json."""
+
+    def __init__(self, text: str, model: str):
+        self.text, self.model = text, model
+        self.message = {"role": "assistant", "content": text}
+
+
 def _schema(step: dict) -> dict | None:
     s = step.get("schema")
     if isinstance(s, str):
@@ -738,11 +746,51 @@ class Engine:
         override = _model_override(step, tc, role)
         if override:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"escalated {role} to {override}")
-        result = await run_agent(
-            ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
-            max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
-            soft_limit=int(ad.get("context_soft_limit_chars", 400000)),
-        )
+        if "webask" in groups and _truthy(render_value(step.get("web", True), tc)):
+            from . import webserver
+            if webserver.settings_for(ctx.project)["mode"] != "off":
+                tctx.web_ask = lambda q: webserver.ask(ctx, q, sid)
+        session = sandbox.Session(ctx.ws, ctx.sandbox_cfg()) if ("exec" in groups and ctx.ws is not None
+                                                                 and _truthy(render_value(step.get("warm", False), tc))) else None
+        tctx.session = session
+        engine = str(render_value(step.get("engine", "native"), tc) or "native")
+        model = override or role_config(role)["model"]
+        mock = bool(ctx.limits.get("mock")) or mock_enabled() or model.startswith("mock/")
+        from . import sdk_agent
+        use_sdk = not mock and ctx.ws is not None and (engine == "sdk" or (engine == "auto" and sdk_agent.wants_sdk(model)))
+        if engine == "sdk" and not sdk_agent.available():
+            raise StepFailed("engine sdk: the Claude Agent SDK is not installed (pip install claude-agent-sdk)")
+        try:
+            if use_sdk:
+                schema = _schema(step)
+                sys_prompt = system + (schema_instruction(schema) + "\nUse the tools first; give the JSON only as "
+                                       "your final reply." if schema else "")
+                ctx.bus.publish(ctx.run_id, "log", sid, message=f"engine: Claude Agent SDK ({model})")
+                out = await sdk_agent.run(
+                    ctx, role=role, system=sys_prompt, user=user_prompt(step, tc, ctx, sid), step_id=sid, model=model,
+                    max_turns=max_steps, web=tctx.web_ask is not None, session=session or sandbox.Session(ctx.ws, ctx.sandbox_cfg()),
+                    sandboxes=ctx.sandboxes(), protect=protect, max_output=int(ad.get("max_tool_output_chars", 20000)))
+                written.extend(out["files"])
+                if out["stopped"]:
+                    ctx.bus.publish(ctx.run_id, "warning", sid, message=f"agent stopped: {out['stopped']}")
+                result = out["text"]
+                if schema:
+                    try:
+                        result = parse_json(out["text"])
+                        validate(result, schema)
+                    except Exception as e:
+                        result, _ = await ctx.llm.repair_json(role, [{"role": "system", "content": sys_prompt},
+                                                                     {"role": "user", "content": "(task above)"}],
+                                                              _Bad(out["text"], model), e, schema, sid)
+            else:
+                result = await run_agent(
+                    ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
+                    max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
+                    soft_limit=int(ad.get("context_soft_limit_chars", 400000)),
+                )
+        finally:
+            if session is not None:
+                await session.close()
         if written:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"files written: {', '.join(sorted(set(written)))}")
         if step.get("coverage") and isinstance(result, dict):

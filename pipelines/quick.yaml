@@ -1,0 +1,99 @@
+title: Modifica rapida
+description: >
+  Per le richieste che nessuna pipeline copre: bug piccoli, testi, configurazione, ritocchi su un
+  branch della fabbrica. Un agente (il motore di Claude Code se installato, Sonnet di default) lavora
+  sul branch factory/<run> con la knowledge del progetto; i comandi girano nella sandbox, il web solo
+  con gli strumenti lato server di Anthropic secondo l'accesso web del progetto → gate test/lint (un
+  giro di correzione) → revisione veloce → commit. Se il lavoro cresce si ferma e propone la feature.
+workspace: write
+ref_input: base
+result: report
+inputs:
+  - {name: request, type: text, required: true, label: "Cosa cambiare"}
+  - {name: base, type: text, label: "Parti da un branch (es. factory/<run> da ritoccare; vuoto = branch attuale)"}
+  - {name: model, type: text, label: "Modello (vuoto = ruolo quick, Sonnet)"}
+  - {name: web, type: bool, default: true, label: "Web (lato server Anthropic, secondo l'accesso web del progetto)"}
+  - {name: previous, type: text, label: "Giro precedente da continuare (id del run)"}
+
+steps:
+  - id: loop
+    name: Modifica e gate
+    type: loop
+    max_rounds: 2
+    until: "a.work.status != 'done' or a.diff.empty or a.gates.ok"
+    reset_each_round: [diff, gates]
+    steps:
+      - id: work
+        name: Modifica
+        type: agent
+        role: quick
+        engine: auto
+        model: "{{ inputs.model or '' }}"
+        tools: [read, write, exec, webask]
+        web: "=inputs.web"
+        warm: true
+        max_steps: 40
+        prompt: quick/work.md
+        schema: quick/work.schema.json
+
+      - id: diff
+        type: builtin
+        fn: diff
+
+      - id: gates
+        name: Gate deterministici
+        type: builtin
+        fn: run_gates
+        when: "a.work.status == 'done' and not a.diff.empty"
+
+  - id: review
+    name: Revisione veloce
+    type: llm
+    role: quick_reviewer
+    when: "a.work.status == 'done' and not a.diff.empty and a.gates.ok"
+    prompt: quick/review.md
+    schema: quick/review.schema.json
+
+  - id: commit
+    type: builtin
+    fn: commit
+    when: "a.review.decision == 'approve' and not a.diff.empty"
+    args:
+      message: "{{ a.review.commit_message or ('quick: ' ~ inputs.request[:60]) }}"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Modifica rapida: {{ inputs.request[:120] }}
+
+      Run `{{ run_id }}` — branch `{{ branch }}`{% if a.commit.sha %} — commit `{{ a.commit.sha[:10] }}`{% else %} — nessun commit{% endif %}{% if inputs.previous %} — continua `{{ inputs.previous }}`{% endif %}
+
+      ## Esito
+      - Agente: {{ a.work.status }} — {{ a.work.summary }}
+      - Diff: {{ a.diff.stats.changed or 0 }} file, +{{ a.diff.stats.added or 0 }} / -{{ a.diff.stats.removed or 0 }}
+      - Gate: {{ a.gates.summary if a.gates else 'non eseguiti' }}
+      - Revisione: {{ a.review.decision or 'n/a' }}{% if a.review.issues %} — {% for i in a.review.issues %}{{ i }}; {% endfor %}{% endif %}
+
+      {% if a.work.tests_run %}## Test eseguiti
+      {{ a.work.tests_run }}
+      {% endif %}
+      {% if a.work.status == 'too_big' %}## Meglio una feature
+      {{ a.work.reason }}
+
+      Richiesta proposta per `feature`:
+
+      {{ a.work.feature_request }}
+      {% elif a.work.status == 'blocked' %}## Bloccato
+      {{ a.work.reason }}
+      {% endif %}
+      {% if a.work.sources %}## Fonti consultate
+      {% for s in a.work.sources %}- {{ s }}
+      {% endfor %}{% endif %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

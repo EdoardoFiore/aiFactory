@@ -8,7 +8,8 @@ from typing import Any
 import re
 
 SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command",
-                 "install_command", "notes", "components"}
+                 "install_command", "notes", "components", "web_access", "web_domains", "web_blocked"}
+WEB_ACCESS = ("off", "docs", "open")
 COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "network")
 NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
 DIR_RX = re.compile(r"^[A-Za-z0-9._/-]{0,200}$")
@@ -30,6 +31,15 @@ def clean_settings(settings: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in settings.items() if k in SETTINGS_KEYS and v is not None and k != "components"}
     for k in list(out):
         out[k] = str(out[k])
+    if out.get("web_access") and out["web_access"] not in WEB_ACCESS:
+        raise ValueError(f"web_access must be one of {', '.join(WEB_ACCESS)}")
+    for k in ("web_domains", "web_blocked"):
+        if out.get(k):
+            doms = [d.strip().lower() for d in out[k].replace(",", "\n").splitlines() if d.strip()]
+            bad = [d for d in doms if not re.match(r"^[a-z0-9.-]{1,253}$", d) or "." not in d]
+            if bad:
+                raise ValueError(f"{k}: not a domain: {', '.join(bad[:3])}")
+            out[k] = "\n".join(doms[:100])
     if "components" in settings:
         out["components"] = clean_components(settings["components"])
     return out

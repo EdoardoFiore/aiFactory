@@ -138,6 +138,42 @@ Design without building: `feature` with «Solo progettazione» (`plan_only: true
 the spec, plans and traces, asks for the plan approval, then commits only `specs/NNN-slug/`
 (spec, plan, open tasks) on its branch. Run it again later with «Spec esistente» to build it.
 
+### Code questions and quick changes (pipelines first)
+
+Choose a **project** and a **model** for the conversation (selectors above the chat; `/project` and
+`/model` on Telegram; default Sonnet). Then:
+
+1. **Questions** about the code or the work are answered directly, with read-only tools on what git
+   has committed (`code_tree`, `code_search`, `code_read`, `code_history`): untracked and ignored files
+   (`.env`, local keys) are never visible, files that usually hold secrets are refused, credential-
+   looking lines are masked. The project's knowledge (PROJECT.md, constitution) is in the prompt.
+2. **Requests a pipeline is made for** become a card for that pipeline with its inputs filled in. The
+   catalogue comes from the pipelines' own descriptions: a new pipeline is recognised without changes.
+3. **Only when none fits**: `quick` (Modifica rapida). One agent on `factory/<run>` with the project
+   knowledge, commands in the sandbox (one container kept for the step, so each command starts at
+   once), web only through Anthropic's server-side tools (see below) → gates (one fix round) → a cheap
+   review → commit. Default caps $0.50 and 10 minutes. If the work turns out bigger (product decisions,
+   a migration, more than 12 files) it stops with `too_big` and writes the request for `feature`.
+   A follow-up ("now also…") continues on the previous run's branch (`previous`).
+
+**Engine**: with the optional Claude Agent SDK installed (`pip install -e '.[sdk]'`) and an Anthropic
+model, `quick` runs on the agent loop of Claude Code, inside the factory's rules: only Read, Edit,
+Write, Glob and Grep in the worktree (a hook refuses paths outside it, `.git` and write-protected
+files); no Bash, no local WebFetch/WebSearch, no subagents or skills; commands only through
+`run_command` in the sandbox; no settings, hooks or MCP servers from the repository or your profile
+(`setting_sources=[]`, a private config directory per step, auto memory off); every secret variable of
+the server blanked in its environment except `ANTHROPIC_API_KEY`; its budget stop set to what the run
+has left and its cost recorded like any call. Without the SDK, or with another provider's model, the
+factory's own agent does the same job (`config/limits.yaml` → `quick.engine`: auto | sdk | native).
+
+**Web for agents that see the code**: per project (Impostazioni del progetto → Accesso web): off,
+docs (package registries, official documentation, GitHub; add domains) or open (with blocked domains).
+The agent asks a question; a separate call with Anthropic's `web_search` / `web_fetch` answers it and
+never sees the repository. Pages are fetched by Anthropic, so they cannot reach the panel or your
+network; only URLs from the question or from search results are opened. Searches cost $0.01 each plus
+tokens and count against the run's web limits; every search and page is a run event and is listed in
+the report. The sandbox stays without network.
+
 ## A project from nothing
 
 **4 Progetti → «Nuovo progetto da zero»** (or the `new-project` pipeline) turns an idea into a

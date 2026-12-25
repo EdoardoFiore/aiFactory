@@ -69,6 +69,17 @@ roles:
     fallback: [deepseek/deepseek-v4.1-flash]
     params: {reasoning_effort: low}
     max_tokens: 3000
+  quick:                # direct small changes (pipeline quick): Claude Agent SDK when available
+    model: anthropic/claude-sonnet-5-5
+    fallback: [anthropic/claude-haiku-5-5]
+    params: {reasoning_effort: medium}
+  quick_reviewer:       # one cheap look at a quick change before its commit
+    model: anthropic/claude-haiku-5-5
+    params: {reasoning_effort: low}
+    max_tokens: 3000
+  web_helper:           # answers an agent's question with Anthropic's server-side web tools
+    model: anthropic/claude-haiku-5-5
+    max_tokens: 2000
   assistant:            # setup assistant in the panel: tool use, short turns
     model: anthropic/claude-sonnet-5-5
     fallback: [anthropic/claude-haiku-5-5, gemini/gemini-3.1-pro-preview]

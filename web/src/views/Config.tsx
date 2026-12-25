@@ -56,7 +56,7 @@ export function ProjectsView(props: {
   }, [p?.id]);
 
   const changed = p
-    ? SETTINGS.some(([k]) => (settings[k] ?? "") !== (p.settings?.[k] ?? "")) ||
+    ? [...SETTINGS.map(([k]) => k), "web_access", "web_domains", "web_blocked"].some((k) => (settings[k] ?? "") !== (p.settings?.[k] ?? "")) ||
       JSON.stringify(settings.components || []) !== JSON.stringify(p.settings?.components || [])
     : false;
 
@@ -184,6 +184,34 @@ export function ProjectsView(props: {
               </label>
             ))}
             <Components value={(settings.components as Json[]) || []} onChange={(components) => setSettings({ ...settings, components })} />
+            <fieldset className="limits">
+              <legend>Accesso web degli agenti che leggono il codice (modifica rapida)</legend>
+              <label className="field">
+                <span>Web</span>
+                <select value={settings.web_access ?? ""} onChange={(e) => setSettings({ ...settings, web_access: e.target.value })}>
+                  <option value="">predefinito (limits.yaml: solo documentazione)</option>
+                  <option value="off">spento</option>
+                  <option value="docs">solo documentazione (registri dei pacchetti, documentazione ufficiale, GitHub)</option>
+                  <option value="open">aperto, con domini bloccati</option>
+                </select>
+              </label>
+              {(settings.web_access || "docs") === "docs" && (
+                <label className="field">
+                  <span>Domini in più (uno per riga)</span>
+                  <textarea rows={2} value={settings.web_domains ?? ""} placeholder="es. docs.ilmioframework.dev" onChange={(e) => setSettings({ ...settings, web_domains: e.target.value })} />
+                </label>
+              )}
+              {settings.web_access === "open" && (
+                <label className="field">
+                  <span>Domini bloccati (uno per riga)</span>
+                  <textarea rows={2} value={settings.web_blocked ?? ""} onChange={(e) => setSettings({ ...settings, web_blocked: e.target.value })} />
+                </label>
+              )}
+              <p className="dim small">
+                Le pagine le legge Anthropic (strumenti lato server), non questo computer: niente accesso al pannello né alla rete locale, solo
+                indirizzi trovati da una ricerca o scritti da te. La sandbox dei comandi resta senza rete. Ogni pagina letta compare nel run.
+              </p>
+            </fieldset>
             <div className="actions">
               <button className="btn btn--primary">Salva impostazioni</button>
               <button

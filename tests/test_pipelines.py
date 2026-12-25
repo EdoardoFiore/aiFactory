@@ -270,3 +270,17 @@ async def test_feature_builds_a_designed_spec_from_its_branch(sample_repo):
 async def test_feature_refuses_an_unsafe_base(sample_repo):
     db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x", "base": "--upload-pack=evil"})
     assert run["status"] == "failed" and "non valido" in run["error"]
+
+
+async def test_quick_change_commits_on_its_branch(sample_repo):
+    db, rid, run = await run_pipeline("quick", sample_repo, {"request": "Rename the users table in the query"})
+    assert run["status"] == "done", run["error"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
+    assert steps["review"] in ("done", "skipped") and run["branch"] == f"factory/{rid}"
+    report = (C.DATA_DIR / "runs" / rid / "REPORT.md").read_text()
+    assert "Modifica rapida" in report
+
+
+def test_quick_uses_web_and_sandbox():
+    u = {p["name"]: p["uses"] for p in list_pipelines()}["quick"]
+    assert u["writes_code"] is True and u["web"] == "optional" and u["sandbox"] is True
