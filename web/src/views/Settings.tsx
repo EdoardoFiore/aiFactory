@@ -219,6 +219,7 @@ function KeysPane(props: { notify: Notify; refreshState: () => void }) {
 
 const EVENTS: [string, string][] = [
   ["approval", "Serve una decisione (con pulsanti Approva / Rifiuta su Telegram)"],
+  ["questions", "Domande degli agenti in attesa di risposta"],
   ["budget_warning", "Soglia di spesa raggiunta (pausa in attesa di conferma)"],
   ["done", "Run completato"],
   ["failed", "Run fallito o budget superato"],

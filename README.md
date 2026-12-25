@@ -212,7 +212,8 @@ notes on what not to touch and which test data exist.
     --input request="Add CSV export to the reports page" --max-usd 3
 ```
 
-Without `--yes`, human-approval steps wait for input in the terminal.
+Without `--yes`, human-approval steps and interview questions wait for input in the terminal; with
+`--yes` approvals pass and every question takes its recommended option.
 
 ## Sandbox per project
 
@@ -367,6 +368,38 @@ portale** lists recent jobs with the live log and a stop button that also stops 
 project page shows its latest job again after navigating away or reloading. Jobs that were running
 when the server stopped are marked as interrupted. Gates inside runs stream their output to the run
 log (one line a second).
+
+## Interviews: questions before the work
+
+A pipeline can stop to ask instead of guessing. An `ask` step lets the `interviewer` role (Opus 5.5)
+check a list of coverage areas (scope, users, journeys, data, integrations, non-functional
+requirements, constraints, edge cases, success criteria; a step can name its own) against what it
+was given, then ask a round of questions: choices with a recommended option, multiple choice, free
+text or numbers, highest impact first. Rounds continue until nothing open would change the result,
+until **«Basta domande, decidi tu»**, or until `max_rounds`.
+
+- The run waits in **1 Run**, with the form above the step tree; Telegram and Discord say questions
+  are waiting. Every question has «Decidi tu»: it takes the recommended option and is recorded as an
+  assumption, never as the human's answer.
+- Questions and answers are stored with the run, so the panel shows them after a reload. A resumed
+  run reuses the rounds already answered and asks only what is still missing.
+- The step's result has the transcript, the assumptions, the areas still open and a Spec Kit
+  `## Clarifications` block (`- Q: … → A: …`) for the spec.
+
+```yaml
+- id: clarify
+  type: ask
+  max_rounds: 6          # default 6
+  per_round: 5           # questions per round, at most 10
+  auto_answer_if: "not inputs.interview"   # unattended: recommended options, no waiting
+  prompt: feature/clarify.md               # what is being clarified (request, docs, knowledge)
+```
+
+Specs, plans and task lists use the [GitHub Spec Kit](https://github.com/github/spec-kit) layout
+(`.specify/memory/constitution.md`, `specs/NNN-slug/spec.md|plan.md|tasks.md`) through the local
+`spec-kit` skill, so the files stay usable outside aiFactory. `scripts/install_skills.py` also fetches
+Spec Kit's pinned templates; prompts read them with `{{ speckit('spec') }}` and fall back to the
+skill's outline without them.
 
 ## Recommended flow for a project
 

@@ -41,12 +41,20 @@ def install(entry: dict, force: bool) -> None:
         run("git", "fetch", "-q", "--depth", "1", "origin", ref, cwd=t)
         run("git", "checkout", "-q", "FETCH_HEAD", cwd=t)
         src = (t / sub).resolve()
-        if not (src / "SKILL.md").exists():
+        templates = entry.get("kind") == "templates"
+        if not templates and not (src / "SKILL.md").exists():
             raise SystemExit(f"{name}: no SKILL.md at {sub}")
         if dest.exists():
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest, symlinks=False)
+        if templates:  # only the listed files: data for prompts, not a skill
+            dest.mkdir()
+            for f in entry.get("files") or []:
+                if "/" in f or ".." in f or not (src / f).is_file():
+                    raise SystemExit(f"{name}: no file {f} at {sub}")
+                shutil.copy(src / f, dest / f)
+        else:
+            shutil.copytree(src, dest, symlinks=False)
         lic = t / "LICENSE"
         if lic.exists():
             shutil.copy(lic, dest / "LICENSE.vendor")

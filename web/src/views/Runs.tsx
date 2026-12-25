@@ -6,6 +6,7 @@ import { CallTable } from "./Connections";
 import { ArtifactView, Bar, Empty, Pane, Status } from "../components/ui";
 import { useKeys, useRunEvents } from "../hooks";
 import { ModelTag, ProviderIcon } from "../components/Provider";
+import { Questions } from "../components/Questions";
 
 const ACTIVE = new Set(["queued", "running", "waiting"]);
 const RESUMABLE = new Set(["failed", "cancelled", "budget_exceeded", "interrupted"]);
@@ -45,6 +46,8 @@ function eventLine(e: FactoryEvent): { text: string; tone: string; model?: strin
       return { text: `! ${d.message}`, tone: "warn" };
     case "approval":
       return { text: `? approval ${d.status}${d.note ? ` — ${d.note}` : ""}`, tone: "warn" };
+    case "questions":
+      return { text: `? domande ${d.status === "pending" ? `in attesa: ${d.message}` : d.status === "answered" ? `risposte (${d.via})${d.stop ? ", intervista chiusa" : ""}` : d.status}`, tone: "warn" };
     case "artifact":
       return { text: `▤ ${d.name}`, tone: "dim" };
     case "run":
@@ -101,7 +104,7 @@ export default function RunsView(props: {
   const lastKind = events.length ? events[events.length - 1] : null;
   useEffect(() => {
     if (!lastKind) return;
-    if (["step", "run", "approval", "artifact"].includes(lastKind.kind)) {
+    if (["step", "run", "approval", "questions", "artifact"].includes(lastKind.kind)) {
       const t = setTimeout(() => load.current(), 250);
       return () => clearTimeout(t);
     }
@@ -116,7 +119,9 @@ export default function RunsView(props: {
 
   const steps = detail?.steps || [];
   const step = steps[Math.min(stepIdx, steps.length - 1)];
-  const pending = (detail?.approvals || []).filter((a) => a.status === "pending");
+  const waiting = (detail?.approvals || []).filter((a) => a.status === "pending");
+  const pending = waiting.filter((a) => a.kind !== "questions");
+  const asking = waiting.find((a) => a.kind === "questions");
   const maxCost = Math.max(0.000001, ...steps.map((s) => s.cost_usd));
 
   // show the artifact of the selected step
@@ -345,6 +350,20 @@ export default function RunsView(props: {
                 </div>
               )}
             </div>
+            {asking && selected && (
+              <Questions
+                pending={asking}
+                onSubmit={async (answers, stopIt, n) => {
+                  try {
+                    await api.answer(selected, asking.step_id, answers, stopIt, n || undefined);
+                    props.notify(stopIt ? "Intervista chiusa: il resto lo decidono gli agenti" : "Risposte inviate", "ok");
+                    load.current();
+                  } catch (e) {
+                    props.notify(String(e), "bad");
+                  }
+                }}
+              />
+            )}
             {pending.length > 0 && (
               <div className="approval" role="alert">
                 <div className="approval__title">Serve una decisione · {pending[0].step_id}</div>

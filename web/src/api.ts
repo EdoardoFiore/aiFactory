@@ -48,12 +48,40 @@ export interface Step {
   finished_at: number | null;
 }
 
+export interface Question {
+  id: string;
+  question: string;
+  why: string;
+  area: string;
+  type: "choice" | "multi" | "text" | "number";
+  options: string[];
+  recommended: string;
+  impact: "high" | "medium" | "low";
+}
+
+export interface QuestionRound {
+  round: number;
+  max_rounds: number;
+  title: string;
+  summary: string;
+  coverage: { area: string; status: "clear" | "partial" | "open"; note?: string }[];
+  questions: Question[];
+}
+
+export interface Answer {
+  value?: string | string[] | number;
+  delegated?: boolean;
+}
+
 export interface Approval {
   run_id: string;
   step_id: string;
   status: string;
   message: string;
   note: string | null;
+  kind: "approval" | "questions";
+  payload: QuestionRound | null;
+  answer: { answers: Record<string, Answer>; stop: boolean; via: string } | null;
 }
 
 export interface RunDetail {
@@ -430,6 +458,8 @@ export const api = {
   rerun: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/rerun`, { limits }),
   decide: (id: string, step_id: string, decision: "approve" | "reject", note?: string) =>
     req<Json>("POST", `/api/runs/${id}/decide`, { step_id, decision, note }),
+  answer: (id: string, step_id: string, answers: Record<string, Answer>, stop: boolean, note?: string) =>
+    req<Json>("POST", `/api/runs/${id}/answer`, { step_id, answers, stop, note }),
   config: (name: string) => req<{ yaml: string; data: Json }>("GET", `/api/config/${name}`),
   saveConfig: (name: string, yaml: string) => req<{ yaml: string; data: Json }>("PUT", `/api/config/${name}`, { yaml }),
   keys: () => req<KeyStatus[]>("GET", "/api/settings/keys"),

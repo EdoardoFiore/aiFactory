@@ -50,8 +50,8 @@ DEFAULT_PREFS: dict[str, Any] = {
     "mock": None,  # None = follow FACTORY_MOCK / models.yaml
     "base_url": "http://127.0.0.1:8765",
     "notify": {
-        "events": {"approval": True, "done": True, "failed": True, "started": False, "cancelled": False,
-                   "budget_warning": True},
+        "events": {"approval": True, "questions": True, "done": True, "failed": True, "started": False,
+                   "cancelled": False, "budget_warning": True},
         "include_details": True,
         "skip_mock": False,
     },

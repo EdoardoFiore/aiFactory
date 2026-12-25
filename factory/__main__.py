@@ -77,6 +77,24 @@ async def _run(args: argparse.Namespace) -> int:
                 else:
                     ans = await asyncio.to_thread(input, "  approve? [y/N] ")
                     runner.decide(rid, e["step_id"], "approve" if ans.lower().startswith("y") else "reject")
+        elif kind == "questions" and d.get("status") == "pending":
+            row = next(a for a in runner.db.approvals(rid) if a["step_id"] == e["step_id"])
+            qs = (row["payload"] or {}).get("questions") or []
+            if args.yes:  # unattended: every question takes its recommended option
+                runner.answer(rid, e["step_id"], {}, via="cli --yes")
+                continue
+            print(f"  ? {row['message']} — empty answer = recommended option, '!' = stop asking")
+            answers, stop = {}, False
+            for q in qs:
+                opts = "".join(f"\n      {i}) {o}" for i, o in enumerate(q["options"], 1))
+                ans = (await asyncio.to_thread(input, f"    {q['question']}{opts}\n    [{q['recommended']}] > ")).strip()
+                if ans == "!":
+                    stop = True
+                    break
+                if ans.isdigit() and q["options"] and 1 <= int(ans) <= len(q["options"]):
+                    ans = q["options"][int(ans) - 1]
+                answers[q["id"]] = ans if ans else {"delegated": True}
+            runner.answer(rid, e["step_id"], answers, stop=stop, via="cli")
         elif kind == "run" and d.get("status") not in ("queued", "running", "waiting"):
             print(f"run {rid}: {d.get('status')}  spent ${d.get('spent', 0):.4f}"
                   + (f"\n  {d.get('error')}" if d.get("error") else ""))
@@ -98,7 +116,7 @@ def main() -> None:
     r.add_argument("--project", help="path of the repository")
     r.add_argument("-i", "--input", action="append", help="key=value")
     r.add_argument("--max-usd", type=float)
-    r.add_argument("--yes", action="store_true", help="approve every human step")
+    r.add_argument("--yes", action="store_true", help="approve every human step and answer questions with the recommended options")
     sub.add_parser("pipelines", help="list pipelines")
     args = ap.parse_args()
     if args.cmd == "serve":

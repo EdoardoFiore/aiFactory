@@ -58,9 +58,17 @@ CREATE TABLE IF NOT EXISTS assistant_sessions (
 );
 CREATE TABLE IF NOT EXISTS approvals (
   run_id TEXT NOT NULL, step_id TEXT NOT NULL, status TEXT NOT NULL, message TEXT,
-  note TEXT, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (run_id, step_id)
+  note TEXT, created_at REAL NOT NULL, decided_at REAL, kind TEXT NOT NULL DEFAULT 'approval',
+  payload TEXT, answer TEXT, PRIMARY KEY (run_id, step_id)
 );
 """
+
+# columns added after the first release: (table, column, definition)
+MIGRATIONS = [
+    ("approvals", "kind", "TEXT NOT NULL DEFAULT 'approval'"),
+    ("approvals", "payload", "TEXT"),
+    ("approvals", "answer", "TEXT"),
+]
 
 RUN_FIELDS = {
     "status", "cost_usd", "tokens_in", "tokens_out", "llm_calls", "workspace", "branch",
@@ -82,6 +90,10 @@ class DB:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(SCHEMA)
+            for table, col, ddl in MIGRATIONS:
+                cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if col not in cols:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         self._seq = 0
 
     # -- helpers -------------------------------------------------------------
@@ -281,17 +293,36 @@ class DB:
         return self.query(sql + " ORDER BY id DESC LIMIT ?", (*args, limit))
 
     # -- approvals -----------------------------------------------------------
-    def add_approval(self, rid: str, sid: str, message: str) -> None:
+    def add_approval(self, rid: str, sid: str, message: str, kind: str = "approval",
+                     payload: dict | None = None) -> None:
+        """A pending human decision: an approval, or a round of questions (kind 'questions', payload
+        holds them). The same row records the answer, so the UI and Telegram show one shared state."""
         self.execute(
-            "INSERT OR REPLACE INTO approvals(run_id,step_id,status,message,created_at) VALUES(?,?,?,?,?)",
-            (rid, sid, "pending", message, time.time()),
+            "INSERT OR REPLACE INTO approvals(run_id,step_id,status,message,created_at,kind,payload) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (rid, sid, "pending", message, time.time(), kind,
+             json.dumps(payload, ensure_ascii=False) if payload is not None else None),
         )
 
-    def decide_approval(self, rid: str, sid: str, status: str, note: str | None) -> None:
+    def decide_approval(self, rid: str, sid: str, status: str, note: str | None,
+                        answer: dict | None = None) -> None:
         self.execute(
-            "UPDATE approvals SET status=?, note=?, decided_at=? WHERE run_id=? AND step_id=?",
-            (status, note, time.time(), rid, sid),
+            "UPDATE approvals SET status=?, note=?, decided_at=?, answer=COALESCE(?, answer) "
+            "WHERE run_id=? AND step_id=?",
+            (status, note, time.time(), json.dumps(answer, ensure_ascii=False) if answer is not None else None,
+             rid, sid),
         )
 
     def approvals(self, rid: str) -> list[dict]:
-        return self.query("SELECT * FROM approvals WHERE run_id=? ORDER BY created_at", (rid,))
+        rows = self.query("SELECT * FROM approvals WHERE run_id=? ORDER BY created_at", (rid,))
+        for a in rows:
+            for k in ("payload", "answer"):
+                a[k] = json.loads(a[k]) if a.get(k) else None
+        return rows
+
+    def pending_approvals(self) -> list[dict]:
+        rows = self.query("SELECT * FROM approvals WHERE status='pending' ORDER BY created_at")
+        for a in rows:
+            for k in ("payload", "answer"):
+                a[k] = json.loads(a[k]) if a.get(k) else None
+        return rows

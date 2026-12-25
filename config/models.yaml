@@ -60,6 +60,10 @@ roles:
     fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-5]
   researcher:
     model: anthropic/claude-sonnet-5-5
+  interviewer:          # ask steps: finds what is unclear and asks the human, round by round
+    model: anthropic/claude-opus-5-5
+    fallback: [anthropic/claude-sonnet-5-5]
+    params: {reasoning_effort: medium}
   detector:             # sandbox settings when the rule-based detection finds no test command
     model: anthropic/claude-haiku-5-5
     fallback: [deepseek/deepseek-v4.1-flash]

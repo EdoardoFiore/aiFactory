@@ -181,7 +181,12 @@ class Runner:
                 fut = self.approvals.pop(key)
                 if not fut.done():
                     fut.cancel()
-                self.db.decide_approval(rid, key[1], "expired", None)
+            # a stopped run's waiting decisions and questions are no longer answerable
+            for a in self.db.approvals(rid):
+                if a["status"] == "pending":
+                    self.db.decide_approval(rid, a["step_id"], "expired", None)
+                    self.bus.publish(rid, "questions" if a["kind"] == "questions" else "approval", a["step_id"],
+                                     status="expired")
             result_name = pipeline.get("result")
             summary = {"result": result_name, "artifacts": sorted(ctx.artifacts.keys()),
                        "spent": round(ctx.budget.spent, 5), "web": dict(ctx.web_used)}
@@ -205,9 +210,57 @@ class Runner:
                 self.db.update_run(rid, status="running")
                 self.bus.publish(rid, "run", None, status="running")
 
+    async def ask_questions(self, rid: str, sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Pause the run on a round of questions until a human answers them (panel or Telegram)."""
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self.approvals[(rid, sid)] = fut
+        n = len(payload.get("questions") or [])
+        message = f"{n} domand{'a' if n == 1 else 'e'} (turno {payload.get('round', 1)})"
+        self.db.add_approval(rid, sid, message, kind="questions", payload=payload)
+        self.db.update_run(rid, status="waiting")
+        self.bus.publish(rid, "questions", sid, status="pending", message=message, round=payload.get("round"),
+                         count=n)
+        try:
+            return await fut
+        finally:
+            self.approvals.pop((rid, sid), None)
+            if self.db.get_run(rid)["status"] == "waiting" and not any(k[0] == rid for k in self.approvals):
+                self.db.update_run(rid, status="running")
+                self.bus.publish(rid, "run", None, status="running")
+
+    def answer(self, rid: str, sid: str, answers: dict[str, Any], stop: bool = False,
+               note: str | None = None, via: str = "pannello") -> bool:
+        """Answers to a pending round of questions. A question left out, or answered with
+        {"delegated": true}, takes its recommended option and is recorded as an assumption."""
+        fut = self.approvals.get((rid, sid))
+        row = next((a for a in self.db.approvals(rid) if a["step_id"] == sid and a["kind"] == "questions"), None)
+        if not fut or fut.done() or not row or row["status"] != "pending":
+            return False
+        clean: dict[str, Any] = {}
+        for q in (row["payload"] or {}).get("questions") or []:
+            a = answers.get(q["id"])
+            a = a if isinstance(a, dict) else {"value": a} if a not in (None, "", []) else {"delegated": True}
+            value = a.get("value")
+            if a.get("delegated") or value in (None, "", []):
+                clean[q["id"]] = {"value": q.get("recommended") or "", "delegated": True}
+            else:
+                if isinstance(value, list):
+                    value = [str(v)[:2000] for v in value][:20]
+                elif not isinstance(value, (int, float)):
+                    value = str(value)[:4000]
+                clean[q["id"]] = {"value": value, "delegated": False}
+        result = {"answers": clean, "stop": bool(stop), "note": (note or "")[:2000] or None, "via": via,
+                  "at": time.time()}
+        self.db.decide_approval(rid, sid, "answered", note, answer=result)
+        self.bus.publish(rid, "questions", sid, status="answered", stop=bool(stop), via=via)
+        fut.set_result(result)
+        return True
+
     def decide(self, rid: str, sid: str, decision: str, note: str | None = None) -> bool:
         fut = self.approvals.get((rid, sid))
-        if not fut or fut.done():
+        row = next((a for a in self.db.approvals(rid) if a["step_id"] == sid), None)
+        if not fut or fut.done() or (row and row.get("kind") == "questions"):
             return False
         self.db.decide_approval(rid, sid, "approved" if decision == "approve" else "rejected", note)
         self.bus.publish(rid, "approval", sid, status=decision, note=note)

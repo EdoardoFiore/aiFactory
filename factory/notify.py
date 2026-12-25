@@ -140,7 +140,7 @@ class Messenger:
                     continue
                 if note:
                     self._spawn(self.send(note))
-                if e["kind"] == "approval" and e["data"].get("status") in ("approve", "reject"):
+                if e["kind"] == "approval" and e["data"].get("status") in ("approve", "reject", "expired"):
                     self._spawn(self._close_buttons(e["run_id"], e["step_id"], e["data"]["status"],
                                                     e["data"].get("note")))
         finally:
@@ -184,6 +184,12 @@ class Messenger:
             if st == "cancelled" and ev.get("cancelled"):
                 return Note(f"■ Fermato: {label}", [spent], run_id=rid)
             return None
+        if kind == "questions" and d.get("status") == "pending" and ev.get("questions", True):
+            row = next((a for a in self.db.approvals(rid) if a["step_id"] == e["step_id"]), None)
+            qs = ((row or {}).get("payload") or {}).get("questions") or []
+            detail = "\n".join(f"{i}. {q['question']}" for i, q in enumerate(qs, 1))[:1500] if details else ""
+            return Note(f"❓ Domande in attesa: {label}", [d.get("message") or "", "Rispondi dal pannello."],
+                        detail=detail, run_id=rid)
         if kind == "approval" and d.get("status") == "pending" and ev.get("approval"):
             budget = e["step_id"] == "budget"
             if budget and not ev.get("budget_warning"):
@@ -254,7 +260,7 @@ class Messenger:
         self._buttons = {k: v for k, v in self._buttons.items() if v != (rid, sid)}
         if not token:
             return
-        label = "✅ approvato" if decision == "approve" else "✖ rifiutato"
+        label = {"approve": "✅ approvato", "reject": "✖ rifiutato"}.get(decision, "⌛ scaduto (run terminato)")
         for chat_id, mid in sent:
             await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=mid,
                            reply_markup={"inline_keyboard": []})

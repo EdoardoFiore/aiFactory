@@ -147,6 +147,13 @@ class DecisionIn(BaseModel):
     note: str | None = None
 
 
+class AnswerIn(BaseModel):
+    step_id: str
+    answers: dict[str, Any] = {}
+    stop: bool = False
+    note: str | None = None
+
+
 class YamlIn(BaseModel):
     yaml: str
 
@@ -483,6 +490,13 @@ def decide(rid: str, body: DecisionIn) -> dict:
         raise HTTPException(400, "decision must be approve or reject")
     if not S.runner.decide(rid, body.step_id, body.decision, body.note):
         raise HTTPException(409, "no pending approval for this step")
+    return {"ok": True}
+
+
+@app.post("/api/runs/{rid}/answer")
+def answer(rid: str, body: AnswerIn) -> dict:
+    if not S.runner.answer(rid, body.step_id, body.answers, body.stop, body.note):
+        raise HTTPException(409, "no pending questions for this step")
     return {"ok": True}
 
 

@@ -6,3 +6,12 @@ vendor:
     ref: ff8913ca900023b4b50b7d0db54fb9c321d7d29f
     path: skills/security-audit
     license: MIT
+  # Templates only (no SKILL.md): the skeletons the local spec-kit skill's steps fill in.
+  # Without them the prompts fall back to the outline in skills/spec-kit/SKILL.md.
+  - name: spec-kit-templates
+    repo: https://github.com/github/spec-kit
+    ref: 571736d35db0f0611f2faf90bc0703f2eb632670
+    path: templates
+    kind: templates
+    files: [spec-template.md, plan-template.md, tasks-template.md, constitution-template.md, checklist-template.md]
+    license: MIT

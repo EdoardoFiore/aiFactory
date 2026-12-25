@@ -435,7 +435,7 @@ class Assistant:
                 "projects": projects,
                 "recent_runs": [{"id": r["id"], "pipeline": r["pipeline"], "status": r["status"],
                                  "project_id": r["project_id"], "cost_usd": round(r["cost_usd"] or 0, 4),
-                                 "simulated": bool(json.loads(r.get("limits") or "{}").get("mock"))}
+                                 "simulated": bool((r.get("limits") or {}).get("mock"))}
                                 for r in db.list_runs(10)],
                 "connections": [{"id": c["id"], "name": c["name"], "kind": c["kind"], "env": c["env"],
                                  "writes": c["allow_writes"]} for c in CN.list_public()],

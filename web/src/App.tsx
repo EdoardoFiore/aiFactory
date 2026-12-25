@@ -162,7 +162,7 @@ export default function App() {
 
   // global stream: refresh the run list when any run changes status
   useLive((batch) => {
-    if (batch.some((e) => e.kind === "run" || e.kind === "approval")) refreshRuns();
+    if (batch.some((e) => e.kind === "run" || e.kind === "approval" || e.kind === "questions")) refreshRuns();
     if (batch.some((e) => e.kind === "job" && e.data.status !== "running")) {
       refreshState();
       refreshProjects(); // a clone registers a project

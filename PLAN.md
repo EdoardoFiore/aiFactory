@@ -119,6 +119,7 @@ Diff contro la base, gate, revisori in parallelo (security con diff-review Cloud
 | `spec-writing` (locale) | piano e design: spec eseguibili da modelli economici |
 | `code-review` (locale) | revisori bug, test e stile: scala di gravità e formato dei findings |
 | `research-standards` (locale) | ricercatori e fact-checker: gerarchia delle fonti, citazioni |
+| `spec-kit` (locale, template GitHub Spec Kit pinnati) | constitution, spec, plan e tasks nel formato Spec Kit |
 
 Installazione delle skill vendor: `python scripts/install_skills.py`. Le skill sono elencate in `config/skills.yaml` con commit pinnato e vengono copiate con i link risolti, come raccomanda la skill Cloudflare.
 Per aggiungerne altre basta un nuovo elemento in `config/skills.yaml`, oppure una cartella in `skills/` con un `SKILL.md`.
@@ -188,10 +189,10 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.7 | fatto | Tour guidato con mockup, checklist «Primi passi», progetto demo e simulazione per singolo run |
 | F1.8 | fatto | Connessioni a sistemi esterni (gate HTTP, OAuth, specifiche), pipeline integration-explore, pipeline annidate (`type: pipeline`) e feature con esplorazione nello stesso run |
 | F1.8b | fatto | Assistente di configurazione (Sonnet 5.5, azioni solo con approvazione, mini-wizard), import progetti da GitHub (repo propri, ricerca, URL https) |
-| F1.10 | da fare | Interviste: step `ask` (domande a turni dell'AI, risposte da pannello o Telegram, persistenti), spec e constitution nel formato Spec Kit (§11) |
+| F1.10 | fatto | Interviste: step `ask` (domande a turni dell'AI, risposte dal pannello o dalla CLI, persistenti e riusate nella ripresa), skill `spec-kit` e template pinnati (§11) |
 | F1.11 | da fare | Progetto da zero: wizard, `git init` locale, discovery sul web, constitution + spec + ADR dello stack, scaffold, repo GitHub opzionale con approvazione (§11) |
 | F1.12 | da fare | Feature spec-driven (specify → clarify → plan → tasks → analyze → build per task → converge), onboarding che propone la constitution (§11) |
-| F1.13 | da fare | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande e approvazioni chiuse ovunque, niente doppioni (§11) |
+| F1.13 | da fare | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, risposte alle domande `ask` con bottoni, domande e approvazioni chiuse ovunque, niente doppioni (§11) |
 | F1.14 | da fare | Assistente operativo da Telegram (Sonnet): domande sullo stato, verifiche e report, avvio di pipeline con conferma, digest programmati (§11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
