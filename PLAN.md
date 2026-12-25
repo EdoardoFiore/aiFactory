@@ -195,6 +195,8 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.13 | fatto | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande `ask` con bottoni e risposte testuali, approvazioni e domande chiuse in place ovunque, deduplica, silenzioso col pannello in uso (§11) |
 | F1.14 | fatto | Assistente operativo da Telegram (Sonnet): conversazione per chat, strumenti di verifica (attività, run, artefatti, branch), azioni con bottoni di conferma, tetto giornaliero, digest giornaliero, feature «solo progettazione» (§11) |
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
+| F1.16 | da fare | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
+| F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -308,3 +310,43 @@ messaggi separati.
 
 Ordine: F1.10 è la base (domande persistenti condivise da tutto il resto), poi F1.11 e F1.12 in parallelo,
 F1.13 prima di F1.14 (l'assistente riusa messaggio vivo, bottoni e deduplica).
+
+### 11.7 F1.16 Meno click
+
+Obiettivo: i vantaggi della fabbrica con poche azioni, senza passaggi manuali tra un run e l'altro.
+
+- **«Apri PR» a fine run**: quando una feature finisce con un commit, il run propone una card (pannello e
+  Telegram) per fare push del branch `factory/<run>` e aprire la PR su GitHub con il titolo e il corpo già
+  scritti dall'approver (cosa, perché, come è stato testato, rischi) e il link alla spec. Una conferma, mai
+  merge automatico. Il token resta nell'ambiente di git, come per il clone.
+- **Comandi rilevati dopo la prima feature**: a fine run di un progetto creato da `new-project` (o di
+  qualsiasi run che aggiunge o cambia i manifest), il rilevamento da CI e manifest gira di nuovo e propone
+  install/test/lint e l'immagine sandbox con le evidenze; con una conferma l'immagine preparata viene
+  costruita come job visibile.
+- **«Nuova feature» dalla pagina del progetto**: un pulsante con il progetto già scelto e un solo campo
+  (la richiesta); le altre opzioni restano ai valori consigliati e si aprono solo se servono. Stessa
+  scorciatoia per «Solo progettazione» e per continuare una spec (`specs/` del progetto in una lista).
+
+### 11.8 F1.17 Demo verificabile del prodotto
+
+Obiettivo: vedere subito il risultato di un run (un progetto nuovo o una feature) senza clonare né
+installare nulla, quando il tipo di progetto lo permette.
+
+- **Come si avvia, da fonti generiche**: Dockerfile o compose del progetto, script dei manifest
+  (`start`, `dev`, `serve`), framework riconosciuti dai manifest, oppure il comando indicato nelle
+  impostazioni del progetto. Se non c'è nulla di avviabile (librerie, CLI, job), niente anteprima: il report
+  mostra esempi d'uso eseguiti nei test.
+- **Locale prima di tutto**: container Docker dal branch del run, porta pubblicata solo su `127.0.0.1`,
+  senza segreti, rete in uscita chiusa (o limitata agli host consentiti quando ci sarà il proxy di F1.9),
+  dati di esempio dalle fixture del progetto o generati dal builder. Registrato in `procs.CONTAINERS`,
+  spento dopo un tempo massimo (`limits.yaml`), ripulito dal janitor: niente resta acceso.
+- **Collegata alla spec**: l'anteprima apre la user story del run; un passo facoltativo controlla con un
+  browser automatico gli scenari Given/When/Then della spec e allega screenshot al report.
+- **Link nel report, nel pannello e su Telegram**, nel messaggio vivo del run. Da fuori casa serve che
+  il pannello sia raggiungibile (tunnel o VPN, a scelta dell'utente): il link non contiene token.
+- **In seguito, provider di preview** (Vercel, Netlify, Cloudflare Pages, Fly, Render…) come connessioni
+  con un account o progetto di preview dedicato: deploy del branch con conferma, mai su produzione, URL
+  temporaneo cancellato a fine verifica. Le credenziali restano nella connessione, mai al modello.
+- **Costi e limiti**: tempo massimo di esecuzione e numero di anteprime contemporanee in `limits.yaml`;
+  le anteprime attive sono visibili in Monitor → Attività del portale con un pulsante per spegnerle.
+
