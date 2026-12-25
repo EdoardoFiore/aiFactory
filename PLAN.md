@@ -197,6 +197,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.16 | da fare | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
+| F1.18 | da fare | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, iterazione sullo stesso branch (§11.9) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -350,3 +351,63 @@ installare nulla, quando il tipo di progetto lo permette.
 - **Costi e limiti**: tempo massimo di esecuzione e numero di anteprime contemporanee in `limits.yaml`;
   le anteprime attive sono visibili in Monitor → Attività del portale con un pulsante per spegnerle.
 
+### 11.9 F1.18 Assistente sul codice (pipeline prima, intervento diretto poi)
+
+Obiettivo: la velocità di Claude Code per domande e piccole modifiche, dal pannello e da Telegram,
+senza perdere budget, sandbox, branch e visibilità. Modelli quasi solo Anthropic (Sonnet di default).
+
+Regola di instradamento, in quest'ordine:
+
+1. **Domanda sul codice o sullo stato** → risposta diretta con strumenti di sola lettura, nessun run.
+2. **Richiesta conforme a una pipeline** → scheda con quella pipeline e gli input già compilati
+   (`feature`, `feature` solo progettazione, `research`, `code-review`, `security-audit`,
+   `integration-explore`, `onboarding`, `new-project`), con il motivo della scelta e la spesa massima.
+   La scelta si basa sulle descrizioni e sugli input dichiarati nelle pipeline (`list_pipelines`), non
+   su regole scritte per singoli casi: una pipeline nuova è riconosciuta senza toccare l'assistente.
+3. **Solo se nessuna pipeline è adatta** (bugfix piccolo, testo, configurazione, ritocco su un branch
+   della fabbrica) → intervento diretto `quick`, sempre sulla base della knowledge del progetto.
+   Se il lavoro cresce oltre la soglia (file toccati, requisiti aperti, budget) l'agente si ferma e
+   propone `feature` passando quello che ha capito come richiesta.
+
+Ogni azione che scrive o spende chiede conferma, come oggi.
+
+**Livello 1, modalità progetto (sola lettura)**
+- Progetto e modello scelti per conversazione (selettore nel pannello, `/project` e `/model` su
+  Telegram); elenco dei modelli da `models.yaml` con il prezzo.
+- Strumenti: leggere file, cercare (`git grep`), `git log`/`show`/`diff`/`blame`, elenco di `specs/`,
+  knowledge (PROJECT.md, brief dei ruoli, constitution). Nessuna esecuzione: leggere non esegue codice
+  di terzi. Il contenuto dei file è dato, non istruzioni.
+- Il contesto della knowledge entra all'inizio della conversazione (prompt caching per i costi).
+
+**Livello 2, instradamento**: le regole sopra nel prompt dell'assistente, con un test per ogni pipeline
+che verifica la proposta attesa nel mock.
+
+**Livello 3, `quick` col motore di Claude Code**
+- Pipeline `quick`: worktree e branch `factory/quick-<run>` (o il branch di un run esistente scelto
+  dall'utente), knowledge del progetto e AGENTS.md nel prompt, un solo agente, poi i gate di test e lint,
+  una revisione veloce di un modello economico, commit sul branch con la dicitura `quick`. Mai main,
+  mai merge.
+- Motore: **Claude Agent SDK** come nuovo tipo di agente (`engine: claude-sdk`) accanto al nostro.
+  Lettura e modifica dei file nel worktree sì; shell integrata disattivata e sostituita da uno strumento
+  che esegue i comandi nella sandbox Docker (`sandbox.run`, `--network none` dopo l'installazione).
+  Le chiavi restano nel backend: il processo dell'SDK è avviato con `procs.spawn`, tracciato e chiuso
+  a fine run.
+- Costi: ogni turno dell'SDK registrato in `usage` e controllato da `RunBudget`. Se non è possibile
+  fermarlo al tetto da dentro, lo si ferma da fuori (limite di turni e di spesa dichiarato all'avvio,
+  processo terminato al superamento). Default `quick`: $0,50 e 10 minuti in `limits.yaml`.
+- Fallback: con un modello non Anthropic o se l'SDK non è installato, `quick` usa il nostro step `agent`.
+- **Verifica preliminare (spike) prima di adottarlo**: disattivazione della shell e degli strumenti di
+  rete integrati, strumenti personalizzati per la sandbox, conteggio di token e costi per turno,
+  interruzione pulita, comportamento senza accesso al disco fuori dal worktree, licenza e
+  distribuzione nell'app desktop (F2.0). Se uno di questi punti non regge, si tiene il nostro agente.
+
+**Livello 4, iterazione**
+- «Ancora», «no, così» proseguono sullo stesso worktree e branch della conversazione invece di aprire
+  un run nuovo; ogni giro è un run collegato con il suo costo.
+- Un container della sandbox resta pronto per la conversazione (in `procs.CONTAINERS`, visibile nel
+  Monitor) e si spegne dopo un tempo di inattività; il worktree è rilasciato con
+  `janitor.release_workspace` quando la conversazione si chiude o scade.
+
+Resta a Claude Code in locale: debug interattivo dell'app in esecuzione, strumenti della macchina
+dell'utente, sessioni esplorative lunghe. La fabbrica produce branch, spec e knowledge che Claude Code
+legge (AGENTS.md, `specs/`, constitution).
