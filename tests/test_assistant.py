@@ -427,6 +427,7 @@ def test_session_context_and_routing_prompt(sample_repo: Path):
     s = a.create()
     s = a.set_context(s["id"], project_id="cx1", model=a.models()[0])
     assert s["project_id"] == "cx1" and s["model"] == a.models()[0]
+    assert not any("transcribe" in m or "whisper" in m for m in a.models())
     with pytest.raises(ValueError):
         a.set_context(s["id"], model="evil/model")
     with pytest.raises(ValueError):

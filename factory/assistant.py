@@ -194,12 +194,13 @@ class Assistant:
 
     @staticmethod
     def models() -> list[str]:
-        """Models the assistant may use: the role's own and every model configured for a role."""
-        from .config import role_config
+        """Models the assistant may use: the role's own and every chat model configured for a role
+        (one with a token price: speech-to-text models of the transcriber role are not chat models)."""
+        from .config import price_for, role_config
         rc = role_config("assistant")
         out = [rc["model"], *(rc.get("fallback") or [])]
         for m in role_models().values():
-            if m not in out:
+            if m not in out and price_for(m):
                 out.append(m)
         return out
 
