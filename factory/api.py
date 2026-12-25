@@ -68,7 +68,9 @@ async def lifespan(app: FastAPI):
             return await project_prepare(pid)
         except HTTPException as e:
             raise ValueError(str(e.detail))
+    from .preview import Previews
     S.followups = Followups(S.db, S.bus, S.jobs, _prepare)
+    S.followups.previews = S.previews = Previews(S.db, S.bus, S.jobs)
     S.runner.listeners.append(S.followups.after_run)
     S.assistant.followups = S.followups
     S.messenger = Messenger(S.db, S.bus, S.runner)
@@ -472,6 +474,35 @@ def run_open_pr(rid: str, body: PrIn) -> dict:
 async def run_apply_detect(rid: str, body: ApplyIn) -> dict:
     try:
         return await S.followups.apply_detect(rid, body.prepare)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/runs/{rid}/preview")
+async def run_preview(rid: str) -> dict:
+    """Start a preview of the product from the run's branch (a job: stop it from Monitor → Attività)."""
+    try:
+        return await S.followups.start_preview(rid)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/projects/{pid}/preview")
+async def project_preview_plan(pid: str) -> dict:
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    return await S.previews.plan(proj, None)
+
+
+@app.post("/api/projects/{pid}/preview")
+async def project_preview(pid: str) -> dict:
+    """A preview of the project's current branch."""
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    try:
+        return await S.previews.start(proj, None)
     except ValueError as e:
         raise HTTPException(409, str(e))
 

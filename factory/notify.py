@@ -206,7 +206,7 @@ class Messenger:
                     self._spawn(self._close_questions(e["run_id"], e["step_id"], st, e["data"].get("via")))
                 if e.get("run_id") and kind in ("run", "step", "approval", "questions"):
                     self._spawn(self._card_event(e["run_id"], kind, st))
-                if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied"):
+                if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied", "preview"):
                     self._spawn(self._followup_card(e["run_id"]))
                 if kind == "followup" and e["data"].get("what") == "pr_failed":
                     self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
@@ -489,9 +489,19 @@ class Messenger:
                 row.append({"text": "⚙ Applica e prepara", "callback_data": f"fu:detp:{rid}"})
             elif sug:
                 lines.append("⚙ Comandi del progetto aggiornati")
-            if not lines:
+            prev, plan = st.get("preview") or {}, st.get("preview_plan") or {}
+            if prev.get("status") == "ready":
+                lines.append(f"▶ Anteprima accesa sul computer del pannello: <code>{html.escape(prev['url'])}</code> "
+                             f"(fino alle {time.strftime('%H:%M', time.localtime(prev.get('until') or 0))})")
+            elif prev.get("status") == "failed":
+                lines.append(f"▶ Anteprima non riuscita: {html.escape(str(prev.get('error'))[:200])}")
+            if plan.get("available") and prev.get("status") != "ready":
+                row.append({"text": "▶ Anteprima", "callback_data": f"fu:prev:{rid}"})
+            if not lines and not row:
                 return
             extra = "\n\n" + "\n".join(lines)
+            if not lines:
+                lines.append("Dopo il run:")
             markup = {"inline_keyboard": [row[:1], row[1:]] if len(row) > 2 else [row]} if row else {"inline_keyboard": []}
             final = self._finals.get(rid)
             if final:
@@ -523,6 +533,9 @@ class Messenger:
             if what == "pr":
                 self.followups.open_pr(rid)
                 return "PR in preparazione…"
+            if what == "prev":
+                await self.followups.start_preview(rid)
+                return "Anteprima in avvio: il link arriva qui"
             if what in ("det", "detp"):
                 await self.followups.apply_detect(rid, prepare=what == "detp")
                 return "Impostazioni applicate" + (", preparazione avviata" if what == "detp" else "")

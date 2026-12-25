@@ -196,7 +196,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.14 | fatto | Assistente operativo da Telegram (Sonnet): conversazione per chat, strumenti di verifica (attività, run, artefatti, branch), azioni con bottoni di conferma, tetto giornaliero, digest giornaliero, feature «solo progettazione» (§11) |
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.16 | fatto | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
-| F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
+| F1.17 | fatto (locale) | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
 | F1.18 | fatto | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
@@ -350,6 +350,18 @@ installare nulla, quando il tipo di progetto lo permette.
   temporaneo cancellato a fine verifica. Le credenziali restano nella connessione, mai al modello.
 - **Costi e limiti**: tempo massimo di esecuzione e numero di anteprime contemporanee in `limits.yaml`;
   le anteprime attive sono visibili in Monitor → Attività del portale con un pulsante per spegnerle.
+
+Stato: fatta la parte locale (`factory/preview.py`). Fonti: «Comando anteprima» del progetto,
+Procfile `web:`, script `dev`/`start`/`preview`/`serve` di package.json, target del Makefile.
+L'app gira nell'immagine preparata del progetto (dipendenze come per i test) su una rete Docker
+`--internal`: nessuna uscita verso internet o la LAN, niente segreti nell'ambiente. Solo un piccolo
+proxy (`alpine/socat`) è pubblicato, su `127.0.0.1`. È un'attività (Monitor → Attività, «ferma»), si
+spegne da sola dopo `preview.max_minutes`, al massimo `preview.max_concurrent` insieme; il janitor
+rimuove container e reti rimasti da un server fermato. Pulsante «▶ Anteprima» in «Dopo il run», nella
+pagina del progetto e su Telegram (il link è locale al computer del pannello). Provato con Docker reale:
+la pagina risponde, l'app non risolve nomi esterni, allo stop non resta nulla.
+Da fare: avvio da Dockerfile/compose del progetto, controllo con browser automatico degli scenari della
+spec e screenshot nel report, provider di preview ospitati.
 
 ### 11.9 F1.18 Assistente sul codice (pipeline prima, intervento diretto poi)
 

@@ -8,7 +8,8 @@ from typing import Any
 import re
 
 SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command",
-                 "install_command", "notes", "components", "web_access", "web_domains", "web_blocked"}
+                 "install_command", "notes", "components", "web_access", "web_domains", "web_blocked",
+                 "preview_command", "preview_port"}
 WEB_ACCESS = ("off", "docs", "open")
 COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "network")
 NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
@@ -31,6 +32,8 @@ def clean_settings(settings: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in settings.items() if k in SETTINGS_KEYS and v is not None and k != "components"}
     for k in list(out):
         out[k] = str(out[k])
+    if out.get("preview_port") and (not out["preview_port"].isdigit() or not 1 <= int(out["preview_port"]) <= 65535):
+        raise ValueError("preview_port must be a port number")
     if out.get("web_access") and out["web_access"] not in WEB_ACCESS:
         raise ValueError(f"web_access must be one of {', '.join(WEB_ACCESS)}")
     for k in ("web_domains", "web_blocked"):

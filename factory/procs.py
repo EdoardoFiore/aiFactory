@@ -20,6 +20,7 @@ LABELS = ["--label", "aifactory=1", "--label", f"aifactory.data={DATA_ID}"]
 
 LIVE: set[asyncio.subprocess.Process] = set()
 CONTAINERS: set[str] = set()
+NETWORKS: set[str] = set()           # docker networks of live previews
 IMAGES_IN_USE: dict[str, int] = {}     # prepared image → containers running from it now
 IMAGE_TOUCHED: dict[str, float] = {}   # prepared image → last time a command asked for it
 

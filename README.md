@@ -174,6 +174,21 @@ network; only URLs from the question or from search results are opened. Searches
 tokens and count against the run's web limits; every search and page is a run event and is listed in
 the report. The sandbox stays without network.
 
+### Try the result: product preview
+
+«▶ Anteprima» (after a run with commits, on the project page, or the Telegram button) starts the
+product from the run's branch so you can click through it at once. How it starts comes from the
+project: the «Comando anteprima» setting (and its port), a Procfile `web:` line, the `dev` / `start` /
+`preview` / `serve` script of package.json, or a Makefile target (`run`, `serve`, `dev`, `start`).
+Libraries and CLIs have no preview.
+
+The app runs in the project's prepared sandbox image (dependencies installed once, as for the tests)
+on an internal Docker network: it cannot reach the internet or your network and gets no secrets. A
+small proxy container is the only thing published, on `127.0.0.1` of the panel's computer (from a
+phone you need your own tunnel or VPN to the panel). Each preview is an activity in Monitor →
+Attività with a stop button and stops by itself after `preview.max_minutes` (`config/limits.yaml`);
+containers and networks left by a stopped server are removed by the janitor.
+
 ## A project from nothing
 
 **4 Progetti → «Nuovo progetto da zero»** (or the `new-project` pipeline) turns an idea into a

@@ -73,3 +73,9 @@ web_access:                  # coding agents' web (pipeline quick): Anthropic se
 
 quick:                       # direct changes outside the pipelines
   engine: auto               # auto (Claude Agent SDK if installed and the model is Anthropic) | sdk | native
+
+preview:                     # product previews from a branch (internal network, published on 127.0.0.1 only)
+  max_minutes: 30            # each preview stops by itself after this
+  max_concurrent: 2
+  ready_timeout_s: 180       # time for the app to answer before the preview is given up
+  proxy_image: alpine/socat:1.8.0.3   # the only published container: forwards 127.0.0.1:<port> to the app

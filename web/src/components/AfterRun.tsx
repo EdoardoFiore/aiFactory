@@ -63,6 +63,36 @@ export function AfterRun(props: { runId: string; reloadKey: unknown; notify: (ms
           <span className="dim small">PR: {pr.reason}</span>
         )}
       </div>
+      {(f.preview || f.preview_plan) && (
+        <div className="afterrun__row">
+          {f.preview?.status === "ready" ? (
+            <span>
+              ▶ <a href={f.preview.url} target="_blank" rel="noreferrer">{f.preview.url}</a>
+              <span className="dim small">
+                {" "}
+                · anteprima del branch, si spegne alle {new Date((f.preview.until || 0) * 1000).toLocaleTimeString().slice(0, 5)} (o da Monitor → Attività)
+              </span>
+            </span>
+          ) : f.preview_plan?.available ? (
+            <>
+              <button
+                className="btn btn--small"
+                disabled={busy}
+                onClick={() => act(() => api.runPreview(props.runId), "Anteprima in avvio (Monitor → Attività): il link compare qui")}
+                title={`${f.preview_plan.command} (da ${f.preview_plan.source}), nella sandbox senza rete verso l'esterno, visibile solo da questo computer`}
+              >
+                ▶ Anteprima
+              </button>
+              <span className="dim small">
+                <code>{f.preview_plan.command}</code> da {f.preview_plan.source}
+                {f.preview?.status === "failed" && <span className="bad"> · ultima prova non riuscita: {f.preview.error}</span>}
+              </span>
+            </>
+          ) : (
+            <span className="dim small">Anteprima: {f.preview_plan?.reason}</span>
+          )}
+        </div>
+      )}
       {pr.available && pr.body && (
         <details className="small">
           <summary className="dim">descrizione della PR</summary>

@@ -10,7 +10,7 @@ const STATUS: Record<string, [string, string]> = {
   interrupted: ["!", "interrotta dal riavvio del server"],
 };
 
-export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox", detect: "rilevazione AI" };
+export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox", detect: "rilevazione AI", preview: "anteprima", pr: "pull request" };
 
 export function JobStatus({ s }: { s: string }) {
   const [g, l] = STATUS[s] || ["?", s];
@@ -70,7 +70,7 @@ export function JobCard(props: { id: string; full?: boolean; onClose?: () => voi
           </button>
         )}
       </div>
-      {job.step && <div className="small">{job.step}</div>}
+      {job.step && <div className="small">{linkLocal(job.step)}</div>}
       {lines.length > 0 && (
         <pre ref={logRef} className={`jobcard__log ${all ? "jobcard__log--all" : ""}`}>
           {lines.join("\n")}
@@ -111,5 +111,20 @@ export function JobRow(props: { job: Job; selected: boolean; onClick: () => void
         </span>
       </span>
     </li>
+  );
+}
+
+/** Turn the local preview address in a step text into a link (only http://127.0.0.1:<port>/). */
+function linkLocal(text: string) {
+  const m = text.match(/http:\/\/127\.0\.0\.1:\d{2,5}\//);
+  if (!m || m.index === undefined) return text;
+  return (
+    <>
+      {text.slice(0, m.index)}
+      <a href={m[0]} target="_blank" rel="noreferrer">
+        {m[0]}
+      </a>
+      {text.slice(m.index + m[0].length)}
+    </>
   );
 }

@@ -81,6 +81,7 @@ class Followups:
     def __init__(self, db: Any, bus: Any, jobs: Any, prepare: Any = None):
         self.db, self.bus, self.jobs = db, bus, jobs
         self.prepare = prepare  # async (project_id) -> job: the Projects page's "Prepara sandbox"
+        self.previews: Any = None  # factory.preview.Previews
         self._tasks: set[asyncio.Task] = set()
 
     # -- after every run ----------------------------------------------------------------
@@ -232,7 +233,31 @@ class Followups:
         return self.jobs.start("pr", f"Apri PR · {rid}", work, project_id=run.get("project_id"),
                                meta={"run_id": rid})
 
+    async def preview_plan(self, rid: str) -> dict[str, Any]:
+        run = self.db.get_run(rid)
+        project = self.db.get_project((run or {}).get("project_id") or "")
+        if not run or not project or not run.get("branch"):
+            return {"available": False, "reason": "il run non ha un branch"}
+        if not self.previews:
+            return {"available": False, "reason": "anteprime non disponibili"}
+        return await self.previews.plan(project, run["branch"])
+
+    async def start_preview(self, rid: str) -> dict[str, Any]:
+        run = self.db.get_run(rid)
+        project = self.db.get_project((run or {}).get("project_id") or "")
+        if not run or not project or not run.get("branch") or not self.previews:
+            raise ValueError("anteprima non disponibile per questo run")
+        cur = load(rid).get("preview") or {}
+        if cur.get("status") == "ready" and any(j["id"] == cur.get("job_id") for j in self.previews.active()):
+            raise ValueError(f"anteprima già accesa: {cur.get('url')}")
+        return await self.previews.start(project, run["branch"], rid)
+
     async def state(self, rid: str) -> dict[str, Any]:
         d = load(rid)
+        prev = d.get("preview") or None
+        if prev and prev.get("status") == "ready" and self.previews and \
+                not any(j["id"] == prev.get("job_id") for j in self.previews.active()):
+            prev = {**prev, "status": "stopped"}  # the server restarted, or the job was stopped
         return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"),
-                "build_files": d.get("build_files") or []}
+                "build_files": d.get("build_files") or [], "preview": prev,
+                "preview_plan": await self.preview_plan(rid) if d.get("commits") else None}

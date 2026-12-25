@@ -464,6 +464,17 @@ export interface Followups {
   } | null;
   commits: number | null;
   build_files: string[];
+  preview: { status: "ready" | "failed" | "stopped"; url?: string; job_id?: string; until?: number; error?: string; command?: string; source?: string } | null;
+  preview_plan: PreviewPlan | null;
+}
+
+export interface PreviewPlan {
+  available: boolean;
+  reason?: string;
+  command?: string;
+  port?: number;
+  source?: string;
+  ref?: string;
 }
 
 export interface SpecEntry {
@@ -521,6 +532,9 @@ export const api = {
   metrics: (minutes: number, bucket: number) => req<Metrics>("GET", `/api/metrics?minutes=${minutes}&bucket=${bucket}`),
   asstSessions: () => req<{ id: string; title: string; updated_at: number; busy: number }[]>("GET", "/api/assistant/sessions"),
   asstNew: () => req<AsstSession>("POST", "/api/assistant/sessions"),
+  runPreview: (rid: string) => req<Json>("POST", `/api/runs/${rid}/preview`),
+  projectPreviewPlan: (pid: string) => req<PreviewPlan>("GET", `/api/projects/${pid}/preview`),
+  projectPreview: (pid: string) => req<Json>("POST", `/api/projects/${pid}/preview`),
   asstModels: () => req<string[]>("GET", "/api/assistant/models"),
   asstContext: (id: string, ctx: { project_id?: string; model?: string }) =>
     req<AsstSession>("PUT", `/api/assistant/sessions/${id}/context`, ctx),

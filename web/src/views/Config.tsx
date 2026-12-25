@@ -18,6 +18,8 @@ const SETTINGS: [string, string, string][] = [
   ["test_command", "Comando test", "vuoto = rilevato dall'onboarding"],
   ["lint_command", "Comando lint", ""],
   ["typecheck_command", "Comando typecheck", ""],
+  ["preview_command", "Comando anteprima (avvia l'app)", "vuoto = da Procfile, script dev/start di package.json o Makefile"],
+  ["preview_port", "Porta dell'anteprima", "es. 8000"],
 ];
 
 export function ProjectsView(props: {
@@ -262,6 +264,24 @@ export function ProjectsView(props: {
                 }
               >
                 Prepara sandbox e prova i test
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={changed || !p.settings?.sandbox_image}
+                title={
+                  changed
+                    ? "salva prima le impostazioni"
+                    : "avvia l'applicazione del branch corrente nella sandbox, senza rete verso l'esterno, visibile solo da questo computer"
+                }
+                onClick={() =>
+                  api
+                    .projectPreview(p.id)
+                    .then(() => props.notify("Anteprima in avvio: link e stop in Monitor → Attività", "ok"))
+                    .catch((e) => props.notify(String(e), "bad"))
+                }
+              >
+                ▶ Anteprima
               </button>
               <button type="button" className="btn" onClick={() => props.onOnboard(p.id)}>
                 Avvia onboarding

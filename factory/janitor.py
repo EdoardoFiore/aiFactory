@@ -86,7 +86,12 @@ def _now(a: Active) -> set[str]:
 
 def _owned(name: str, runs: Active, jobs: Active) -> bool:
     """Asked again right before each removal: work may have started since the sweep began."""
-    return name in _now(runs) or (name.startswith("prepare-") and name[len("prepare-"):] in _now(jobs))
+    if name in _now(runs):
+        return True
+    for prefix in ("prepare-", "detect-", "preview-"):  # detached worktrees of jobs
+        if name.startswith(prefix) and name[len(prefix):] in _now(jobs):
+            return True
+    return False
 
 
 def stray_workspaces(active_runs: Active, active_jobs: Active) -> list[dict[str, Any]]:
@@ -199,6 +204,16 @@ async def sweep(db: Any, active_runs: Active, active_jobs: Active, dry: bool = F
         report["containers"].append(c)
         if not dry and c["name"] not in procs.CONTAINERS:
             await procs.docker_kill(c["name"], remove=True)
+
+    report["networks"] = []
+    if shutil.which("docker"):  # preview networks of a server that died
+        code, out = await _sh("docker", "network", "ls", "--filter", f"label=aifactory.data={procs.DATA_ID}",
+                              "--format", "{{.Name}}")
+        for name in (out.split() if code == 0 else []):
+            if name not in procs.NETWORKS:
+                report["networks"].append(name)
+                if not dry:
+                    await _sh("docker", "network", "rm", name)
 
     sources: set[str] = set()
     for w in stray_workspaces(active_runs, active_jobs):
