@@ -32,6 +32,8 @@ async def run_pipeline(name, repo, inputs, approve=True, max_usd=50):
             continue
         if e["kind"] == "approval" and e["data"].get("status") == "pending":
             runner.decide(rid, e["step_id"], "approve" if approve else "reject", "test")
+        if e["kind"] == "questions" and e["data"].get("status") == "pending":
+            runner.answer(rid, e["step_id"], {}, stop=True)
         if e["kind"] == "run" and e["data"]["status"] not in ("queued", "running", "waiting"):
             break
     return db, rid, db.get_run(rid)
@@ -51,7 +53,29 @@ async def test_onboarding(sample_repo):
     assert (kd / "PROJECT.md").exists()
     assert (kd / "commands.json").exists()
     assert any((kd / "agents").glob("*.md"))
+    assert (kd / "constitution.md").exists()  # proposed Spec Kit constitution, for the next feature's branch
     assert run["cost_usd"] > 0  # simulated cost of the mock provider
+
+
+async def test_feature_proposes_the_onboarding_constitution(sample_repo):
+    import subprocess
+    db, rid, run = await run_pipeline("onboarding", sample_repo, {})
+    pid = run["project_id"]
+    _, bus, runner = make_runner()
+    q = bus.subscribe(None)
+    rid = await runner.start(pid, "feature", {"request": "x", "interview": False, "approve_plan": False},
+                             {"max_usd": 50, "pause_on_warn": False})
+    while True:
+        e = await asyncio.wait_for(q.get(), timeout=120)
+        if e["run_id"] == rid and e["kind"] == "approval" and e["data"].get("status") == "pending":
+            runner.decide(rid, e["step_id"], "approve")
+        if e["run_id"] == rid and e["kind"] == "run" and e["data"]["status"] not in ("queued", "running", "waiting"):
+            break
+    run = db.get_run(rid)
+    assert run["status"] == "done", run["error"]
+    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", run["branch"]], cwd=sample_repo,
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert ".specify/memory/constitution.md" in files
 
 
 async def test_feature(sample_repo):
@@ -61,6 +85,36 @@ async def test_feature(sample_repo):
     assert steps["plan"] == "done"
     assert any(k.startswith("build_loop.r1.build") for k in steps)
     assert (C.DATA_DIR / "runs" / rid / "REPORT.md").exists()
+    # spec-driven: interview, spec, traceability, then the Spec Kit files on the run's branch
+    assert steps["clarify"] == "done" and steps["spec"] == "done" and steps["trace"] == "done"
+    assert any(a["kind"] == "questions" and a["status"] == "answered" for a in db.approvals(rid))
+    import subprocess
+    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", run["branch"]], cwd=sample_repo,
+                           capture_output=True, text=True, check=True).stdout.split()
+    d = "specs/001-use-parametrized-query-find"
+    assert {f"{d}/spec.md", f"{d}/plan.md", f"{d}/tasks.md"} <= set(files), files
+    tasks = subprocess.run(["git", "show", f"{run['branch']}:{d}/tasks.md"], cwd=sample_repo,
+                           capture_output=True, text=True, check=True).stdout
+    assert "T001" in tasks and "## Phase 1" in tasks
+
+
+async def test_feature_without_interview_continues_an_existing_spec(sample_repo):
+    import subprocess
+    spec = sample_repo / "specs" / "004-export"
+    spec.mkdir(parents=True)
+    (spec / "spec.md").write_text("# Feature Specification: Export\n- **FR-001**: System MUST export CSV\n")
+    subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm",
+                    "spec"], cwd=sample_repo, check=True)
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x", "interview": False,
+                                                               "spec": "specs/004-export"})
+    assert run["status"] == "done", run["error"]
+    assert not [a for a in db.approvals(rid) if a["kind"] == "questions"]  # answered automatically
+    trace = json.loads((C.DATA_DIR / "runs" / rid / "artifacts" / "trace.json").read_text())
+    # the mock spec replaces the hand-written one, so only the directory is checked here
+    ctx = json.loads((C.DATA_DIR / "runs" / rid / "artifacts" / "speckit.json").read_text())
+    assert ctx["dir"] == "specs/004-export" and not ctx["new"] and "FR-001" in ctx["spec"]
+    assert "requirements" in trace
 
 
 async def test_feature_reject_plan(sample_repo):

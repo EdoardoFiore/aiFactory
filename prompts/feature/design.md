@@ -17,6 +17,8 @@ Findings: {{ a.aggregate.findings | tojson }}
 
 {% include 'shared/web_research.md' %}
 
+{% include 'shared/spec.md' %}
+
 {% include 'shared/context.md' %}
 
 {% include 'shared/integrations.md' %}

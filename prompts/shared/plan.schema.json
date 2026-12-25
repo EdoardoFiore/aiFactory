@@ -41,6 +41,18 @@
       "items": {
        "type": "string"
       }
+     },
+     "story": {
+      "type": "string"
+     },
+     "covers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "parallel": {
+      "type": "boolean"
      }
     },
     "required": [

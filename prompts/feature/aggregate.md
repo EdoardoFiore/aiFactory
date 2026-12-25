@@ -7,6 +7,10 @@ You are the aggregator of round {{ round }}. Decide what happens next to this ch
 {% for c in a.plan.acceptance_criteria %}- {{ c }}
 {% endfor %}
 
+{% if a.spec %}## Specification requirements (the change must meet them: Spec Kit converge)
+{% for line in a.spec.splitlines() if ('FR-' in line or 'SC-' in line) and line.strip().startswith(('-', '*')) %}{{ line | trunc(400) }}
+{% endfor %}
+{% endif %}
 ## Builder report
 {{ a.build | trunc(6000) }}
 
@@ -43,6 +47,7 @@ Rules:
    - `done`: gates pass and no remaining finding is medium or above.
    - `build`: implementation bugs, failing gates, missing tests: the spec is right, the code is not.
    - `design`: the spec itself is wrong or incomplete (interfaces, edge cases, structure).
-   - `plan`: the plan misses requirements or chose a wrong approach.
+   - `plan`: the plan misses requirements (an FR of the specification that no task implements) or chose a wrong approach.
+   - an FR of the specification that the plan covers but the diff does not implement is a `build` finding, not `done`.
    - `human`: a decision needs the owner (product choice, risky migration, conflicting requirements), or the diff is empty or unrelated after round 2.
 3. `instructions`: concrete, ordered instructions for the next agent; name files and functions.

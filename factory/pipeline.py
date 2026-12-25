@@ -1020,6 +1020,117 @@ class Engine:
             f"{d['count']} docs indexed"))
         return d
 
+    async def b_spec_context(self, args: dict, sid: str) -> Any:
+        """Spec Kit state of the workspace: the constitution (from the repository, else the draft the
+        onboarding proposed), an existing spec to continue (`spec`: its directory), the specs already
+        there, and the directory a new spec goes to (`specs/NNN-slug`)."""
+        ws = self.ctx.ws
+        out: dict[str, Any] = {"constitution": "", "constitution_source": "", "spec": "", "dir": "",
+                               "existing": [], "new": True}
+        if ws:
+            f = ws / ".specify" / "memory" / "constitution.md"
+            if f.is_file():
+                out["constitution"], out["constitution_source"] = f.read_text(encoding="utf-8", errors="replace"), "repo"
+        if not out["constitution"] and self.ctx.knowledge.exists("constitution.md"):
+            out["constitution"], out["constitution_source"] = self.ctx.knowledge.get("constitution.md"), "knowledge"
+        specs = ws / "specs" if ws else None
+        numbers = []
+        if specs and specs.is_dir():
+            for d in sorted(specs.iterdir()):
+                m = re.match(r"^(\d{3})-", d.name)
+                if d.is_dir() and m:
+                    numbers.append(int(m.group(1)))
+                    head = ""
+                    if (d / "spec.md").is_file():
+                        head = (d / "spec.md").read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
+                    out["existing"].append({"dir": f"specs/{d.name}", "title": head.lstrip("# ").strip()[:200]})
+        want = str(args.get("spec") or "").strip().strip("/")
+        if want:
+            p = (ws / want).resolve() if ws else None
+            if not p or not p.is_relative_to(ws.resolve()) or not (p / "spec.md").is_file():
+                raise StepFailed(f"no spec.md in {want}")
+            out.update(dir=p.relative_to(ws.resolve()).as_posix(), new=False,
+                       spec=(p / "spec.md").read_text(encoding="utf-8", errors="replace"))
+        else:
+            words = re.sub(r"[^a-z0-9]+", " ", str(args.get("title") or "").lower()).split()
+            words = [w for w in words if len(w) > 2][:4] or ["feature"]
+            out["dir"] = f"specs/{(max(numbers) + 1) if numbers else 1:03d}-{'-'.join(words)[:40].strip('-')}"
+        self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=(
+            f"spec: {out['dir']} ({'existing' if not out['new'] else 'new'}), constitution: "
+            f"{out['constitution_source'] or 'none'}, {len(out['existing'])} specs in the repository"))
+        return out
+
+    async def b_spec_trace(self, args: dict, sid: str) -> Any:
+        """Spec Kit `analyze`, deterministic part: every functional requirement (FR-###) of the spec is
+        covered by at least one task of the plan, and every task says what it covers."""
+        spec = str(args.get("spec") or "")
+        plan = args.get("plan") if isinstance(args.get("plan"), dict) else {}
+        reqs = list(dict.fromkeys(re.findall(r"\b((?:FR|SC)-\d{3})\b", spec)))
+        covered: set[str] = set()
+        orphans = []
+        for t in plan.get("tasks") or []:
+            ids = {str(c).strip().upper() for c in t.get("covers") or [] if str(c).strip()}
+            covered |= ids
+            if not ids & set(reqs) and not re.search(r"\b(setup|polish|foundational)\b", str(t.get("story", "")), re.I):
+                orphans.append(str(t.get("id", "?")))
+        fr = [r for r in reqs if r.startswith("FR-")]
+        uncovered = [r for r in fr if r not in covered]
+        open_marks = len(re.findall(r"\[NEEDS CLARIFICATION", spec))
+        summary = (f"{len(fr) - len(uncovered)}/{len(fr)} functional requirements covered by tasks"
+                   + (f"; not covered: {', '.join(uncovered)}" if uncovered else "")
+                   + (f"; tasks without a requirement: {', '.join(orphans)}" if orphans and reqs else "")
+                   + (f"; {open_marks} open [NEEDS CLARIFICATION] in the spec" if open_marks else ""))
+        if uncovered or open_marks:
+            self.ctx.bus.publish(self.ctx.run_id, "warning", sid, message=summary)
+        return {"requirements": reqs, "uncovered": uncovered, "orphans": orphans if reqs else [],
+                "needs_clarification": open_marks, "ok": not uncovered and not open_marks, "summary": summary}
+
+    async def b_spec_tasks(self, args: dict, sid: str) -> Any:
+        """The plan's tasks as a Spec Kit `tasks.md`: phases Setup, Foundational, one per user story,
+        Polish; lines `- [ ] T001 [P] [US1] title (files) — FR-…`; ticked when the change was approved."""
+        plan = args.get("plan") if isinstance(args.get("plan"), dict) else {}
+        tasks = [t for t in plan.get("tasks") or [] if isinstance(t, dict)]
+        done = _truthy(args.get("done"))
+        fixed = {"setup": "Setup", "foundational": "Foundational (blocking prerequisites)",
+                 "polish": "Polish & Cross-Cutting Concerns"}
+        stories: list[str] = []
+        for t in tasks:
+            s = str(t.get("story") or "").strip().lower()
+            if re.fullmatch(r"us\d+", s) and s not in stories:
+                stories.append(s)
+        groups: list[tuple[str, list[dict]]] = []
+        for key in ["setup", "foundational", *stories, "polish", ""]:
+            items = [t for t in tasks if (str(t.get("story") or "").strip().lower() == key) or
+                     (key == "" and str(t.get("story") or "").strip().lower() not in [*fixed, *stories])]
+            if items:
+                groups.append((key, items))
+        title = str(args.get("title") or "").splitlines()[0][:120] if args.get("title") else "feature"
+        lines = [f"# Tasks: {title}", "", "**Input**: [spec.md](./spec.md), [plan.md](./plan.md)", "",
+                 "**Status**: " + (f"implemented on branch `{args.get('branch', '')}`" if done
+                                   else "not approved yet: open tasks"), "",
+                 "## Format: `[ID] [P?] [Story] Description`", ""]
+        n = 0
+        ids: dict[str, str] = {}
+        for i, (key, items) in enumerate(groups, 1):
+            name = fixed.get(key) or (f"User Story {key[2:]}" if key else "Implementation")
+            lines += [f"## Phase {i}: {name}", ""]
+            for t in items:
+                n += 1
+                ids[str(t.get("id", n))] = f"T{n:03d}"
+                tag = f" [{key.upper()}]" if key in stories else ""
+                par = " [P]" if t.get("parallel") else ""
+                files = f" ({', '.join(map(str, t['files']))})" if t.get("files") else ""
+                covers = f" — {', '.join(map(str, t['covers']))}" if t.get("covers") else ""
+                lines.append(f"- [{'x' if done else ' '}] T{n:03d}{par}{tag} {t.get('title', '')}{files}{covers}")
+                for test in t.get("tests") or []:
+                    lines.append(f"  - test: {test}")
+            lines.append("")
+        lines += ["## Dependencies & Execution Order", ""]
+        deps = [f"- {ids.get(str(t.get('id')), t.get('id'))} after "
+                f"{', '.join(ids.get(str(d), str(d)) for d in t['depends_on'])}" for t in tasks if t.get("depends_on")]
+        lines += deps or ["- in the order listed"]
+        return "\n".join(lines) + "\n"
+
     async def b_diff(self, args: dict, sid: str) -> Any:
         ctx = self.ctx
         if not ctx.ws or not ctx.base_commit:

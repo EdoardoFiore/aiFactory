@@ -1,7 +1,8 @@
 title: Onboarding progetto
 description: >
   Analizza un progetto esistente (architettura, convenzioni, comandi, rischi) e scrive la knowledge
-  che istruisce gli agenti di ogni ruolo per i lavori futuri, più un threat model per l'audit.
+  che istruisce gli agenti di ogni ruolo per i lavori futuri, una constitution proposta (Spec Kit) e un
+  threat model per l'audit.
 workspace: read
 result: project_md
 inputs:
@@ -105,11 +106,28 @@ steps:
     prompt: onboarding/commands.md
     schema: shared/commands.schema.json
 
+  - id: speckit_existing
+    type: builtin
+    fn: read
+    args: {path: "{{ ws }}/.specify/memory/constitution.md", default: ""}
+
   # independent of each other: run together
   - id: finish
-    name: Brief e threat model
+    name: Brief, constitution e threat model
     type: parallel
     steps:
+      - id: constitution
+        name: Constitution proposta (Spec Kit)
+        type: llm
+        role: synthesizer
+        no_brief: true
+        when: "not a.speckit_existing"
+        skills: [spec-kit]
+        style: full
+        prompt: onboarding/constitution.md
+        max_tokens: 12000
+        continue_on_error: true
+
       - id: briefs
         name: Brief per ruolo
         type: llm
@@ -174,6 +192,11 @@ steps:
     type: write
     path: "{{ kdir }}/AGENTS.md"
     content: "{{ a.briefs.agents_md }}"
+  - id: save_constitution
+    type: write
+    when: "a.constitution and not a.constitution.error"
+    path: "{{ kdir }}/constitution.md"
+    content: "{{ a.constitution | unfence }}"
   - id: save_threat_model
     type: write
     when: "a.threat_model and not a.threat_model.error"

@@ -11,9 +11,9 @@ Pipelines included:
 
 | pipeline | what it does | writes to the repo? |
 |---|---|---|
-| `onboarding` | studies the project, writes PROJECT.md, commands, a threat model and per-role briefs into the knowledge folder | no |
+| `onboarding` | studies the project, writes PROJECT.md, commands, a threat model, per-role briefs and a proposed Spec Kit constitution into the knowledge folder | no |
 | `research` | in-depth research on standards and features, with a fact-check from a different provider | no |
-| `feature` | plan → critique from a different provider → spec → cheap builder → gates → parallel reviewers → aggregator → approver | only on branch `factory/<run>` |
+| `feature` | interview → Spec Kit spec → plan → critique from a different provider → requirement trace → design → cheap builder → gates → parallel reviewers → aggregator (checks the spec too) → approver → `specs/NNN-slug/` | only on branch `factory/<run>` |
 | `security-audit` | full audit with Cloudflare's `security-audit` skill: unit review, check, cross-unit, report | no |
 | `code-review` | review of an existing branch, including the skill's diff-review | no |
 
@@ -400,6 +400,25 @@ Specs, plans and task lists use the [GitHub Spec Kit](https://github.com/github/
 `spec-kit` skill, so the files stay usable outside aiFactory. `scripts/install_skills.py` also fetches
 Spec Kit's pinned templates; prompts read them with `{{ speckit('spec') }}` and fall back to the
 skill's outline without them.
+
+### Spec-driven features
+
+`feature` follows Spec Kit's order: **what** before **how**.
+
+1. `clarify` interviews you about the request (skip with «Fai domande prima del piano» off: the
+   recommended options become assumptions). To continue a spec already in the repository, give its
+   directory («Spec esistente», e.g. `specs/003-export`): its `[NEEDS CLARIFICATION]` marks come first.
+2. `spec` (planner) writes `spec.md`: prioritised user stories, `FR-###` requirements, `SC-###`
+   success criteria, the interview under `## Clarifications`, the rest under `## Assumptions`.
+3. The plan names, per task, the story it serves and the requirements it `covers`; `trace` checks
+   that every FR has a task and counts open `[NEEDS CLARIFICATION]` marks; the plan approval shows it.
+4. In the build loop the aggregator treats an FR the diff does not implement as a `build` finding
+   (Spec Kit's converge), and the approver checks the spec's criteria.
+5. With «Salva spec, plan e tasks nel branch» (default on), `specs/NNN-slug/spec.md`, `plan.md` and
+   `tasks.md` (ticked when the change is approved) are committed with the change. If the repository
+   has no `.specify/memory/constitution.md` but the onboarding proposed one, it goes into the same
+   branch for you to review: its principles come from the project's CI, configuration and docs,
+   each with its evidence, and plan and critique check the change against it.
 
 ## Recommended flow for a project
 

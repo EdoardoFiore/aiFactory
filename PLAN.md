@@ -191,7 +191,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.8b | fatto | Assistente di configurazione (Sonnet 5.5, azioni solo con approvazione, mini-wizard), import progetti da GitHub (repo propri, ricerca, URL https) |
 | F1.10 | fatto | Interviste: step `ask` (domande a turni dell'AI, risposte dal pannello o dalla CLI, persistenti e riusate nella ripresa), skill `spec-kit` e template pinnati (§11) |
 | F1.11 | da fare | Progetto da zero: wizard, `git init` locale, discovery sul web, constitution + spec + ADR dello stack, scaffold, repo GitHub opzionale con approvazione (§11) |
-| F1.12 | da fare | Feature spec-driven (specify → clarify → plan → tasks → analyze → build per task → converge), onboarding che propone la constitution (§11) |
+| F1.12 | fatto | Feature spec-driven (clarify → specify → plan con `covers` → trace → build → converge nell'aggregatore → `specs/NNN-slug/` nel branch), onboarding che propone la constitution (§11) |
 | F1.13 | da fare | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, risposte alle domande `ask` con bottoni, domande e approvazioni chiuse ovunque, niente doppioni (§11) |
 | F1.14 | da fare | Assistente operativo da Telegram (Sonnet): domande sullo stato, verifiche e report, avvio di pipeline con conferma, digest programmati (§11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |

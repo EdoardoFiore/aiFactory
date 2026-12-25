@@ -1,8 +1,10 @@
 title: Nuova feature
 description: >
-  (Se ci sono sistemi esterni: esplorazione delle connessioni nello stesso run) → piano → verifica dei fatti sul web (agente senza accesso al codice) → critica di un altro provider con ricerca →
+  (Se ci sono sistemi esterni: esplorazione delle connessioni nello stesso run) → domande a turni →
+  specifica Spec Kit (cosa e perché) → piano con tracciabilità requisiti → task → verifica dei fatti sul web (agente senza accesso al codice) → critica di un altro provider con ricerca →
   approvazione → loop (design, build in sandbox, gate,
-  revisori in parallelo, aggregatore che rimanda allo strato giusto) → approver → commit sul branch factory/<run>.
+  revisori in parallelo, aggregatore che verifica anche i requisiti della spec) → approver →
+  spec, plan e tasks in specs/NNN-slug/ → commit sul branch factory/<run>.
 workspace: write
 result: report
 inputs:
@@ -14,6 +16,9 @@ inputs:
   - {name: web, type: bool, default: true, label: "Ricerca web (fatti del piano, critica, advisory nelle review di sicurezza)"}
   - {name: connections, type: connections, label: "Sistemi esterni coinvolti (connessioni)"}
   - {name: explore, type: select, options: [auto, always, never], default: auto, label: "Esplora le connessioni prima del piano (auto = solo se manca la guida)"}
+  - {name: interview, type: bool, default: true, label: "Fai domande prima del piano (intervista a turni)"}
+  - {name: spec, type: text, label: "Spec esistente da continuare (cartella nel repo, es. specs/003-export)"}
+  - {name: spec_files, type: bool, default: true, label: "Salva spec, plan e tasks nel branch (formato Spec Kit)"}
 
 steps:
   - id: repomap
@@ -40,6 +45,30 @@ steps:
         web: "=inputs.web"
         approve_plan: "=inputs.approve_plan"
         rounds: 3
+
+  # Spec-driven (Spec Kit): interview the owner, then write what and why before planning how.
+  - id: speckit
+    name: Contesto Spec Kit
+    type: builtin
+    fn: spec_context
+    args: {spec: "{{ inputs.spec or '' }}", title: "{{ inputs.request }}"}
+
+  - id: clarify
+    name: Domande (intervista)
+    type: ask
+    max_rounds: 5
+    per_round: 5
+    auto_answer_if: "not inputs.interview"
+    prompt: feature/clarify.md
+
+  - id: spec
+    name: Specifica (Spec Kit)
+    type: llm
+    role: planner
+    skills: [spec-kit]
+    style: full
+    prompt: feature/specify.md
+    max_tokens: 16000
 
   - id: plan
     name: Piano
@@ -91,12 +120,19 @@ steps:
     schema: shared/plan.schema.json
     output: plan
 
+  - id: trace
+    name: Tracciabilità requisiti → task
+    type: builtin
+    fn: spec_trace
+    args: {spec: "=a.spec", plan: "=a.plan"}
+
   - id: plan_approval
     name: Approvazione piano
     type: human
     auto_approve_if: "not inputs.approve_plan"
     message: |
       Piano per: {{ inputs.request }}
+      Spec: {{ a.speckit.dir }} — {{ a.trace.summary }}
 
       {{ a.plan.summary }}
 
@@ -290,6 +326,42 @@ steps:
       {% endfor %}
       Approva per fare commit sul branch {{ branch }} così com'è, rifiuta per lasciarlo senza commit.
 
+  - id: spec_files
+    name: Spec, plan e tasks nel branch
+    type: group
+    when: "inputs.spec_files and a.speckit.dir"
+    steps:
+      - id: write_spec
+        type: write
+        allow_repo_write: true
+        path: "{{ ws }}/{{ a.speckit.dir }}/spec.md"
+        content: "{{ a.spec }}"
+      - id: write_plan
+        type: write
+        allow_repo_write: true
+        path: "{{ ws }}/{{ a.speckit.dir }}/plan.md"
+        content: "{% include 'feature/speckit_plan.md' %}"
+      - id: tasks_md
+        type: builtin
+        fn: spec_tasks
+        args:
+          plan: "=a.plan"
+          title: "{{ inputs.request }}"
+          branch: "{{ branch }}"
+          done: "=a.approve.decision == 'approve' or a.human_review.decision == 'approve'"
+      - id: write_tasks
+        type: write
+        allow_repo_write: true
+        path: "{{ ws }}/{{ a.speckit.dir }}/tasks.md"
+        content: "{{ a.tasks_md }}"
+      # a constitution the onboarding proposed goes into the branch with the change, for the owner to review
+      - id: write_constitution
+        type: write
+        when: "a.speckit.constitution_source == 'knowledge'"
+        allow_repo_write: true
+        path: "{{ ws }}/.specify/memory/constitution.md"
+        content: "{{ a.speckit.constitution }}"
+
   - id: commit
     type: builtin
     fn: commit
@@ -304,6 +376,10 @@ steps:
       # Feature: {{ inputs.request }}
 
       Run `{{ run_id }}` — branch `{{ branch }}`{% if a.commit.sha %} — commit `{{ a.commit.sha[:10] }}`{% else %} — nessun commit{% endif %}
+
+      ## Specifica
+      {{ a.speckit.dir }}{% if inputs.spec_files %} (spec.md, plan.md, tasks.md nel branch){% endif %} — {{ a.trace.summary }}
+      {% if a.clarify.qa %}Intervista: {{ a.clarify.qa | length }} risposte in {{ a.clarify.rounds }} turni, {{ a.clarify.assumptions | length }} assunzioni{% endif %}
 
       ## Piano
       {{ a.plan.summary }}

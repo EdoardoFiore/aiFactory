@@ -21,6 +21,8 @@ Findings: {{ a.aggregate.findings | tojson }}
 
 {% include 'shared/web_research.md' %}
 
+{% include 'shared/spec.md' %}
+
 {% include 'shared/context.md' %}
 
 Accept the points that are right, reject the others (keep your reasons in mind), and return the full revised plan.
