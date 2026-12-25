@@ -98,7 +98,7 @@ async def test_sdk_engine_options_and_costs(tmp_path, monkeypatch):
         seen["ok"] = await hook({"tool_name": "Edit", "tool_input": {"file_path": "a.py"}}, None, None)
         yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id="t1", name="Edit", input={"file_path": "a.py"}),
                                             sdk.TextBlock(text='{"status": "done", "summary": "ok"}')],
-                                   model="claude-sonnet-5-5")
+                                   model="claude-sonnet-5-6")
         yield sdk.ResultMessage(subtype="success", duration_ms=1200, duration_api_ms=900, is_error=False,
                                 num_turns=3, session_id="s", total_cost_usd=0.042,
                                 usage={"input_tokens": 1000, "output_tokens": 200, "cache_read_input_tokens": 500},
@@ -111,12 +111,12 @@ async def test_sdk_engine_options_and_costs(tmp_path, monkeypatch):
             return {"code": 0, "output": "", "timed_out": False}
 
     out = await SA.run(ctx, role="quick", system="sys", user="do it", step_id="loop.r1.work",
-                       model="anthropic/claude-sonnet-5-5", max_turns=7, web=False, session=Sess(),
+                       model="anthropic/claude-sonnet-5-6", max_turns=7, web=False, session=Sess(),
                        sandboxes={}, protect=[])
     o = seen["options"]
     assert o.tools == SA.BUILTIN and "Bash" in o.disallowed_tools and "WebFetch" in o.disallowed_tools
     assert o.setting_sources == [] and o.strict_mcp_config and o.skills == []
-    assert o.cwd == str(ctx.ws) and o.max_turns == 7 and o.model == "claude-sonnet-5-5"
+    assert o.cwd == str(ctx.ws) and o.max_turns == 7 and o.model == "claude-sonnet-5-6"
     assert o.max_budget_usd == pytest.approx(0.4)  # what the run has left
     assert o.allowed_tools[-1] == "mcp__factory__run_command"  # no web tool when web is off
     assert seen["deny"]["hookSpecificOutput"]["permissionDecision"] == "deny"

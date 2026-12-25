@@ -352,17 +352,29 @@ class Assistant:
             "project": {"id": proj["id"], "name": proj["name"]} if proj else None, "knowledge": knowledge,
             "pipelines": pipes})
 
-    def _history(self, msgs: list[dict]) -> list[dict]:
-        """Keep the tail of the conversation under ~120k chars, starting at a user message."""
-        total, out = 0, []
-        for m in reversed(msgs):
+    @staticmethod
+    def _window(msgs: list[dict]) -> int:
+        """Where the history sent this turn starts: the tail under ~120k chars, at a user message.
+        Fixed for the whole turn, so the requests of one tool loop share the same prefix."""
+        total, start = 0, len(msgs)
+        for i in range(len(msgs) - 1, -1, -1):
+            m = msgs[i]
             total += len(str(m.get("content") or "")) + sum(len(str(t)) for t in m.get("tool_calls") or [])
-            out.append(m)
+            start = i
             if total > 120_000 and m["role"] == "user":
                 break
-        out.reverse()
-        while out and out[0]["role"] != "user":
-            out.pop(0)
+        while start < len(msgs) and msgs[start]["role"] != "user":
+            start += 1
+        return start
+
+    def _history(self, msgs: list[dict], start: int | None = None, turn: int | None = None) -> list[dict]:
+        """The history from `start`. Thinking blocks go back only for the turn in progress (from `turn`, its
+        user message): earlier ones were bound to a system prompt that changes between turns (date,
+        project, pipelines), and leaving them out outside a tool loop is allowed."""
+        start = self._window(msgs) if start is None else start
+        turn = start if turn is None else turn
+        out = [({k: v for k, v in m.items() if k != "thinking_blocks"} if i < turn and "thinking_blocks" in m else m)
+               for i, m in enumerate(msgs) if i >= start]
         return out
 
     async def _turn(self, s: dict[str, Any]) -> None:
@@ -381,8 +393,10 @@ class Assistant:
         ctx.budget = RunBudget(ctx.run_id, None, limits, self.db, ctx.bus)
         llm = LLM(ctx)  # type: ignore[arg-type]
         system = {"role": "system", "content": self._system(d.get("channel"), d.get("project_id"))}
+        start = self._window(d["messages"])
+        turn = max((i for i, m in enumerate(d["messages"]) if m["role"] == "user"), default=start)
         for _ in range(MAX_ITER):
-            res = await llm.call("assistant", [system, *self._history(d["messages"])], tools=SPECS,
+            res = await llm.call("assistant", [system, *self._history(d["messages"], start, turn)], tools=SPECS,
                                  max_tokens=int(cfg.get("max_tokens", 4000)), model_override=d.get("model"))
             d["messages"].append(res.message)
             if res.text.strip():

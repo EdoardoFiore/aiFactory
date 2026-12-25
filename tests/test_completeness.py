@@ -156,8 +156,8 @@ async def test_invalid_reply_is_fixed_once_by_a_stronger_model(monkeypatch):
     obj, res = await llm.call_json("summarizer", [{"role": "user", "content": "give x"}], SCHEMA)
     assert obj == {"x": 3} and len(calls) == 3
     starts = [e[2]["model"] for e in bus.events if e[0] == "llm_start"]
-    assert starts == ["anthropic/claude-haiku-5-5"] * 2 + ["anthropic/claude-sonnet-5-5"]
-    assert any("asking anthropic/claude-sonnet-5-5 once" in e[2].get("message", "") for e in bus.events)
+    assert starts == ["anthropic/claude-haiku-5-5"] * 2 + ["anthropic/claude-sonnet-5-6"]
+    assert any("asking anthropic/claude-sonnet-5-6 once" in e[2].get("message", "") for e in bus.events)
 
 
 async def test_repair_is_not_retried_further(monkeypatch):
@@ -184,9 +184,9 @@ def test_shared_context_is_one_cached_block_for_anthropic_only():
     flat = _flatten(msgs)
     assert flat[1]["content"] == "EVIDENCE\n\ntask" and msgs[1]["content"][0]["cache_control"]
     # cache writes cost 25% more on Anthropic; reads the cached price
-    base, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 0)
-    written, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 0, created=1_000_000)
-    read, _ = compute_cost("anthropic/claude-sonnet-5-5", 1_000_000, 0, 1_000_000)
+    base, _ = compute_cost("anthropic/claude-sonnet-5-6", 1_000_000, 0, 0)
+    written, _ = compute_cost("anthropic/claude-sonnet-5-6", 1_000_000, 0, 0, created=1_000_000)
+    read, _ = compute_cost("anthropic/claude-sonnet-5-6", 1_000_000, 0, 1_000_000)
     assert round(base, 2) == 2.0 and round(written, 2) == 2.5 and round(read, 2) == 0.1
 
 

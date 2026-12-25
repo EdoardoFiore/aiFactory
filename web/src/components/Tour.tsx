@@ -238,7 +238,7 @@ export function PipelinesMockup() {
 
 export function TreeMockup() {
   const rows: [string, string, string | null, string][] = [
-    ["done", "Piano", "anthropic/claude-opus-5-5", "$0.031"],
+    ["done", "Piano", "anthropic/claude-opus-5-6", "$0.031"],
     ["done", "Critica del piano", "gemini/gemini-3.1-pro-preview", "$0.008"],
     ["done", "Build r1", "anthropic/claude-haiku-5-5", "$0.004"],
     ["running", "Revisori r1", null, ""],

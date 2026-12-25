@@ -61,10 +61,15 @@ class LLMResult:
     cached_in: int = 0
     cost: float = 0.0
     finish: str = "stop"
+    # Anthropic thinking blocks, sent back unchanged with the next request of a tool loop (required by
+    # models with adaptive thinking; a changed history before them is refused, so loops never edit it)
+    thinking_blocks: list[dict] = field(default_factory=list)
 
     @property
     def message(self) -> dict[str, Any]:
         msg: dict[str, Any] = {"role": "assistant", "content": self.text or ""}
+        if self.thinking_blocks:
+            msg["thinking_blocks"] = self.thinking_blocks
         if self.tool_calls:
             msg["tool_calls"] = [
                 {"id": tc["id"], "type": "function",
@@ -74,10 +79,23 @@ class LLMResult:
         return msg
 
 
+def _without_thinking(messages: list[dict]) -> list[dict]:
+    """Thinking blocks are Anthropic's: other providers get the history without them."""
+    return [{k: v for k, v in m.items() if k != "thinking_blocks"} if "thinking_blocks" in m else m for m in messages]
+
+
+def _thinking_of(msg: Any) -> list[dict]:
+    out = []
+    for b in getattr(msg, "thinking_blocks", None) or []:
+        d = dict(b) if isinstance(b, dict) else (b.model_dump() if hasattr(b, "model_dump") else dict(vars(b)))
+        out.append({k: v for k, v in d.items() if v is not None})
+    return out
+
+
 def _flatten(messages: list[dict]) -> list[dict]:
     """Providers without explicit cache blocks get each message's text blocks joined into one string."""
     out = []
-    for m in messages:
+    for m in _without_thinking(messages):
         c = m.get("content")
         if isinstance(c, list) and all(isinstance(x, dict) and x.get("type") == "text" for x in c):
             m = {**m, "content": "\n\n".join(str(x.get("text", "")) for x in c)}
@@ -310,7 +328,8 @@ class LLM:
             finish = str(getattr(resp.choices[0], "finish_reason", None) or "stop")
             if finish == "max_tokens":
                 finish = "length"
-            return LLMResult(text, tcs, model, tin, tout, cached, cost, finish)
+            return LLMResult(text, tcs, model, tin, tout, cached, cost, finish,
+                             _thinking_of(msg) if _is_anthropic(model) else [])
         raise RuntimeError(f"all models failed for role {role}: {last_err}")
 
     async def repair_json(self, role: str, task: list[dict], bad: LLMResult, error: Exception, schema: dict,
@@ -324,7 +343,9 @@ class LLM:
         self.ctx.bus.publish(self.ctx.run_id, "warning", step_id,
                              message=f"{made_by} could not return a valid reply ({str(error)[:160]}): asking "
                                      f"{stronger} once to fix it")
-        msgs = [*task, bad.message, {
+        # a new conversation for another model: the broken reply as plain text, without its thinking blocks
+        # (they are bound to the history that produced them, which is not sent here)
+        msgs = [*_without_thinking(task), {"role": "assistant", "content": bad.text or ""}, {
             "role": "user",
             "content": f"The reply above is not valid against the schema: {str(error)[:800]}. Fix it: keep its "
                        "content and facts, correct only what makes it invalid (fill a missing required field from the "

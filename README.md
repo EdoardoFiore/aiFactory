@@ -112,7 +112,7 @@ It never changes anything itself. Every action is a card you can edit before app
 change project settings. Rejecting with a note sends the note back to it. After an approved action
 it sees the result and continues with the next step.
 
-- Model: role `assistant` in `config/models.yaml`, Claude Sonnet 5.5 at low reasoning effort, with
+- Model: role `assistant` in `config/models.yaml`, Claude Sonnet 5.6 at low reasoning effort, with
   Haiku and Gemini as fallbacks. Its calls are recorded like any LLM call and count towards the
   daily and monthly caps; each turn is capped by `assistant.max_usd_per_turn` in `limits.yaml`
   (default $0.50), all conversations together by `assistant.max_usd_per_day` (default $3).
@@ -196,6 +196,15 @@ small proxy container is the only thing published, on `127.0.0.1` of the panel's
 phone you need your own tunnel or VPN to the panel). Each preview is an activity in Monitor →
 Attività with a stop button and stops by itself after `preview.max_minutes` (`config/limits.yaml`);
 containers and networks left by a stopped server are removed by the janitor.
+
+### Models
+
+Opus and Sonnet roles use the 5.6 models (same prices as 5.5); Haiku stays 5.5, there is no Haiku
+5.6. Opus 5.6 requires the organization's default 30-day data retention: with zero data retention it
+returns a 400, so set its roles back to `anthropic/claude-opus-5-5` in `config/models.yaml`. These
+models bind their thinking to the conversation before it: tool loops send the thinking blocks back
+unchanged and never edit earlier messages (a long agent conversation restarts with its progress
+condensed instead of shortening old tool outputs).
 
 ## A project from nothing
 
@@ -483,7 +492,7 @@ log (one line a second).
 
 ## Interviews: questions before the work
 
-A pipeline can stop to ask instead of guessing. An `ask` step lets the `interviewer` role (Opus 5.5)
+A pipeline can stop to ask instead of guessing. An `ask` step lets the `interviewer` role (Opus 5.6)
 check a list of coverage areas (scope, users, journeys, data, integrations, non-functional
 requirements, constraints, edge cases, success criteria; a step can name its own) against what it
 was given, then ask a round of questions: choices with a recommended option, multiple choice, free
