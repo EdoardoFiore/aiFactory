@@ -1,4 +1,9 @@
 title: Nuova feature
+category: costruisci
+use_when: >
+  Una funzionalità nuova o una modifica importante, da specificare, pianificare, costruire e rivedere.
+produces: >
+  Branch factory/<run> con codice, test, specs/NNN-slug/ e report; poi «Apri PR». Con «Solo progettazione» solo spec e piano.
 description: >
   (Se ci sono sistemi esterni: esplorazione delle connessioni nello stesso run) → domande a turni →
   specifica Spec Kit (cosa e perché) → piano con tracciabilità requisiti → task → verifica dei fatti sul web (agente senza accesso al codice) → critica di un altro provider con ricerca →

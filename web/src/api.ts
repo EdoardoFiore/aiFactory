@@ -261,10 +261,24 @@ export interface PipelineInput {
   options?: string[];
 }
 
+export interface PipelineStep {
+  id: string;
+  name: string;
+  type: string;
+  role: string | null;
+  when: boolean;
+  children: string[];
+}
+
 export interface Pipeline {
   name: string;
   title: string;
   description: string;
+  category?: string;
+  use_when?: string;
+  produces?: string;
+  outline?: PipelineStep[];
+  skills?: string[];
   inputs: PipelineInput[];
   workspace: string;
   needs_project: boolean;

@@ -3,7 +3,7 @@ import { ago, api, type FactoryState, type KeyStatus, type Messaging, type Prefs
 import { Empty, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { useInterval, useKeys } from "../hooks";
-import { LimitsView, ModelsView } from "./Config";
+import { LimitsView, ModelsView, SkillsView } from "./Config";
 import ConnectionsPane from "./Connections";
 
 type Notify = (msg: string, tone?: string) => void;
@@ -14,6 +14,7 @@ const SECTIONS = [
   { id: "messaging", label: "Messaggistica", sub: "Telegram, Discord" },
   { id: "models", label: "Modelli", sub: "modello per ruolo, prezzi" },
   { id: "limits", label: "Limiti", sub: "spesa, durata, sandbox" },
+  { id: "skills", label: "Skill", sub: "istruzioni riusate dalle pipeline" },
   { id: "general", label: "Generale", sub: "mock, URL, server" },
   { id: "maintenance", label: "Manutenzione", sub: "container, copie di lavoro, immagini" },
 ] as const;
@@ -67,6 +68,7 @@ export default function SettingsView(props: {
         {sec === "messaging" && <MessagingPane notify={props.notify} />}
         {sec === "models" && <ModelsView state={props.state} notify={props.notify} />}
         {sec === "limits" && <LimitsView state={props.state} notify={props.notify} />}
+        {sec === "skills" && <SkillsView />}
         {sec === "general" && <GeneralPane notify={props.notify} refreshState={props.refreshState} />}
         {sec === "maintenance" && <MaintenancePane notify={props.notify} />}
       </div>

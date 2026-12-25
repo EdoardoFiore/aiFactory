@@ -1,4 +1,9 @@
 title: Esplorazione integrazione
+category: studia
+use_when: >
+  Capire come funziona un sistema esterno (API di un gestionale, Microsoft 365…) prima di integrarlo.
+produces: >
+  Guida d'integrazione verificata con chiamate reali in sola lettura, e le risposte registrate.
 description: >
   Studio dinamico di un sistema esterno (REST, OData, GraphQL, SOAP) tramite una connessione: piano delle
   verifiche → documentazione sul web (agente senza accesso al sistema né al codice) → giri di chiamate reali

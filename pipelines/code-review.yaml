@@ -1,4 +1,9 @@
 title: Code review di un branch
+category: verifica
+use_when: >
+  Rivedere un branch o una PR prima del merge, anche scritti da persone.
+produces: >
+  Report con i problemi per gravità, da revisori di provider diversi.
 description: >
   Revisione di un branch o di una PR esistente: diff contro la base, gate deterministici, revisori in
   parallelo (security con la diff-review della skill Cloudflare, bug, test, stile, UX), aggregatore, report.

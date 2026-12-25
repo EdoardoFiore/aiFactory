@@ -55,9 +55,62 @@ def list_pipelines() -> list[dict[str, Any]]:
             out.append({"name": p.stem, "title": p.stem, "error": str(e)})
             continue
         out.append({"name": p.stem, "title": d.get("title", p.stem), "description": d.get("description", ""),
+                    "category": d.get("category") or "", "use_when": " ".join(str(d.get("use_when") or "").split()),
+                    "produces": " ".join(str(d.get("produces") or "").split()),
                     "inputs": d.get("inputs", []), "workspace": d.get("workspace", "read"),
                     "needs_project": d.get("needs_project", True), "steps": len(d.get("steps", [])),
+                    "outline": pipeline_outline(d), "skills": pipeline_skills(d, (p.stem,)),
                     "limits": limits_for(p.stem), "uses": pipeline_uses(d, (p.stem,))})
+    return out
+
+
+SKILL_REF = re.compile(r"""skills(?:\[|\.get\()\s*['"]([\w.-]+)['"]""")
+
+
+def pipeline_skills(d: dict[str, Any], _stack: tuple[str, ...] = ()) -> list[str]:
+    """Skills a pipeline uses (step `skills:` lists and `skills['x']` references), nested pipelines included."""
+    found: list[str] = []
+
+    def add(name: str) -> None:
+        if name and name not in found:
+            found.append(name)
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k == "skills" and isinstance(v, list):
+                    for n in v:
+                        add(str(n))
+                elif k == "pipeline" and isinstance(v, str) and x.get("type") == "pipeline" and v not in _stack:
+                    f = PIPELINES_DIR / f"{v}.yaml"
+                    if f.exists():
+                        for n in pipeline_skills(load_yaml(f), (*_stack, v)):
+                            add(n)
+                else:
+                    walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+        elif isinstance(x, str):
+            for m in SKILL_REF.finditer(x):
+                add(m.group(1))
+
+    walk(d.get("steps") or [])
+    return found
+
+
+def pipeline_outline(d: dict[str, Any]) -> list[dict[str, Any]]:
+    """The top-level steps, for a reader: name, kind, role, whether it is conditional, children count."""
+    out = []
+    for st in d.get("steps") or []:
+        if not isinstance(st, dict):
+            continue
+        kids = st.get("steps") or ([st["step"]] if isinstance(st.get("step"), dict) else [])
+        role = st.get("role")
+        out.append({"id": st.get("id"), "name": st.get("name") or st.get("id"), "type": st.get("type"),
+                    "role": role if isinstance(role, str) and "{" not in role else ("variabile" if role else None),
+                    "when": bool(st.get("when")), "children": [k.get("name") or k.get("id") for k in kids
+                                                              if isinstance(k, dict)][:8]})
     return out
 
 

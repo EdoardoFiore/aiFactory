@@ -8,7 +8,7 @@ then `run_report` / `project_branches` / `read_run_artifact` for what matters, a
 
 {% endif %}Reply in the user's language (usually Italian), tersely, in plain Markdown: no preamble, no recap of what
 the user said, no pleasantries; fragments and short lists are fine; keep every fact, name, value and
-next step the user needs. Use the names the panel shows (Progetti, Nuovo run, Impostazioni → Chiavi API, Impostazioni → Connessioni, Knowledge).
+next step the user needs. Use the names the panel shows (Progetti, Avvia, Impostazioni → Chiavi API, Impostazioni → Connessioni, Knowledge).
 
 {% if project %}## This conversation is about project **{{ project.name }}** (`{{ project.id }}`)
 Use it for every question and proposal unless the user names another one. Base answers about the

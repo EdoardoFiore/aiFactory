@@ -762,11 +762,14 @@ function YamlEditor(props: { value: string; onSave: (v: string) => void }) {
 
 export function SkillsView() {
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [pipes, setPipes] = useState<Pipeline[]>([]);
   const [sel, setSel] = useState(0);
   useEffect(() => {
     api.skills().then(setSkills);
+    api.pipelines().then(setPipes).catch(() => setPipes([]));
   }, []);
   const s = skills[sel];
+  const usedBy = (n: string) => pipes.filter((p) => (p.skills || []).includes(n)).map((p) => p.title);
   return (
     <div className="grid-two">
       <Pane title="Skill" className="area-left" focused>
@@ -777,7 +780,7 @@ export function SkillsView() {
               <span className="row__main">
                 <span className="row__title">{x.name}</span>
                 <span className="row__sub">
-                  {x.source} · {x.files.length} file di riferimento
+                  {usedBy(x.name).length ? `usata da ${usedBy(x.name).join(", ")}` : "non usata dalle pipeline"} · {x.source}
                 </span>
               </span>
             </li>
@@ -788,7 +791,13 @@ export function SkillsView() {
         {s && (
           <div className="output">
             <p className="lead">{s.description}</p>
+            <p className="dim small">
+              Una skill è un pacchetto di istruzioni (SKILL.md) e di script che i passi delle pipeline caricano quando servono: non si
+              avvia da sola. Per usarla avvia una pipeline che la usa.
+            </p>
             <dl className="kv">
+              <dt>usata da</dt>
+              <dd>{usedBy(s.name).join(", ") || "nessuna pipeline"}</dd>
               <dt>origine</dt>
               <dd>{s.source}</dd>
               <dt>cartella</dt>
@@ -804,38 +813,6 @@ export function SkillsView() {
             </ul>
           </div>
         )}
-      </Pane>
-    </div>
-  );
-}
-
-export function PipelinesView() {
-  const [list, setList] = useState<Pipeline[]>([]);
-  const [sel, setSel] = useState(0);
-  const [src, setSrc] = useState("");
-  useEffect(() => {
-    api.pipelines().then(setList);
-  }, []);
-  const p = list[sel];
-  useEffect(() => {
-    if (p) api.pipelineSource(p.name).then(setSrc);
-  }, [p?.name]);
-  return (
-    <div className="grid-two">
-      <Pane title="Pipeline" className="area-left" focused>
-        <ul className="list">
-          {list.map((x, i) => (
-            <li key={x.name} className={`row ${i === sel ? "row--sel" : ""}`} onClick={() => setSel(i)}>
-              <span className="row__main">
-                <span className="row__title">{x.title}</span>
-                <span className="row__sub">pipelines/{x.name}.yaml</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Pane>
-      <Pane title={p ? `pipelines/${p.name}.yaml` : "—"} className="area-right">
-        <pre className="code code--yaml">{src}</pre>
       </Pane>
     </div>
   );

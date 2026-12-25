@@ -1,4 +1,9 @@
 title: Nuovo progetto da zero
+category: inizia
+use_when: >
+  Hai un'idea ma nessun repository: ti intervista, cerca prodotti e librerie simili, propone lo stack.
+produces: >
+  Repository git con il primo commit, spec e constitution, repo GitHub opzionale, la prima feature come run separato.
 description: >
   Da un'idea a un repository pronto: intervista a turni sullo scopo → ricerca sul web (prodotti
   simili, standard, librerie) → opzioni di stack e scelta → specifica e constitution (Spec Kit) →

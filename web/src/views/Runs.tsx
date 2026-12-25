@@ -342,7 +342,7 @@ export default function RunsView(props: {
                       <b>Riesegui da capo</b>: stessi input e limiti, sull'ultimo commit del progetto; tutti i passi vengono rifatti (spesa piena).
                     </li>
                     <li>
-                      <b>Modifica e riesegui</b>: apre «Nuovo run» con questi input e limiti già compilati, da cambiare prima di avviare.
+                      <b>Modifica e riesegui</b>: apre «Avvia» con questi input e limiti già compilati, da cambiare prima di avviare.
                     </li>
                     {run.pipeline === "onboarding" && (
                       <li>Un nuovo onboarding riscrive la conoscenza del progetto; la versione precedente di ogni file resta in data/knowledge-history.</li>

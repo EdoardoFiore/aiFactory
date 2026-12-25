@@ -1,4 +1,9 @@
 title: Modifica rapida
+category: costruisci
+use_when: >
+  Una modifica piccola che nessuna pipeline copre: un bug circoscritto, un testo, un valore di configurazione.
+produces: >
+  Un commit sul branch factory/<run> dopo test e una revisione; se il lavoro è grande ti propone feature.
 description: >
   Per le richieste che nessuna pipeline copre: bug piccoli, testi, configurazione, ritocchi su un
   branch della fabbrica. Un agente (il motore di Claude Code se installato, Sonnet di default) lavora

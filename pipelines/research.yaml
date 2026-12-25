@@ -1,4 +1,9 @@
 title: Ricerca approfondita
+category: studia
+use_when: >
+  Raccogliere idee e informazioni dal web prima di decidere o di sviluppare.
+produces: >
+  Sintesi con le fonti, verificata da un altro provider, e un feature brief pronto per feature.
 description: >
   Esplorazione di standard, librerie e funzionalità: piano di domande, ricercatori in parallelo con
   web e repo, sintesi, fact-check di un altro provider, feature brief pronto per la pipeline feature.

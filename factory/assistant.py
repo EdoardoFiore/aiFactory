@@ -344,7 +344,9 @@ class Assistant:
             cons = kv.get("constitution.md")[:2500]
             if cons:
                 knowledge += "\n\n### Constitution\n" + cons
-        pipes = [{"name": p["name"], "title": p.get("title"), "description": " ".join(str(p.get("description") or "").split())[:600],
+        pipes = [{"name": p["name"], "title": p.get("title"),
+                  "description": ((p.get("use_when") + " Produces: " + p.get("produces") + " ") if p.get("use_when") else "")
+                  + " ".join(str(p.get("description") or "").split())[:500],
                   "inputs": [i["name"] for i in p.get("inputs") or []], "needs_project": p.get("needs_project", True)}
                  for p in list_pipelines()]
         return render_file("assistant/system.md", {

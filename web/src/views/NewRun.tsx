@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Connection, type FactoryState, type Json, type Pipeline, type Project, type Use } from "../api";
+import { api, type Connection, type FactoryState, type Json, type Pipeline, type Project, type Skill, type Use } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { useKeys } from "../hooks";
 import { Readiness } from "./Connections";
@@ -29,8 +29,15 @@ export default function NewRunView(props: {
   const [simulate, setSimulate] = useState(false);
   const [conns, setConns] = useState<Connection[]>([]);
 
+  const [tab, setTab] = useState<"start" | "how" | "yaml">("start");
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [src, setSrc] = useState("");
   useEffect(() => {
-    api.pipelines().then(setPipelines).catch((e) => props.notify(String(e), "bad"));
+    api
+      .pipelines()
+      .then((l) => setPipelines([...l].sort((a, b) => catIndex(a) - catIndex(b))))
+      .catch((e) => props.notify(String(e), "bad"));
+    api.skills().then(setSkills).catch(() => setSkills([]));
     api.connections().then((i) => setConns(i.connections)).catch(() => setConns([]));
   }, []);
   useEffect(() => {
@@ -47,6 +54,9 @@ export default function NewRunView(props: {
   }, [props.preset, pipelines.length]);
 
   const p = pipelines[sel];
+  useEffect(() => {
+    if (p && tab === "yaml") api.pipelineSource(p.name).then(setSrc).catch(() => setSrc(""));
+  }, [p?.name, tab]);
   useEffect(() => {
     if (!p) return;
     const d: Json = {};
@@ -95,29 +105,62 @@ export default function NewRunView(props: {
 
   return (
     <div className="grid-two">
-      <Pane title="Pipeline" focused className="area-left">
+      <Pane title="Cosa vuoi fare?" focused className="area-left">
+        <p className="dim small startlist__hint">
+          Ogni voce è una pipeline: un processo completo con i suoi limiti di spesa. Non sai quale scegliere?{" "}
+          <a href="#assistant">Chiedi all'assistente</a>: sceglie la pipeline adatta e compila i campi con te.
+        </p>
         <ul className="list" role="listbox" aria-label="Pipeline">
           {pipelines.map((x, i) => (
-            <li
-              key={x.name}
-              role="option"
-              aria-selected={i === sel}
-              className={`row ${i === sel ? "row--sel" : ""}`}
-              onClick={() => setSel(i)}
-            >
-              <span className="row__main">
-                <span className="row__title">{x.title}</span>
-                <span className="row__sub">
-                  {x.name} · {x.steps} step · workspace {x.workspace}
+            <li key={x.name} className="startlist__item" role="none">
+              {(i === 0 || catOf(pipelines[i - 1]) !== catOf(x)) && <div className="section-title">{CATS[catOf(x)] || "Altro"}</div>}
+              <div
+                role="option"
+                aria-selected={i === sel}
+                className={`row ${i === sel ? "row--sel" : ""}`}
+                onClick={() => setSel(i)}
+              >
+                <span className="row__main">
+                  <span className="row__title">{x.title}</span>
+                  <span className="row__sub">{x.use_when || x.name}</span>
                 </span>
-              </span>
+              </div>
             </li>
           ))}
         </ul>
       </Pane>
-      <Pane title={p ? `Nuovo run · ${p.title}` : "Nuovo run"} className="area-right">
+      <Pane
+        title={p ? p.title : "Avvia"}
+        className="area-right"
+        right={
+          p ? (
+            <span className="tabs-mini" role="tablist">
+              {(
+                [
+                  ["start", "Avvia"],
+                  ["how", "Come funziona"],
+                  ["yaml", "Definizione"],
+                ] as const
+              ).map(([k, l]) => (
+                <button key={k} role="tab" aria-selected={tab === k} className={`linklike small ${tab === k ? "on" : ""}`} onClick={() => setTab(k)}>
+                  {l}
+                </button>
+              ))}
+            </span>
+          ) : undefined
+        }
+      >
         {!p && <Empty>Caricamento pipeline…</Empty>}
-        {p && (
+        {p && tab === "how" && <HowItWorks p={p} skills={skills} />}
+        {p && tab === "yaml" && (
+          <>
+            <p className="dim small">
+              pipelines/{p.name}.yaml · per cambiarla modifica il file: il pannello la rilegge a ogni apertura.
+            </p>
+            <pre className="code code--yaml">{src}</pre>
+          </>
+        )}
+        {p && tab === "start" && (
           <form
             className="form"
             onSubmit={(e) => {
@@ -125,7 +168,12 @@ export default function NewRunView(props: {
               start();
             }}
           >
-            <p className="lead">{p.description}</p>
+            <p className="lead">{p.use_when || p.description}</p>
+            {p.produces && (
+              <p className="small">
+                <span className="dim">Risultato:</span> {p.produces}
+              </p>
+            )}
             <label className="field">
               <span>Progetto{p.needs_project ? "" : " (opzionale)"}</span>
               <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
@@ -204,7 +252,7 @@ export default function NewRunView(props: {
                     })()}
                     </>
                   ) : (
-                    <span className="warn small">Nessuna connessione: aggiungila in Impostazioni → Connessioni (tasto 8).</span>
+                    <span className="warn small">Nessuna connessione: aggiungila in Impostazioni → Connessioni (tasto 6).</span>
                   )
                 ) : i.type === "int" ? (
                   <input
@@ -232,7 +280,7 @@ export default function NewRunView(props: {
               </span>
             </label>
             <fieldset className="limits">
-              <legend>Limiti di questo run (vuoto = predefinito, in grigio · si cambiano in 8 Impostazioni → Limiti)</legend>
+              <legend>Limiti di questo run (vuoto = predefinito, in grigio · si cambiano in 6 Impostazioni → Limiti)</legend>
               {([
                 ["max_usd", "Spesa massima $", "llm"],
                 ["max_wall_minutes", "Durata massima (min)", ""],
@@ -333,6 +381,84 @@ function Uses(props: { p: Pipeline; project?: Project; state?: FactoryState | nu
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+const CATS: Record<string, string> = {
+  inizia: "Iniziare un progetto",
+  costruisci: "Costruire e modificare",
+  verifica: "Verificare",
+  studia: "Studiare prima di decidere",
+};
+const CAT_ORDER = Object.keys(CATS);
+const catOf = (p: Pipeline) => (p.category && CATS[p.category] ? p.category : "altro");
+const catIndex = (p: Pipeline) => {
+  const i = CAT_ORDER.indexOf(catOf(p));
+  return i < 0 ? CAT_ORDER.length : i;
+};
+
+const STEP_KIND: Record<string, string> = {
+  llm: "modello",
+  agent: "agente con strumenti",
+  ask: "domande a te",
+  human: "tua approvazione",
+  shell: "comando",
+  parallel: "in parallelo",
+  group: "gruppo",
+  map: "per ogni elemento",
+  loop: "ripetuto fino all'esito",
+  write: "scrive un file",
+  builtin: "operazione della fabbrica",
+  pipeline: "altra pipeline",
+};
+
+/** What a pipeline does, read from its definition: steps in order, skills, limits. */
+function HowItWorks(props: { p: Pipeline; skills: Skill[] }) {
+  const { p } = props;
+  return (
+    <div className="output howto">
+      <p>{p.description}</p>
+      {p.produces && (
+        <p>
+          <span className="dim">Risultato:</span> {p.produces}
+        </p>
+      )}
+      <div className="section-title">Passi, in ordine</div>
+      <ol className="howto__steps">
+        {(p.outline || []).map((st) => (
+          <li key={st.id}>
+            <b>{st.name}</b> <span className="dim small">· {STEP_KIND[st.type] || st.type}{st.role ? ` · ruolo ${st.role}` : ""}{st.when ? " · solo se serve" : ""}</span>
+            {st.children.length > 0 && <div className="dim small">{st.children.join(" · ")}</div>}
+          </li>
+        ))}
+      </ol>
+      <div className="section-title">Skill usate</div>
+      {(p.skills || []).length === 0 ? (
+        <p className="dim small">Nessuna: solo i prompt della pipeline e la knowledge del progetto.</p>
+      ) : (
+        <ul className="plain">
+          {(p.skills || []).map((n) => {
+            const sk = props.skills.find((x) => x.name === n);
+            return (
+              <li key={n}>
+                <b>{n}</b>
+                {sk ? <span className="dim small"> · {sk.description.slice(0, 220)}</span> : <span className="warn small"> · non installata</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="dim small">
+        Le skill sono istruzioni e script riusati dai passi (in Impostazioni → Skill). I ruoli diventano modelli in Impostazioni → Modelli; i
+        limiti predefiniti sono in Impostazioni → Limiti.
+      </p>
+      {p.limits && (
+        <p className="small">
+          <span className="dim">Limiti predefiniti:</span> massimo ${String(p.limits.max_usd ?? "—")} · {String(p.limits.max_wall_minutes ?? "—")} min ·{" "}
+          {String(p.limits.max_llm_calls ?? "—")} chiamate
+        </p>
+      )}
     </div>
   );
 }

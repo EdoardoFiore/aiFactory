@@ -5,7 +5,7 @@ import { ProviderIcon } from "./components/Provider";
 import { GettingStarted, Tour, checklist } from "./components/Tour";
 import { tourSteps } from "./tourSteps";
 import { useInterval, useKeys, useLive } from "./hooks";
-import { KnowledgeView, PipelinesView, ProjectsView, SkillsView } from "./views/Config";
+import { KnowledgeView, ProjectsView } from "./views/Config";
 import MonitorView from "./views/Monitor";
 import NewRunView, { type RunPreset } from "./views/NewRun";
 import RunsView from "./views/Runs";
@@ -15,13 +15,11 @@ import AssistantView from "./views/Assistant";
 const VIEWS = [
   { key: "1", id: "runs", label: "Run" },
   { key: "2", id: "monitor", label: "Monitor" },
-  { key: "3", id: "new", label: "Nuovo run" },
+  { key: "3", id: "new", label: "Avvia" },
   { key: "4", id: "projects", label: "Progetti" },
   { key: "5", id: "knowledge", label: "Knowledge" },
-  { key: "6", id: "skills", label: "Skill" },
-  { key: "7", id: "pipelines", label: "Pipeline" },
-  { key: "8", id: "settings", label: "Impostazioni" },
-  { key: "9", id: "assistant", label: "Assistente" },
+  { key: "6", id: "settings", label: "Impostazioni" },
+  { key: "7", id: "assistant", label: "Assistente" },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
 
@@ -31,8 +29,6 @@ const HINTS: Record<ViewId, [string, string][]> = {
   new: [["j k", "pipeline"], ["Enter", "avvia"]],
   projects: [],
   knowledge: [],
-  skills: [],
-  pipelines: [],
   settings: [["j k", "sezione"]],
   assistant: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
 };
@@ -57,6 +53,9 @@ function Spark({ data, onClick }: { data: number[]; onClick: () => void }) {
 }
 
 function parseHash(): { view: ViewId; run: string | null } {
+  // old links: the pipeline list is now part of «Avvia», skills a section of the settings
+  if (location.hash === "#pipelines") history.replaceState(null, "", "#new");
+  if (location.hash === "#skills") history.replaceState(null, "", "#settings/skills");
   const [v, rest] = location.hash.slice(1).split("/");
   const view = (VIEWS.some((x) => x.id === v) ? v : "runs") as ViewId;
   return { view, run: view === "runs" && rest ? rest : null };
@@ -334,11 +333,9 @@ export default function App() {
             }}
           />
         )}
-        {view === "skills" && <SkillsView />}
         {view === "assistant" && (
           <AssistantView projects={projects} notify={notify} openRun={openRun} refreshProjects={refreshProjects} />
         )}
-        {view === "pipelines" && <PipelinesView />}
       </main>
 
       <footer className="statusbar">

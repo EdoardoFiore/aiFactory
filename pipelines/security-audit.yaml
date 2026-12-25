@@ -1,4 +1,9 @@
 title: Security audit (skill Cloudflare)
+category: verifica
+use_when: >
+  Un audit di sicurezza completo del progetto, prima di un rilascio o periodicamente.
+produces: >
+  FINAL-REPORT.md della skill Cloudflare, con i findings verificati da un secondo controllo.
 description: >
   Unit review della skill security-audit di Cloudflare: advise, piano a unità, un revisore read-only per
   unità, second check indipendente, cross-unit pass, FINAL-REPORT.md. La fabbrica guida gli script

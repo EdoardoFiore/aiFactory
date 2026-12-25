@@ -1,4 +1,9 @@
 title: Onboarding progetto
+category: inizia
+use_when: >
+  La prima cosa da fare su un progetto esistente: gli altri lavori usano ciò che impara.
+produces: >
+  Knowledge del progetto (PROJECT.md, comandi, brief per ogni agente), constitution proposta, threat model.
 description: >
   Analizza un progetto esistente (architettura, convenzioni, comandi, rischi) e scrive la knowledge
   che istruisce gli agenti di ogni ruolo per i lavori futuri, una constitution proposta (Spec Kit) e un

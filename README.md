@@ -60,9 +60,24 @@ ownership check, no pagination), registers it as project `demo-shop` and opens t
 simulated onboarding. After that, «Nuova feature» in the checklist pre-fills a pagination
 request for the same project. The tour state lives in the browser (`localStorage.factoryTour`).
 
+## The panel's tabs
+
+| Tab | What it is for |
+|---|---|
+| **1 Run** | Follow and decide: steps with model and cost, approvals, questions, reports, «Dopo il run» (PR, preview). |
+| **2 Monitor** | What the portal is doing now: calls, spend, background activities with their stop button. |
+| **3 Avvia** | Start work. The pipelines grouped by purpose (iniziare, costruire, verificare, studiare), each with when to use it and what it produces; tabs **Avvia** (form), **Come funziona** (steps, roles, skills, default limits) and **Definizione** (the YAML). |
+| **4 Progetti** | Repositories, their sandbox settings, «Nuova feature», preview. |
+| **5 Knowledge** | What onboarding learned about each project. |
+| **6 Impostazioni** | Keys, connections, messaging, models, limits, **Skill** (the instructions and scripts the pipeline steps load; which pipelines use each), maintenance. |
+| **7 Assistente** | Say what you want: it picks the pipeline (or a quick change), fills the inputs with you and asks for approval. |
+
+A pipeline is the process you start; a skill is an ingredient some of its steps use, never started
+on its own. When unsure which pipeline fits, ask **7 Assistente**.
+
 ## Settings, keys and messaging
 
-**8 Impostazioni** in the UI groups every configuration:
+**6 Impostazioni** in the UI groups every configuration:
 
 - **Chiavi API**: provider keys (Anthropic, Gemini, DeepSeek, OpenRouter, OpenAI, Moonshot),
   web search (Tavily, Brave), GitHub and messaging credentials. They are stored in `data/secrets.json`
@@ -99,7 +114,7 @@ OpenRouter adds a fee when you buy credit.
 
 ## Setup assistant
 
-**9 Assistente** (or "✦ assistente" in the top bar) is a chat that prepares work in the panel with
+**7 Assistente** (or "✦ assistente" in the top bar) is a chat that prepares work in the panel with
 you. Describe the goal ("I want to add CSV export of orders, set everything up", "onboard this
 project", "import an app from GitHub"): it reads the panel state (projects and whether they are
 onboarded, keys and which roles they cover, connections, budgets, recent runs, knowledge files,
@@ -126,7 +141,7 @@ it sees the result and continues with the next step.
 ### From Telegram
 
 In a linked chat, any message that is not a command or an answer to a run's questions goes to the
-assistant (one conversation per chat, also visible in **9 Assistente**; `/new` starts a fresh one).
+assistant (one conversation per chat, also visible in **7 Assistente**; `/new` starts a fresh one).
 Ask "a che punto è la feature di export?", "cosa aspetta me?", "verifica l'ultimo run di X",
 "fai una ricerca su …", "progetta (solo piano) …", "nuovo progetto: …". Its questions come with
 option buttons (or type an answer); every action is a card with ✅ Approva / ✖ Rifiuta showing the
@@ -375,13 +390,13 @@ worktree, so the repository is not touched.
 
 Each pipeline's definition is read to tell what it can use (`pipeline_uses`): models, the project
 sandbox, the web, third-party APIs, your approvals, code changes — always, only under a condition or
-input, or never. **Nuovo run** lists this for the selected pipeline, flags what is missing (e.g. a
+input, or never. **Avvia** lists this for the selected pipeline, flags what is missing (e.g. a
 pipeline that runs tests on a project without a sandbox image) and greys out the limits that would
 have no effect. Onboarding, for instance, uses models only: it reads the code and never runs it, so it
 does not need the sandbox. Pipelines that do run commands build the prepared image on first use.
 
 Default limits live in `config/limits.yaml` (`run_defaults`, then one entry per pipeline), editable in
-**8 Impostazioni → Limiti**. The **Nuovo run** form shows each default greyed out; a value typed there
+**6 Impostazioni → Limiti**. The **Avvia** form shows each default greyed out; a value typed there
 applies to that run only.
 
 A run stopped by its budget, by a human, by an error or by a server restart keeps everything it
@@ -398,7 +413,7 @@ Every finished run (Run view, under its cost) offers the ways to run it again, e
 |---|---|---|---|
 | ↺ Riprendi da dove si è fermato (stopped runs only) | the old run's | completed ones reused | finish a run stopped by budget, error, cancel or restart |
 | ↻ Riesegui da capo | the project's current one | all done again | refresh a result after the code or the prompts changed |
-| ✎ Modifica e riesegui | the project's current one | all done again | change inputs or limits first (opens **Nuovo run** pre-filled) |
+| ✎ Modifica e riesegui | the project's current one | all done again | change inputs or limits first (opens **Avvia** pre-filled) |
 
 The `limite $` field next to them sets the new run's budget. To redo the onboarding of a project:
 **1 Run** → its last onboarding → **↻ Riesegui da capo** (or **4 Progetti** → *Avvia onboarding*). A run that
@@ -415,7 +430,7 @@ stay normal sentences. Steps that write a document people read set `style: conci
 without filler): the code-review report, the research report, the onboarding threat model; the whole
 security audit uses `concise`. The setup assistant answers tersely too.
 
-The default is `output_style` in `config/limits.yaml` (`run_defaults`, or per pipeline); **Nuovo run →
+The default is `output_style` in `config/limits.yaml` (`run_defaults`, or per pipeline); **Avvia →
 Stile delle risposte** changes it for one run: `terse`, `concise` or `full` (no instruction). A step's
 own `style` wins over the run's. The style shortens visible text only: reasoning tokens are set by each
 role's `reasoning_effort` in `config/models.yaml`.
@@ -470,7 +485,7 @@ builds on the existing one. The list of sources used is saved as `sources.md` in
 - **Shutdown.** The server stops runs and jobs, waits for their cleanup, then kills whatever is left.
 - **Worktrees.** A run's worktree is removed when the run ends; on a code-changing run, work not yet
   committed is first committed to its `factory/<run>` branch, so a stopped run loses nothing.
-- **Janitor** (at startup, every 6 hours, and from **8 Impostazioni → Manutenzione** with a preview):
+- **Janitor** (at startup, every 6 hours, and from **6 Impostazioni → Manutenzione** with a preview):
   removes containers and worktrees a crash left behind, prunes git worktree records, deletes prepared
   images no project resolves to any more (after 24 hours; at once when run by hand) and old job
   progress events.
@@ -560,7 +575,7 @@ skill's outline without them.
 
 ## Recommended flow for a project
 
-0. Unsure where to start? Ask **9 Assistente**: it checks prerequisites and proposes each step.
+0. Unsure where to start? Ask **7 Assistente**: it checks prerequisites and proposes each step.
 1. Add the project in the UI (**4 Progetti**: local folder or GitHub) and set its Docker sandbox image, for example
    `node:22-bookworm` or `python:3.12-slim`. Without an image, tests and lint are not run.
 2. Run `onboarding` once. Later pipelines read the knowledge it produces
