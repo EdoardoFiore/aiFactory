@@ -342,7 +342,12 @@ export interface Prefs {
     live: boolean;
     quiet_when_panel: boolean;
   };
-  telegram: { enabled: boolean; chats: { id: number; title: string; added_at: number }[] };
+  telegram: {
+    enabled: boolean;
+    chats: { id: number; title: string; added_at: number }[];
+    assistant?: boolean;
+    digest?: { enabled: boolean; hour: number };
+  };
   discord: { enabled: boolean };
 }
 

@@ -57,7 +57,9 @@ DEFAULT_PREFS: dict[str, Any] = {
         "live": True,              # Telegram: one live message per run, edited, instead of one per event
         "quiet_when_panel": True,  # Telegram: no sound while the panel is open and in use
     },
-    "telegram": {"enabled": False, "chats": []},
+    "telegram": {"enabled": False, "chats": [],
+                 "assistant": True,   # free text in a linked chat goes to the assistant
+                 "digest": {"enabled": False, "hour": 8}},  # daily summary (no model calls)
     "discord": {"enabled": False},
 }
 
@@ -165,7 +167,11 @@ def save_prefs(patch: dict[str, Any]) -> dict[str, Any]:
     allowed = {"mock", "base_url", "notify", "telegram", "discord"}
     patch = {k: v for k, v in patch.items() if k in allowed}
     if "telegram" in patch:  # chats are changed only through pairing and unpairing
-        patch["telegram"] = {k: v for k, v in patch["telegram"].items() if k == "enabled"}
+        t = {k: v for k, v in patch["telegram"].items() if k in ("enabled", "assistant", "digest")}
+        if "digest" in t:
+            d = t["digest"] if isinstance(t["digest"], dict) else {}
+            t["digest"] = {"enabled": bool(d.get("enabled")), "hour": max(0, min(23, int(d.get("hour", 8) or 0)))}
+        patch["telegram"] = t
     if "base_url" in patch:
         u = str(patch["base_url"] or "").strip().rstrip("/")
         if u and not re.match(r"^https?://[\w.\-\[\]:]+(/.*)?$", u):

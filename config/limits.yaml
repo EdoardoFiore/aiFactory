@@ -30,6 +30,7 @@ pipelines:
 
 assistant:                   # setup assistant (chat): per user turn, also bound by the global caps
   max_usd_per_turn: 0.5
+  max_usd_per_day: 3          # all assistant conversations together (panel and Telegram)
   max_tokens: 4000
 
 agent_defaults:

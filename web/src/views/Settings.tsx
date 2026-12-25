@@ -357,6 +357,40 @@ function MessagingPane(props: { notify: Notify }) {
               <span>{l}</span>
             </label>
           ))}
+          <div className="section-title">Assistente su Telegram</div>
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={p.telegram.assistant !== false}
+              onChange={(e) => save({ telegram: { assistant: e.target.checked } })}
+            />
+            <span>
+              I messaggi liberi nelle chat collegate vanno all'assistente (Sonnet): stato dei lavori, verifiche, report, avvio di ricerche,
+              progettazioni e nuovi progetti. Ogni azione chiede conferma con un pulsante; spesa nel limite giornaliero dell'assistente.
+            </span>
+          </label>
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={!!p.telegram.digest?.enabled}
+              onChange={(e) => save({ telegram: { digest: { enabled: e.target.checked, hour: p.telegram.digest?.hour ?? 8 } } })}
+            />
+            <span>
+              Riepilogo giornaliero alle{" "}
+              <select
+                value={p.telegram.digest?.hour ?? 8}
+                onChange={(e) => save({ telegram: { digest: { enabled: !!p.telegram.digest?.enabled, hour: Number(e.target.value) } } })}
+                aria-label="Ora del riepilogo"
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>
+                    {String(h).padStart(2, "0")}:00
+                  </option>
+                ))}
+              </select>{" "}
+              (run, spesa, errori, cosa aspetta te; senza chiamate ai modelli). Anche con /digest.
+            </span>
+          </label>
           <div className="section-title">Telegram senza doppioni</div>
           <label className="field field--check">
             <input type="checkbox" checked={p.notify.live !== false} onChange={(e) => save({ notify: { live: e.target.checked } })} />

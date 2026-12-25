@@ -228,10 +228,23 @@ def test_pipeline_uses_is_read_from_the_definition():
     from factory.pipeline import pipeline_uses
     u = {p["name"]: p["uses"] for p in list_pipelines()}
     assert u["onboarding"]["sandbox"] is False and u["onboarding"]["web"] is False and u["onboarding"]["llm"] is True
-    assert u["feature"]["sandbox"] is True and u["feature"]["writes_code"] is True
+    # the build loop is skipped in plan-only runs, so the sandbox depends on an input
+    assert u["feature"]["sandbox"] == "optional" and u["feature"]["writes_code"] is True
     assert u["feature"]["http"] == "optional"  # only through the nested integration-explore, under a condition
     assert u["research"]["web"] is True
     d = {"steps": [{"id": "a", "type": "agent", "tools": "=['read', 'exec'] if inputs.x else ['read']"},
                    {"id": "b", "type": "group", "when": "inputs.y", "steps": [{"id": "c", "type": "human"}]}]}
     got = pipeline_uses(d)
     assert got["sandbox"] == "optional" and got["approvals"] == "optional" and got["web"] is False
+
+
+async def test_feature_plan_only_commits_the_design(sample_repo):
+    import subprocess
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "Add CSV export", "plan_only": True})
+    assert run["status"] == "done", run["error"]
+    steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
+    assert steps["build_loop"] == "skipped" and steps["commit"] == "done"
+    assert not any(k.startswith("build_loop.") for k in steps)
+    files = subprocess.run(["git", "diff", "--name-only", f"{run['base_commit']}..{run['branch']}"], cwd=sample_repo,
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert files and all(f.startswith(("specs/", ".specify/")) for f in files), files

@@ -193,7 +193,8 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.11 | fatto | Progetto da zero (`new-project`): intervista, discovery sul web, opzioni e scelta dello stack, spec + constitution + ADR, `git init` locale registrato, repo GitHub opzionale con conferma, prima feature in un run separato (§11) |
 | F1.12 | fatto | Feature spec-driven (clarify → specify → plan con `covers` → trace → build → converge nell'aggregatore → `specs/NNN-slug/` nel branch), onboarding che propone la constitution (§11) |
 | F1.13 | fatto | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande `ask` con bottoni e risposte testuali, approvazioni e domande chiuse in place ovunque, deduplica, silenzioso col pannello in uso (§11) |
-| F1.14 | da fare | Assistente operativo da Telegram (Sonnet): domande sullo stato, verifiche e report, avvio di pipeline con conferma, digest programmati (§11) |
+| F1.14 | fatto | Assistente operativo da Telegram (Sonnet): conversazione per chat, strumenti di verifica (attività, run, artefatti, branch), azioni con bottoni di conferma, tetto giornaliero, digest giornaliero, feature «solo progettazione» (§11) |
+| F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -302,7 +303,8 @@ messaggi separati.
 - Costi su `LLM`/`RunBudget` con tetto giornaliero dedicato alle conversazioni; contesto per chat compattato.
 - Sicurezza: solo chat collegate, contenuti di repo e web sono dati e non istruzioni, nessun segreto nelle
   risposte, niente scritture su connessioni di produzione.
-- In seguito: digest programmati (mattina, fine giornata) e messaggi vocali trascritti.
+- Fatto: digest giornaliero deterministico (`/digest`). In seguito (F1.15): messaggi vocali trascritti, digest
+  con sintesi del modello.
 
 Ordine: F1.10 è la base (domande persistenti condivise da tutto il resto), poi F1.11 e F1.12 in parallelo,
 F1.13 prima di F1.14 (l'assistente riusa messaggio vivo, bottoni e deduplica).

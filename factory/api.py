@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     S.jobs = Jobs(S.db, S.bus)
     S.assistant = Assistant(S.db, S.runner, S.jobs)
     S.messenger = Messenger(S.db, S.bus, S.runner)
+    S.messenger.attach_assistant(S.assistant)
     await S.messenger.start()
     from . import janitor, procs
     S.janitor_report = None

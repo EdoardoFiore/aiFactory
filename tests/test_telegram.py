@@ -141,3 +141,48 @@ async def test_panel_in_use_makes_messages_silent(tg):
     db.insert_run("rs1", None, "feature", {}, {})
     await m.send(N.Note("x", run_id="rs1"))
     assert sent[-1][1]["disable_notification"] is True
+
+
+async def test_free_text_talks_to_the_assistant_with_buttons(tg, sample_repo):
+    from factory.assistant import Assistant
+    db, runner, m, sent = tg
+    db.add_project("tgp1", "demo-tg", str(sample_repo), {})
+    asst = Assistant(db, runner)
+    m.attach_assistant(asst)
+
+    async def settle():
+        for _ in range(200):
+            if not asst.tasks:
+                return
+            await asyncio.gather(*list(asst.tasks.values()), return_exceptions=True)
+
+    chat = {"id": 42, "type": "private", "first_name": "me"}
+    await m._handle("T", {"message": {"text": "come va?", "chat": chat, "from": {"username": "me"}}})
+    await settle()
+    s = asst.for_channel("telegram", 42, "x")
+    assert s["title"].startswith("Telegram") and s["delivered"] == len(s["items"])
+    q = next(x for x in sent if x[0] == "sendMessage" and "as:" in str(x[1].get("reply_markup")))
+    assert "❔" in q[1]["text"]  # the mock wizard asks which project
+    key = q[1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    await m._handle("T", {"callback_query": {"id": "c", "data": key, "message": {"chat": {"id": 42}},
+                                             "from": {"username": "me"}}})
+    await settle()
+    card = next(x for x in reversed(sent) if x[0] == "sendMessage" and "Approva" in str(x[1].get("reply_markup")))
+    assert "pipeline <code>onboarding</code>" in card[1]["text"] and "simulazione" in card[1]["text"]
+    approve = card[1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    await m._handle("T", {"callback_query": {"id": "c2", "data": approve, "message": {"chat": {"id": 42}},
+                                             "from": {"username": "me"}}})
+    await settle()
+    s = asst.get(s["id"])
+    prop = next(i for i in s["items"] if i["type"] == "proposal")
+    assert prop["status"] == "done" and prop["result"]["run_id"]
+    assert any(x[0] == "editMessageText" and "eseguita" in x[1]["text"] for x in sent)  # card closed in place
+    runner.cancel(prop["result"]["run_id"])
+    await asyncio.gather(*list(runner.tasks.values()), return_exceptions=True)
+
+
+async def test_digest_and_markdown(tg):
+    db, runner, m, sent = tg
+    text = m._digest_text()
+    assert "ultime 24 ore" in text and "spesa" in text
+    assert N.Messenger._tg_md("**ok** `x<y>`\n# Titolo") == "<b>ok</b> <code>x&lt;y&gt;</code>\n<b>Titolo</b>"

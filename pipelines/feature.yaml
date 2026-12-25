@@ -19,6 +19,7 @@ inputs:
   - {name: interview, type: bool, default: true, label: "Fai domande prima del piano (intervista a turni)"}
   - {name: spec, type: text, label: "Spec esistente da continuare (cartella nel repo, es. specs/003-export)"}
   - {name: spec_files, type: bool, default: true, label: "Salva spec, plan e tasks nel branch (formato Spec Kit)"}
+  - {name: plan_only, type: bool, default: false, label: "Solo progettazione: fermati al piano approvato (commit di spec, plan e tasks)"}
 
 steps:
   - id: repomap
@@ -147,6 +148,7 @@ steps:
   - id: build_loop
     name: Build / review
     type: loop
+    when: "not inputs.plan_only"
     max_rounds: "=inputs.max_rounds"
     until: "a.aggregate.route in ['done', 'human'] or a.stall.stalled or (a.diff and a.diff.too_large)"
     reset_each_round: [diff, gates, reviews, security, sec_packet, sec_review, sec_gate, sec_comment,
@@ -313,7 +315,7 @@ steps:
   - id: human_review
     name: Decisione umana
     type: human
-    when: "not (a.approve.decision == 'approve')"
+    when: "not inputs.plan_only and not (a.approve.decision == 'approve')"
     on_reject: continue
     message: |
       La pipeline non ha approvato da sola.
@@ -365,9 +367,9 @@ steps:
   - id: commit
     type: builtin
     fn: commit
-    when: "(a.approve.decision == 'approve' or a.human_review.decision == 'approve') and not a.diff.empty"
+    when: "(inputs.plan_only and inputs.spec_files) or ((a.approve.decision == 'approve' or a.human_review.decision == 'approve') and not a.diff.empty)"
     args:
-      message: "{{ a.approve.commit_message or ('aiFactory: ' ~ inputs.request[:60]) }}"
+      message: "{{ ('spec: ' ~ a.speckit.dir ~ ' — ' ~ inputs.request[:60]) if inputs.plan_only else (a.approve.commit_message or ('aiFactory: ' ~ inputs.request[:60])) }}"
 
   - id: report
     type: write

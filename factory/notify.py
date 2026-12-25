@@ -15,6 +15,7 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -50,6 +51,10 @@ HELP = (
     "/approve &lt;run&gt; [nota]: approva\n"
     "/reject &lt;run&gt; [nota]: rifiuta\n"
     "/stop &lt;run&gt;: ferma un run\n"
+    "/digest: riepilogo delle ultime 24 ore\n"
+    "/new: nuova conversazione con l'assistente\n"
+    "Scrivi liberamente per parlare con l'assistente (stato dei lavori, verifiche, avvio di ricerche e "
+    "progettazioni: ogni azione chiede conferma).\n"
     "&lt;run&gt; può essere la parte finale dell'id, es. 9aaa\n"
     "Alle domande degli agenti rispondi con i pulsanti o rispondendo al messaggio."
 )
@@ -108,6 +113,10 @@ class Messenger:
         self._asking: dict[str, Asking] = {}          # key → state
         self._sent_keys: set[tuple] = set()
         self.panel_seen = 0.0
+        self.assistant: Any = None
+        self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
+        self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
+        self._digest_task: asyncio.Task | None = None
         self.pair_code: str | None = None
         self.pair_expires = 0.0
         self.pair_attempts = 0
@@ -120,10 +129,16 @@ class Messenger:
     # -- lifecycle -----------------------------------------------------------------
     async def start(self) -> None:
         self._events_task = asyncio.create_task(self._event_loop())
+        self._digest_task = asyncio.create_task(self._digest_loop())
         self.reload()
 
+    def attach_assistant(self, assistant: Any) -> None:
+        """Free text from a linked chat goes to the assistant; its replies, questions and proposals come back."""
+        self.assistant = assistant
+        assistant.listeners.append(self._asst_update)
+
     async def stop(self) -> None:
-        for t in [self._events_task, self._poll_task, *self._tasks]:
+        for t in [self._events_task, self._poll_task, self._digest_task, *self._tasks]:
             if t:
                 t.cancel()
         await self._client.aclose()
@@ -554,6 +569,184 @@ class Messenger:
         await self._question_answered(token, st, value, who)
         return True
 
+    # -- Telegram: the assistant -------------------------------------------------------
+    @staticmethod
+    def _tg_md(text: str) -> str:
+        """The assistant's Markdown as Telegram HTML: escaped, with bold, code and headings kept."""
+        out = html.escape(text)
+        out = re.sub(r"```(?:\w+)?\n?(.*?)```", lambda m: f"<pre>{m.group(1)}</pre>", out, flags=re.S)
+        out = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", out)
+        out = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", out)
+        out = re.sub(r"(?m)^#{1,6}\s+(.+)$", r"<b>\1</b>", out)
+        return out[:4000]
+
+    async def _asst_text(self, token: str, msg: dict) -> None:
+        chat = msg.get("chat") or {}
+        chat_id = chat["id"]
+        prefs = AS.load_prefs()
+        if not self.assistant or not prefs["telegram"].get("assistant", True):
+            await self._reply(token, chat_id, HELP)
+            return
+        title = chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id)
+        s = self.assistant.for_channel("telegram", chat_id, f"Telegram · {title}")
+        if s["busy"]:
+            await self._reply(token, chat_id, "Sto ancora rispondendo al messaggio precedente…")
+            return
+        if s["delivered"] < len(s["items"]):
+            self.assistant.set_delivered(s["id"], len(s["items"]))  # older items stay in the panel
+        text = (msg.get("text") or "").strip()
+        pending = next((i for i in reversed(s["items"]) if i["type"] == "question" and i["status"] == "pending"), None)
+        try:
+            if pending:  # a typed answer to the assistant's last question
+                self.assistant.answer(s["id"], pending["id"], {"value": text})
+                await self._asst_close(token, s["id"], pending["id"], f"→ {text[:200]}")
+            else:
+                self.assistant.post_message(s["id"], text)
+        except (RuntimeError, ValueError) as e:
+            await self._reply(token, chat_id, html.escape(str(e)))
+            return
+        await self._tg(token, "sendChatAction", chat_id=chat_id, action="typing")
+
+    def _proposal_text(self, card: dict) -> str:
+        p = card.get("payload") or {}
+        lines = [f"🛠 <b>{html.escape(card.get('title') or 'Proposta')}</b>"]
+        if card.get("explanation"):
+            lines.append(self._tg_md(card["explanation"])[:1500])
+        if card.get("kind") == "start_run":
+            proj = self.db.get_project(p.get("project_id")) if p.get("project_id") else None
+            from .config import limits_for
+            cap = (p.get("limits") or {}).get("max_usd") or limits_for(p.get("pipeline", "")).get("max_usd")
+            lines.append(f"pipeline <code>{html.escape(str(p.get('pipeline')))}</code>"
+                         + (f" · progetto {html.escape(proj['name'])}" if proj else "")
+                         + (" · simulazione (gratis)" if p.get("simulate") else f" · spesa massima {_usd(cap)}"))
+            for k, v in list((p.get("inputs") or {}).items())[:8]:
+                lines.append(f"• {html.escape(k)}: {html.escape(str(v)[:300])}")
+        else:
+            lines.append(f"<pre>{html.escape(json.dumps(p, ensure_ascii=False)[:1200])}</pre>")
+        return "\n".join(lines)[:4000]
+
+    async def _asst_update(self, sid: str) -> None:
+        """After an assistant turn: send what is new in a Telegram conversation, close decided cards."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        if not self.assistant or not token:
+            return
+        s = self.assistant.get(sid)
+        ch = s.get("channel") or {}
+        if ch.get("kind") != "telegram" or not self._authorized(ch.get("ref")):
+            return
+        chat_id = ch["ref"]
+        for (sess, cid), (c, mid, text) in list(self._asst_msgs.items()):
+            card = next((i for i in s["items"] if i["id"] == cid), None) if sess == sid else None
+            if card and card.get("status") not in ("pending", None):
+                word = {"done": "✅ eseguita", "failed": f"⚠ non riuscita: {card.get('error', '')}",
+                        "rejected": "✖ rifiutata", "running": "… in esecuzione", "answered": f"→ {card.get('answer', '')}",
+                        "skipped": "superata"}.get(card["status"], card["status"])
+                if card["status"] != "running":
+                    self._asst_msgs.pop((sess, cid), None)
+                    self._asst_cards = {k: v for k, v in self._asst_cards.items() if v[1] != cid}
+                await self._tg(token, "editMessageText", chat_id=c, message_id=mid, parse_mode="HTML",
+                               text=(text + f"\n\n<b>{html.escape(str(word)[:300])}</b>")[:4000],
+                               reply_markup={"inline_keyboard": []})
+        for it in s["items"][s["delivered"]:]:
+            if it["type"] == "assistant":
+                await self._reply(token, chat_id, self._tg_md(it["text"]))
+            elif it["type"] == "error":
+                await self._reply(token, chat_id, "⚠ " + html.escape(it["text"][:1500]))
+            elif it["type"] in ("question", "proposal") and it.get("status") == "pending":
+                key = secrets.token_urlsafe(6)
+                if it["type"] == "question":
+                    text = "❔ " + self._tg_md(it["question"])
+                    opts = list(it.get("options") or [])
+                    rows = [[{"text": o[:60], "callback_data": f"as:{key}:o{i}"}] for i, o in enumerate(opts)]
+                    if it.get("allow_text", True):
+                        text += "\n<i>Oppure scrivi la tua risposta.</i>"
+                else:
+                    text, opts = self._proposal_text(it), []
+                    rows = [[{"text": "✅ Approva", "callback_data": f"as:{key}:a"},
+                             {"text": "✖ Rifiuta", "callback_data": f"as:{key}:r"}]]
+                res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
+                                     disable_web_page_preview=True, reply_markup={"inline_keyboard": rows})
+                if res.get("ok"):
+                    self._asst_cards[key] = (sid, it["id"], opts)
+                    self._asst_msgs[(sid, it["id"])] = (chat_id, res["result"]["message_id"], text)
+        self.assistant.set_delivered(sid, len(s["items"]))
+
+    async def _asst_close(self, token: str, sid: str, card_id: str, word: str) -> None:
+        sent = self._asst_msgs.pop((sid, card_id), None)
+        self._asst_cards = {k: v for k, v in self._asst_cards.items() if v[1] != card_id}
+        if sent:
+            c, mid, text = sent
+            await self._tg(token, "editMessageText", chat_id=c, message_id=mid, parse_mode="HTML",
+                           text=(text + f"\n\n<b>{html.escape(word[:300])}</b>")[:4000],
+                           reply_markup={"inline_keyboard": []})
+
+    async def _asst_callback(self, token: str, data: str) -> str:
+        _, key, action = (data.split(":", 2) + ["", ""])[:3]
+        ref = self._asst_cards.get(key)
+        if not ref or not self.assistant:
+            return "Scheda non più valida"
+        sid, card_id, opts = ref
+        try:
+            if action[:1] == "o" and action[1:].isdigit() and int(action[1:]) < len(opts):
+                value = opts[int(action[1:])]
+                self.assistant.answer(sid, card_id, {"value": value})
+                await self._asst_close(token, sid, card_id, f"→ {value}")
+                return "Ok"
+            if action in ("a", "r"):
+                self.assistant.answer(sid, card_id, {"action": "approve" if action == "a" else "reject"})
+                if action == "r":
+                    await self._asst_close(token, sid, card_id, "✖ rifiutata")
+                return "Approvata" if action == "a" else "Rifiutata"
+        except (RuntimeError, ValueError) as e:
+            return str(e)[:180]
+        return "?"
+
+    # -- Telegram: daily digest (no model calls) ---------------------------------------
+    def _digest_text(self, hours: int = 24) -> str:
+        since = time.time() - hours * 3600
+        runs = [r for r in self.db.list_runs(300) if (r.get("created_at") or 0) >= since]
+        by: dict[str, int] = {}
+        for r in runs:
+            by[r["status"]] = by.get(r["status"], 0) + 1
+        g = limits_config().get("global", {})
+        lines = [f"<b>📋 aiFactory · ultime {hours} ore</b>",
+                 f"run: {len(runs)}" + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(by.items())) + ")" if by else ""),
+                 f"spesa: {_usd(sum(r.get('cost_usd') or 0 for r in runs))} · oggi {_usd(self.db.spend_since(start_of_day()))}"
+                 f" / {_usd(g.get('daily_usd'))}"]
+        for r in [r for r in runs if r["status"] in ("failed", "budget_exceeded", "interrupted")][:5]:
+            label, _ = self._run_label(r["id"])
+            lines.append(f"❌ {html.escape(label)}: {html.escape((r.get('error') or '')[:160])}")
+        for rid in self.runner.active():
+            label, _ = self._run_label(rid)
+            lines.append(f"▶ {html.escape(label)}")
+        pend = self.db.pending_approvals()
+        if pend:
+            lines.append(f"⏸ in attesa di te: {len(pend)} (" + ", ".join(
+                f"{'domande' if a['kind'] == 'questions' else 'decisione'} {a['run_id'][-4:]}" for a in pend[:6]) + ") · /pending")
+        return "\n".join(lines)[:4000]
+
+    async def _digest_loop(self) -> None:
+        from .config import DATA_DIR
+        mark = DATA_DIR / "digest.json"
+        while True:
+            await asyncio.sleep(60)
+            try:
+                prefs = AS.load_prefs()
+                d = prefs["telegram"].get("digest") or {}
+                token = os.environ.get("TELEGRAM_BOT_TOKEN")
+                today = time.strftime("%Y-%m-%d")
+                if not (d.get("enabled") and prefs["telegram"]["enabled"] and token and prefs["telegram"]["chats"]):
+                    continue
+                if time.localtime().tm_hour != int(d.get("hour", 8)):
+                    continue
+                last = json.loads(mark.read_text()).get("date") if mark.exists() else None
+                if last == today:
+                    continue
+                mark.write_text(json.dumps({"date": today}))
+                await self._reply(token, prefs["telegram"]["chats"][0]["id"], self._digest_text())
+            except Exception:  # the digest must never stop the server
+                log.exception("digest failed")
+
     async def _poll(self, token: str) -> None:
         me = await self._tg(token, "getMe")
         if me.get("ok"):
@@ -594,7 +787,9 @@ class Messenger:
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
-            if chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
+            if chat_id is not None and self._authorized(chat_id) and data.startswith("as:"):
+                answer = await self._asst_callback(token, data)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._question_callback(token, chat_id, data, who)
             elif chat_id is not None and self._authorized(chat_id) and data[:2] in ("a:", "r:"):
@@ -616,8 +811,11 @@ class Messenger:
         if chat_id is None:
             return
         if not text.startswith("/"):
-            if text and self._authorized(chat_id):
-                await self._question_text(token, msg)
+            if text and self._authorized(chat_id) and not await self._question_text(token, msg):
+                await self._asst_text(token, msg)
+            elif text and not self._authorized(chat_id):
+                await self._reply(token, chat_id, "Questa chat non è collegata. In aiFactory apri Impostazioni → "
+                                  "Messaggistica, genera un codice e invia <code>/pair CODICE</code> qui.")
             return
         cmd, _, rest = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
@@ -671,6 +869,15 @@ class Messenger:
             who = (msg.get("from") or {}).get("username") or "telegram"
             ok = self.runner.decide(rid, pend[0][1], decision, (note or "") + f" (via Telegram {who})")
             await self._reply(token, chat_id, ("Fatto." if ok else "Non riuscito."))
+        elif cmd == "/new":
+            if not self.assistant:
+                await self._reply(token, chat_id, "Assistente non disponibile.")
+                return
+            title = chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id)
+            self.assistant.create(f"Telegram · {title}", {"kind": "telegram", "ref": chat_id})
+            await self._reply(token, chat_id, "Nuova conversazione con l'assistente: scrivi pure.")
+        elif cmd == "/digest":
+            await self._reply(token, chat_id, self._digest_text())
         elif cmd == "/stop":
             rid = self._find_run(rest)
             ok = bool(rid) and self.runner.cancel(rid)

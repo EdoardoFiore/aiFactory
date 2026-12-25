@@ -115,9 +115,28 @@ it sees the result and continues with the next step.
 - Model: role `assistant` in `config/models.yaml`, Claude Sonnet 5.5 at low reasoning effort, with
   Haiku and Gemini as fallbacks. Its calls are recorded like any LLM call and count towards the
   daily and monthly caps; each turn is capped by `assistant.max_usd_per_turn` in `limits.yaml`
-  (default $0.50).
+  (default $0.50), all conversations together by `assistant.max_usd_per_day` (default $3).
+- It verifies before it reports: recent activity (running steps, pending decisions and questions,
+  failures, spend), a run step by step with its REPORT.md, a run's artifacts (spec, plan, interview,
+  reviews) and the factory's branches of a project (commits ahead of main, specs on each). All
+  read-only; agent-written content is treated as data.
 - In mock mode a scripted assistant (read state → question → simulated run proposal) shows the flow at no cost.
 - Conversations are kept in the database (`assistant_sessions`).
+
+### From Telegram
+
+In a linked chat, any message that is not a command or an answer to a run's questions goes to the
+assistant (one conversation per chat, also visible in **9 Assistente**; `/new` starts a fresh one).
+Ask "a che punto è la feature di export?", "cosa aspetta me?", "verifica l'ultimo run di X",
+"fai una ricerca su …", "progetta (solo piano) …", "nuovo progetto: …". Its questions come with
+option buttons (or type an answer); every action is a card with ✅ Approva / ✖ Rifiuta showing the
+pipeline, project, inputs and maximum spend, and the card is edited with the outcome. A daily summary
+(runs, spend, failures, what waits for you; no model calls) can be sent at a chosen hour
+(Impostazioni → Messaggistica), or any time with `/digest`.
+
+Design without building: `feature` with «Solo progettazione» (`plan_only: true`) interviews, writes
+the spec, plans and traces, asks for the plan approval, then commits only `specs/NNN-slug/`
+(spec, plan, open tasks) on its branch. Run it again later with «Spec esistente» to build it.
 
 ## A project from nothing
 

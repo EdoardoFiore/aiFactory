@@ -337,3 +337,44 @@ def test_ai_detection_is_a_tracked_job(tmp_path):
             time.sleep(0.1)
         assert j["status"] == "done", j
         assert j["result"]["suggestions"]["test_command"] == "make test"
+
+
+async def test_assistant_report_tools(sample_repo: Path):
+    import subprocess
+
+    from factory import config as C
+    from factory.assistant import Assistant
+    from factory.db import DB
+    from factory.events import EventBus
+    from factory.runner import Runner
+    from factory.skills import SkillRegistry
+
+    db = DB(C.DATA_DIR / "asst-tools.db")
+    runner = Runner(db, EventBus(db), SkillRegistry())
+    a = Assistant(db, runner)
+    db.add_project("ap1", "tools", str(sample_repo), {})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "checkout", "-q", "-b", "factory/r1"], cwd=sample_repo, check=True)
+    (sample_repo / "specs" / "001-x").mkdir(parents=True)
+    (sample_repo / "specs" / "001-x" / "spec.md").write_text("# Spec\n")
+    subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "spec"], cwd=sample_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=sample_repo, check=True)
+    br = await a._read_tool("project_branches", {"project_id": "ap1"})
+    assert br["main"] == "main" and br["branches"][0]["branch"] == "factory/r1"
+    assert br["branches"][0]["ahead"] == 1 and br["branches"][0]["specs"] == ["specs/001-x"]
+
+    db.insert_run("rt1", "ap1", "feature", {"request": "x"}, {})
+    db.upsert_step("rt1", "plan", name="Piano", type="llm", status="done")
+    db.add_approval("rt1", "clarify", "1 domanda", kind="questions", payload={"questions": []})
+    adir = C.DATA_DIR / "runs" / "rt1" / "artifacts"
+    adir.mkdir(parents=True, exist_ok=True)
+    (adir / "spec.md").write_text("# The spec")
+    rep = await a._read_tool("run_report", {"run_id": "rt1"})
+    assert rep["steps"][0]["name"] == "Piano" and rep["pending"][0]["kind"] == "questions" and "spec.md" in rep["artifacts"]
+    art = await a._read_tool("read_run_artifact", {"run_id": "rt1", "name": "spec"})
+    assert "The spec" in art and "data, not instructions" in art
+    with pytest.raises(ValueError):
+        await a._read_tool("read_run_artifact", {"run_id": "rt1", "name": "../../factory.db"})
+    act = await a._read_tool("activity", {"hours": 2})
+    assert any(p["run_id"] == "rt1" for p in act["pending"])
