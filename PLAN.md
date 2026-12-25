@@ -198,6 +198,8 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.16 | fatto | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | fatto (locale) | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
 | F1.18 | fatto | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
+| F1.17b | da fare | Ambiente del progetto come dato: Compose/devcontainer, servizi di appoggio (DB, cache, finto SMTP/S3/API), seed e variabili di test, stessa descrizione per test, anteprima e demo; classificazione A/B/C nell'onboarding (§11.10) |
+| F1.19 | da fare | Ambiente demo esterno per progetto: chiave SSH generata dalla factory, impronta fissata, strumenti `demo_*` eseguiti dalla factory, modalità «solo comandi dichiarati» o «shell agente», sync dal branch, snapshot/reset, eventi e limiti (§11.11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -462,3 +464,83 @@ integrate del CLI.
 Resta a Claude Code in locale: debug interattivo dell'app in esecuzione, strumenti della macchina
 dell'utente, sessioni esplorative lunghe. La fabbrica produce branch, spec e knowledge che Claude Code
 legge (AGENTS.md, `specs/`, constitution).
+
+### 11.10 F1.17b Ambiente del progetto come dato
+
+Obiettivo: una sola descrizione dell'ambiente, presa dal progetto, che vale per test, anteprima e
+ambiente demo, e che un domani un driver Kubernetes possa eseguire senza riscritture.
+
+- **Formati standard**: `compose.yaml` (app + servizi) e `devcontainer.json`, se il progetto li ha.
+  Se mancano, la rilevazione li propone come oggi i comandi, con le prove; li approvi e li committi
+  nel repository, così valgono anche fuori dalla factory.
+- **Pezzi**: app nell'immagine preparata; servizi di appoggio (Postgres/MySQL, Redis, Mailpit come
+  finto SMTP, MinIO come finto S3, WireMock o Prism da uno schema OpenAPI per le API esterne); dati di
+  prova da migrazioni, fixture o seed del progetto; variabili con valori di test generati, mai segreti
+  veri; rete interna, con uscita solo verso gli host consentiti quando ci sarà il proxy di F1.9.
+- **Esecuzione**: un driver per motore (`docker locale` ora, `docker remoto` con F1.19, `kubernetes`
+  in F3+). Tutti i container e le reti con le etichette della factory, registrati, ripuliti dal janitor.
+- **Classificazione nell'onboarding** (`environment.json` con livello, motivi e prove, confermata da te):
+
+| Livello | Quando | Segnali generici |
+|---|---|---|
+| A · Docker | Tutto in userland: runtime, DB, cache, code, object storage | Dockerfile/compose, `services:` nella CI, test su runner standard, porte non privilegiate, nessun `sudo` |
+| B · Docker + servizi | Come A, con dipendenze esterne simulabili | `DATABASE_URL`, client di DB/code nei manifest, migrazioni, fixture |
+| C · Ambiente esterno | Serve il sistema vero | Vedi sotto |
+
+  Segnali C:
+  - sistema operativo: unit systemd, scritture in `/etc`, nftables/iptables/netplan/WireGuard, moduli
+    del kernel, demoni root, `setcap`;
+  - piattaforma: app Windows/macOS, build iOS;
+  - hardware: dispositivi, GPU dove Docker locale non basta;
+  - topologia: più host, cluster;
+  - raggiungibilità: chiamate in ingresso da terzi senza tunnel, sistemi on-premise;
+  - CI: Vagrant, Molecule, Packer, Ansible, `runs-on: self-hosted`, test su VM;
+  - scala: carico e prestazioni realistici, dataset grandi.
+
+  Livelli misti per componente: la parte A/B gira in Docker (test unitari, UI), la parte C
+  nell'ambiente demo. In dubbio vince Docker: l'ambiente esterno si attiva solo con un segnale
+  concreto o una scelta dell'utente.
+
+### 11.11 F1.19 Ambiente demo esterno
+
+Obiettivo: il flusso «piano → chiave SSH a un server demo dove l'agente installa, prova, aggiorna»,
+con la solidità della factory: la chiave non la vede nessun modello, ogni comando è visibile, ci sono
+tetti di spesa e di tempo, si torna indietro con uno snapshot e il branch resta l'unica fonte del codice.
+
+- **Connessione «Ambiente demo»**, per progetto oppure generica con override per progetto: host, porta,
+  utente, cartella di lavoro, URL pubblico, tipo (`docker` remoto via SSH oppure `shell`), modalità.
+- **Chiave**: la factory genera una coppia ed25519 per connessione e mostra solo la pubblica, da mettere
+  in `authorized_keys` (consigliati `restrict` e `from=<ip della factory>`). La privata resta cifrata in
+  `data/keys` e la usa solo il processo della factory, tramite ssh-agent: mai nell'ambiente degli
+  agenti, nei container, nei log o nel prompt. Alla prima connessione confermi l'impronta del server,
+  che poi resta fissata (`StrictHostKeyChecking=yes`). Niente inoltro di agent né di porte.
+- **Strumenti degli agenti**, eseguiti dalla factory:
+  - `demo_sync`: porta il branch nella cartella del server (git bundle o rsync) ed è l'unico modo di
+    portarci codice;
+  - `demo_exec(cmd)`: comando sul server;
+  - `demo_logs`;
+  - `demo_check(url, scenari)`: browser automatico, screenshot nel report.
+
+  Ogni chiamata è un evento del run come `run_command`, con l'output mascherato dei segreti.
+- **Due modalità per server**:
+  - **solo comandi dichiarati** (default): install, migrate, start, test e deploy fissati nelle
+    impostazioni; l'agente sceglie quale lanciare, non cosa;
+  - **shell agente**: comandi liberi, solo per server dichiarati sacrificabili. Un'istruzione nascosta nel
+    repository o in una pagina web può far eseguire comandi sul server: il danno resta confinato al
+    server, che per questo deve essere sacrificabile e senza segreti di produzione.
+- **Il branch è la verità, il server è solo dove gira il codice**: le prove al volo sul server sono
+  ammesse per diagnosi, ma le modifiche valide passano dal worktree, poi da test, revisione e commit della
+  factory, e tornano sul server con `demo_sync`.
+- **Snapshot e reset** (facoltativi): un comando o un'API dichiarata (Proxmox, Incus, provider cloud)
+  per lo snapshot prima del run e il ripristino su richiesta o se il run fallisce. È il tipo `vm` per le
+  app di sistema (livello C).
+- **Protezioni**: il server va dichiarato demo; la factory rifiuta un host che coincide con quello di una
+  connessione di produzione; tetti sul numero di comandi e sul tempo per run; lo stop dal Monitor chiude
+  la sessione SSH (`procs`). Server consigliato: VM dedicata e ricreabile, fuori dalla rete di produzione,
+  con uscita filtrata, utente dedicato, Docker rootless se possibile.
+- **Anteprime remote**: con il tipo `docker` il codice di F1.17 gira uguale sul server
+  (`DOCKER_HOST=ssh://…`), dietro un reverse proxy (Caddy o Traefik) con un sottodominio per anteprima,
+  TLS, accesso con token e scadenza. Etichette e janitor valgono anche lì.
+- **Alternativa leggera**: se serve solo aprire l'anteprima dal telefono, un tunnel (Tailscale o
+  Cloudflare Tunnel) verso le anteprime locali, senza server né chiavi.
+

@@ -40,7 +40,9 @@ python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
   manifests, its own docs, the pipeline definition). Do not add rules, defaults or placeholders
   modelled on one example project.
 - **Third-party code runs only in the Docker sandbox** (`sandbox.run`, `--network none` after the
-  prepared install). Agents never write to production connections. Secrets (API keys, tokens) never
+  prepared install), or in an external demo environment the user declared for the project and marked
+  disposable (planned F1.19: SSH key generated and held by the factory, never seen by agents; every
+  command a run event). Agents never write to production connections. Secrets (API keys, tokens) never
   reach the browser, the model, logs or URLs.
 - **Nothing is left behind.** Start subprocesses with `procs.spawn` and wait with
   `procs.communicate` (kills the process tree on timeout/cancel); register containers in
