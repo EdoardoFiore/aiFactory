@@ -361,8 +361,9 @@ async def test_assistant_report_tools(sample_repo: Path):
     subprocess.run([*git, "commit", "-qm", "spec"], cwd=sample_repo, check=True)
     subprocess.run(["git", "checkout", "-q", "main"], cwd=sample_repo, check=True)
     br = await a._read_tool("project_branches", {"project_id": "ap1"})
-    assert br["main"] == "main" and br["branches"][0]["branch"] == "factory/r1"
-    assert br["branches"][0]["ahead"] == 1 and br["branches"][0]["specs"] == ["specs/001-x"]
+    r1 = next(b for b in br["branches"] if b["name"] == "factory/r1")
+    assert br["default"] == "main" and r1["state"] == "review"  # finished, not merged
+    assert r1["ahead"] == 1 and r1["specs"] == ["specs/001-x"] and "files" not in r1
 
     db.insert_run("rt1", "ap1", "feature", {"request": "x"}, {})
     db.upsert_step("rt1", "plan", name="Piano", type="llm", status="done")

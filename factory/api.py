@@ -31,7 +31,7 @@ from .db import DB
 from .events import EventBus
 from .notify import Messenger
 from .pipeline import list_pipelines, load_pipeline
-from .runner import Runner
+from .runner import BranchLimit, Runner
 from .sandbox import docker_available
 from .skills import SkillRegistry
 
@@ -154,6 +154,7 @@ class RunIn(BaseModel):
     inputs: dict[str, Any] = {}
     limits: dict[str, Any] = {}
     simulate: bool = False
+    allow_extra_branch: bool = False  # start even with the project's open-branch limit reached
 
 
 class DecisionIn(BaseModel):
@@ -428,10 +429,63 @@ def runs(limit: int = 100, project_id: str | None = None) -> list[dict]:
 @app.post("/api/runs")
 async def create_run(body: RunIn) -> dict:
     try:
-        rid = await S.runner.start(body.project_id, body.pipeline, body.inputs, body.limits, body.simulate)
+        rid = await S.runner.start(body.project_id, body.pipeline, body.inputs, body.limits, body.simulate,
+                                   allow_extra_branch=body.allow_extra_branch)
+    except BranchLimit as e:
+        raise HTTPException(409, {"code": "branch_limit", "message": str(e)})
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(400, str(e))
     return {"id": rid}
+
+
+class BranchDeleteIn(BaseModel):
+    names: list[str]
+    remote: bool = False
+
+
+@app.get("/api/projects/{pid}/branches")
+async def project_branches(pid: str) -> dict:
+    from . import branches as B
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    return await B.overview(S.db, proj)
+
+
+@app.post("/api/projects/{pid}/branches/refresh")
+async def project_branches_refresh(pid: str) -> dict:
+    """A job: git fetch --prune from origin, then the pull request state of each factory branch from GitHub."""
+    from . import branches as B
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+
+    async def work(job: Any) -> dict:
+        job.step("git fetch --prune origin")
+        try:
+            await B.fetch(proj)
+        except ValueError as e:  # no origin: only the local view
+            job.log(str(e))
+        job.step("stato delle pull request su GitHub")
+        n = await B.refresh_prs(S.db, proj)
+        job.step(f"fatto: {n} pull request aggiornate")
+        return {"prs": n}
+    return S.jobs.start("branches", f"Branch · {proj['name']}", work, project_id=pid)
+
+
+@app.post("/api/projects/{pid}/branches/delete")
+async def project_branches_delete(pid: str, body: BranchDeleteIn) -> dict:
+    from . import branches as B
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    done, errors = [], []
+    for name in body.names[:100]:
+        try:
+            done.append(await B.delete(S.db, proj, name, remote=body.remote))
+        except (ValueError, RuntimeError) as e:
+            errors.append({"branch": name, "error": str(e)})
+    return {"deleted": done, "errors": errors}
 
 
 @app.get("/api/runs/{rid}")

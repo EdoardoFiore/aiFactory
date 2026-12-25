@@ -180,6 +180,7 @@ export interface AsstItem {
   kind?: "start_run" | "add_project" | "clone_repo" | "project_settings";
   title?: string;
   explanation?: string;
+  warning?: string;
   payload?: Json;
   status?: "pending" | "running" | "done" | "rejected" | "failed" | "answered" | "skipped";
   result?: Json;
@@ -446,13 +447,17 @@ async function req<T>(method: string, path: string, body?: unknown, text = false
   });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
+    let code = "";
     try {
       const j = await r.json();
-      msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+      if (j.detail && typeof j.detail === "object" && j.detail.message) {
+        msg = String(j.detail.message);
+        code = String(j.detail.code || "");
+      } else msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
     } catch {
       /* not json */
     }
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { code });
   }
   return (text ? r.text() : r.json()) as Promise<T>;
 }
@@ -481,6 +486,7 @@ export interface Followups {
   build_files: string[];
   preview: { status: "ready" | "failed" | "stopped"; url?: string; job_id?: string; until?: number; error?: string; command?: string; source?: string } | null;
   preview_plan: PreviewPlan | null;
+  branch?: { state: string; overlaps: { branch: string; files: string[]; count: number }[]; behind?: number; open: number; limit: number } | null;
 }
 
 export interface PreviewPlan {
@@ -523,8 +529,24 @@ export const api = {
   artifact: (id: string, name: string) =>
     req<string>("GET", `/api/runs/${id}/artifacts/${encodeURIComponent(name)}`, undefined, true),
   createDemo: () => req<Project>("POST", "/api/demo"),
-  startRun: (body: { project_id: string | null; pipeline: string; inputs: Json; limits: Json; simulate?: boolean }) =>
-    req<{ id: string }>("POST", "/api/runs", body),
+  /** Starts a run; past the project's open-branch limit it asks once whether to start anyway. */
+  startRun: async (body: { project_id: string | null; pipeline: string; inputs: Json; limits: Json; simulate?: boolean }) => {
+    try {
+      return await req<{ id: string }>("POST", "/api/runs", body);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "branch_limit") throw e;
+      if (!confirm(`${(e as Error).message}\n\nAvviare comunque un altro branch?`)) throw new Error("Avvio annullato: troppi branch aperti");
+      return await req<{ id: string }>("POST", "/api/runs", { ...body, allow_extra_branch: true });
+    }
+  },
+  branches: (pid: string) => req<BranchOverview>("GET", `/api/projects/${pid}/branches`),
+  refreshBranches: (pid: string) => req<Job>("POST", `/api/projects/${pid}/branches/refresh`),
+  deleteBranches: (pid: string, names: string[], remote: boolean) =>
+    req<{ deleted: { deleted: string; restore: string; remote_deleted?: boolean; remote_error?: string }[]; errors: { branch: string; error: string }[] }>(
+      "POST",
+      `/api/projects/${pid}/branches/delete`,
+      { names, remote },
+    ),
   cancel: (id: string) => req<Json>("POST", `/api/runs/${id}/cancel`),
   resume: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/resume`, { limits }),
   rerun: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/rerun`, { limits }),
@@ -620,4 +642,41 @@ export function duration(a: number | null, b: number | null): string {
   if (s < 60) return `${s.toFixed(0)}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, "0")}s`;
   return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+}
+
+export interface BranchInfo {
+  name: string;
+  sha: string;
+  date: number;
+  author: string;
+  subject: string;
+  factory: boolean;
+  default: boolean;
+  on_origin: boolean;
+  checked_out: boolean;
+  state: "default" | "working" | "review" | "pr" | "merged" | "superseded" | "unfinished" | "stale" | "other";
+  action?: "delete" | "decide" | "merge" | "pr" | null;
+  ahead?: number;
+  behind?: number;
+  in_default?: "merged" | "squash" | null;
+  parent?: string;
+  parent_ahead?: number;
+  parent_behind?: number;
+  run?: { id: string; pipeline: string; status: string; title: string; cost_usd: number; created_at: number };
+  pr?: { number: number; url: string; state: string; draft: boolean; merged: boolean };
+  resumed_by?: string;
+  files?: string[];
+  files_count?: number;
+  age_days?: number | null;
+  notes?: string[];
+  overlaps?: { branch: string; files: string[]; count: number }[];
+}
+
+export interface BranchOverview {
+  git: boolean;
+  default?: string;
+  rules?: { max_open: number; stale_days: number; stale_behind: number; block_over_max: boolean };
+  branches: BranchInfo[];
+  warnings: string[];
+  counts?: { open: number; cleanup: number; total: number };
 }

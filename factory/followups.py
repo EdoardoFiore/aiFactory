@@ -258,6 +258,19 @@ class Followups:
         if prev and prev.get("status") == "ready" and self.previews and \
                 not any(j["id"] == prev.get("job_id") for j in self.previews.active()):
             prev = {**prev, "status": "stopped"}  # the server restarted, or the job was stopped
-        return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"),
+        branch = None
+        run = self.db.get_run(rid)
+        proj = self.db.get_project((run or {}).get("project_id") or "")
+        if run and proj and run.get("branch") and d.get("commits"):
+            try:
+                from .branches import overview
+                ov = await overview(self.db, proj)
+                me = next((b for b in ov["branches"] if b["name"] == run["branch"]), None)
+                if me:
+                    branch = {"state": me.get("state"), "overlaps": me.get("overlaps") or [], "behind": me.get("behind"),
+                              "open": ov["counts"]["open"], "limit": ov["rules"]["max_open"]}
+            except Exception:  # the overview is a hint: never break the after-run panel
+                branch = None
+        return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"), "branch": branch,
                 "build_files": d.get("build_files") or [], "preview": prev,
                 "preview_plan": await self.preview_plan(rid) if d.get("commits") else None}

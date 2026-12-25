@@ -6,6 +6,7 @@ import { ImportProject } from "./ImportProject";
 import { JobCard } from "../components/Jobs";
 import { QuickFeature } from "../components/QuickFeature";
 import { useJobs } from "../hooks";
+import { Branches } from "../components/Branches";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -32,6 +33,7 @@ export function ProjectsView(props: {
   onFeatureMore: (pid: string, inputs: Json) => void;
 }) {
   const [sel, setSel] = useState<string | null>(null);
+  const [ptab, setPtab] = useState<"settings" | "branches">(location.hash.endsWith("/branches") ? "branches" : "settings");
   const [settings, setSettings] = useState<Json>({});
   const [det, setDet] = useState<Detection | null>(null);
   const [detAsked, setDetAsked] = useState(false); // shown even when nothing differs: the user asked
@@ -91,12 +93,32 @@ export function ProjectsView(props: {
           }}
         />
       </Pane>
-      <Pane title={p ? `Impostazioni · ${p.name}` : "Impostazioni"} className="area-right">
+      <Pane
+        title={p ? `${ptab === "branches" ? "Branch" : "Impostazioni"} · ${p.name}` : "Impostazioni"}
+        className="area-right"
+        right={
+          p ? (
+            <span className="tabs-mini" role="tablist">
+              {(
+                [
+                  ["settings", "Impostazioni"],
+                  ["branches", "Branch"],
+                ] as const
+              ).map(([k, l]) => (
+                <button key={k} role="tab" aria-selected={ptab === k} className={`linklike small ${ptab === k ? "on" : ""}`} onClick={() => setPtab(k)}>
+                  {l}
+                </button>
+              ))}
+            </span>
+          ) : undefined
+        }
+      >
+        {p && ptab === "branches" && <Branches project={p} notify={props.notify} openRun={props.onStarted} />}
         {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
-        {p && (
+        {p && ptab === "settings" && (
           <QuickFeature project={p} notify={props.notify} onStarted={props.onStarted} onMore={(inputs) => props.onFeatureMore(p.id, inputs)} />
         )}
-        {p && (
+        {p && ptab === "settings" && (
           <form
             className="form"
             onSubmit={async (e) => {

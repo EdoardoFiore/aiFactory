@@ -355,6 +355,7 @@ function Proposal(props: {
         </span>
       </div>
       {it.explanation && <Markdown text={it.explanation} />}
+      {it.warning && <div className="warn small">⚠ {it.warning}</div>}
 
       <fieldset className="card__fields" disabled={!pending || props.busy}>
         {it.kind === "start_run" && (

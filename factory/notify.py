@@ -723,6 +723,8 @@ class Messenger:
                 lines.append(f"• {html.escape(k)}: {html.escape(str(v)[:300])}")
         else:
             lines.append(f"<pre>{html.escape(json.dumps(p, ensure_ascii=False)[:1200])}</pre>")
+        if card.get("warning"):
+            lines.append(f"⚠ {html.escape(card['warning'])}")
         return "\n".join(lines)[:4000]
 
     async def _asst_update(self, sid: str) -> None:

@@ -86,3 +86,9 @@ voice:                       # Telegram voice messages, transcribed by the trans
 
 digest:
   max_usd: 0.03              # cap for the optional model summary of the daily digest
+
+branches:                    # keep each project's factory branches few (Progetti → Branch)
+  max_open_per_project: 6    # open = not merged yet; a new write run past this asks to start anyway
+  block_over_max: true       # false: only warn
+  stale_days: 21             # a branch with no commit for this long is flagged
+  stale_behind: 50           # ...or this many commits behind the default branch

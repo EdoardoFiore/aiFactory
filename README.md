@@ -197,6 +197,35 @@ network; only URLs from the question or from search results are opened. Searches
 tokens and count against the run's web limits; every search and page is a run event and is listed in
 the report. The sandbox stays without network.
 
+### Branches: see what is open, keep it tidy
+
+Every run that writes code works on its own branch `factory/<run>`, started from the default branch
+(or from the branch it continues, with `quick`'s `previous` or a feature's `base`). Nothing is merged
+automatically: a branch ends up in the default branch through its pull request.
+
+**4 Progetti → Branch** shows the project's branches as a tree from the default branch. For each
+branch you see:
+- its state: in lavorazione, PR aperta, da rivedere, non concluso, fermo, unito, sostituito, non della
+  fabbrica;
+- commits ahead and behind, the run that made it, its PR, the files it changed.
+
+A merge, a fast-forward or a squash merge all count as merged: a virtual merge checks whether
+merging the branch would still change anything. «Aggiorna da origin» runs `git fetch --prune` and
+asks GitHub for each PR's state. «Ripulisci» deletes the merged and superseded factory branches
+locally, and on origin only if you say so; each deletion reports the command that restores it.
+
+The development phases keep the count low:
+- a write run with the project at `branches.max_open_per_project` (default 6) open factory branches
+  asks to start anyway, in the panel and on the assistant's card;
+- a run that ends with no commit of its own removes its empty branch;
+- branches touching the same files as another open branch are flagged, both in the tree and after
+  the run;
+- branches far behind or idle for `stale_days` are marked «fermo»;
+- the assistant checks the branches before proposing a write run, and prefers continuing an open
+  branch to starting a parallel one on the same area.
+
+Branches not made by the factory are shown and never touched.
+
 ### Try the result: product preview
 
 «▶ Anteprima» (after a run with commits, on the project page, or the Telegram button) starts the

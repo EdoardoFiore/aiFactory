@@ -93,6 +93,17 @@ export function AfterRun(props: { runId: string; reloadKey: unknown; notify: (ms
           )}
         </div>
       )}
+      {f.branch && (f.branch.overlaps.length > 0 || f.branch.open > f.branch.limit) && (
+        <div className="afterrun__row warn small">
+          {f.branch.overlaps.length > 0 && (
+            <span>
+              ⚠ Questo branch modifica gli stessi file di {f.branch.overlaps.map((o) => `${o.branch} (${o.files.slice(0, 3).join(", ")})`).join("; ")}: unisci
+              uno dei due prima, poi aggiorna l'altro.{" "}
+            </span>
+          )}
+          {f.branch.open > f.branch.limit && <span>{f.branch.open} branch aperti nel progetto (limite {f.branch.limit}): vedi Progetti → Branch.</span>}
+        </div>
+      )}
       {pr.available && pr.body && (
         <details className="small">
           <summary className="dim">descrizione della PR</summary>

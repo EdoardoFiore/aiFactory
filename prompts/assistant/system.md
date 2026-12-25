@@ -69,6 +69,15 @@ Pipelines of this panel (name — what it is for — inputs):
 4. Propose the run with sensible inputs: `approve_plan: true` for anything non-trivial, `xl: true` only for large cross-cutting work, `web: true` unless the user says otherwise.
 5. After a run starts, say where to follow it (tab Run) and what decision the user will be asked to make.
 
+## Branches: keep them few
+Every run that writes code makes its own branch `factory/<run>`, merged only through a pull request.
+Before proposing such a run (feature, quick) call `project_branches` and say what you see when it matters:
+finished branches waiting for a PR or a merge (suggest `propose_pr` first), open branches touching the
+same files as the new request (suggest finishing that one first, or continuing it with `quick` and
+`previous` instead of opening a parallel branch), the open-branch limit reached. Prefer continuing an
+open branch to starting a parallel one on the same area. Never suggest deleting a branch with unmerged
+work without saying what would be lost.
+
 ## Rules
 - One proposal or one question per turn; stop after it.
 - Use only ids you got from tools (project ids, connection ids, pipeline names).

@@ -276,7 +276,9 @@ async def test_quick_change_commits_on_its_branch(sample_repo):
     db, rid, run = await run_pipeline("quick", sample_repo, {"request": "Rename the users table in the query"})
     assert run["status"] == "done", run["error"]
     steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
-    assert steps["review"] in ("done", "skipped") and run["branch"] == f"factory/{rid}"
+    assert steps["review"] in ("done", "skipped")
+    # with a commit the branch stays; the mock may change nothing, and then the empty branch is removed
+    assert run["branch"] == (f"factory/{rid}" if steps["review"] == "done" else None)
     report = (C.DATA_DIR / "runs" / rid / "REPORT.md").read_text()
     assert "Modifica rapida" in report
 

@@ -658,3 +658,28 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .tabs-mini .linklike.on { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .howto__steps { margin: 0.3rem 0 0.8rem 1.2rem; padding: 0; }
 .howto__steps li { margin: 0.25rem 0; }
+
+/* Progetti → Branch: tree of the project's branches */
+.branches__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem; align-items: center; margin-bottom: 0.5rem; }
+.branches__warn { margin: 0 0 0.5rem; padding: 0; list-style: none; }
+.branches__tree { font-size: 0.92em; }
+.br__line { display: flex; gap: 0.5rem; align-items: baseline; padding: 0.12rem 0.2rem; cursor: pointer; white-space: nowrap; }
+.br__line:hover { background: var(--rule-soft); }
+.br__lane { font-family: var(--mono, monospace); color: var(--muted); white-space: pre; }
+.br__name { flex: 0 0 auto; }
+.br__title { overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 4rem; }
+.br__age { flex: 0 0 auto; }
+.br__ab { flex: 0 0 auto; font-family: var(--mono, monospace); }
+.br__note { margin-left: 2.2rem; }
+.br__detail { margin: 0.15rem 0 0.5rem 2.2rem; padding: 0.4rem 0.6rem; border-left: 2px solid var(--rule-soft); }
+.br--main .br__name { font-weight: bold; }
+.st { border: 1px solid currentColor; border-radius: 3px; padding: 0 0.3rem; font-size: 0.82em; flex: 0 0 auto; }
+.st--main { color: var(--text); }
+.st--work { color: #6cb6ff; }
+.st--pr { color: #c297ff; }
+.st--review { color: #e3b341; }
+.st--stale { color: #d29922; }
+.st--bad { color: #f47067; }
+.st--done { color: var(--muted); }
+.st--other { color: var(--muted); border-style: dashed; }
+.branches__help { margin-top: 0.8rem; }

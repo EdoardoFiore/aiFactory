@@ -257,7 +257,8 @@ async def find_pr(owner: str, repo: str, branch: str) -> dict[str, Any] | None:
     if r.status_code != 200 or not r.json():
         return None
     j = r.json()[0]
-    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft"))}
+    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft")),
+            "merged": bool(j.get("merged_at"))}
 
 
 async def create_pr(owner: str, repo: str, head: str, base: str, title: str, body: str,
@@ -277,7 +278,8 @@ async def create_pr(owner: str, repo: str, head: str, base: str, title: str, bod
             pass
         raise RuntimeError(f"GitHub ha rifiutato la PR ({r.status_code}): {msg.strip()[:300]}")
     j = r.json()
-    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft"))}
+    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft")),
+            "merged": bool(j.get("merged_at"))}
 
 
 async def push_branch(path: Path, url: str, branch: str, on_line: Any = None) -> None:

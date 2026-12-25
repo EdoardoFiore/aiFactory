@@ -23,13 +23,30 @@ async def test_run_workspace_is_removed_when_the_run_ends(sample_repo):
     assert _worktrees(sample_repo) == [str(sample_repo.resolve())]
 
 
-async def test_stopped_code_run_keeps_its_work_on_the_branch(sample_repo):
+async def test_stopped_code_run_without_work_leaves_no_branch(sample_repo):
     db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x"}, approve=False)
     assert run["status"] == "failed"
     assert not (C.DATA_DIR / "workspaces" / rid).exists()
     branches = subprocess.run(["git", "branch", "--list", f"factory/{rid}"], cwd=sample_repo,
                               capture_output=True, text=True).stdout
-    assert f"factory/{rid}" in branches  # the branch (the deliverable) stays
+    assert branches.strip() == "" and run["branch"] is None  # stopped at the plan: nothing to keep
+
+
+async def test_stopped_code_run_keeps_its_work_on_the_branch(sample_repo, monkeypatch):
+    """Work not committed yet when a run stops is committed on its branch, which then stays."""
+    from factory import janitor as J
+    real = J.release_workspace
+
+    async def with_changes(ws, source, branch, note):
+        (Path(ws) / "half_done.py").write_text("x = 1\n")
+        return await real(ws, source, branch, note)
+
+    monkeypatch.setattr(J, "release_workspace", with_changes)
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x"}, approve=False)
+    assert run["status"] == "failed" and run["branch"] == f"factory/{rid}"
+    files = subprocess.run(["git", "show", "--name-only", "--format=", f"factory/{rid}"], cwd=sample_repo,
+                           capture_output=True, text=True).stdout
+    assert "half_done.py" in files
 
 
 async def test_cancel_kills_the_whole_process_tree(tmp_path):

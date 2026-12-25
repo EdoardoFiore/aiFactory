@@ -32,6 +32,10 @@ RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searc
                   "max_http_calls", "output_style")
 
 
+class BranchLimit(ValueError):
+    """Too many open factory branches in the project: finish or close some, or start anyway."""
+
+
 class Runner:
     def __init__(self, db: DB, bus: EventBus, skills: SkillRegistry):
         self.db = db
@@ -103,11 +107,16 @@ class Runner:
 
     async def start(self, project_id: str | None, pipeline_name: str, inputs: dict[str, Any],
                     limit_overrides: dict[str, Any] | None = None, simulate: bool = False,
-                    resume_from: str | None = None) -> str:
+                    resume_from: str | None = None, allow_extra_branch: bool = False) -> str:
         pipeline = load_pipeline(pipeline_name)
         project = self.db.get_project(project_id) if project_id else None
         if pipeline.get("needs_project", True) and not project:
             raise ValueError(f"pipeline {pipeline_name} needs a project")
+        if not (allow_extra_branch or resume_from):
+            from .branches import guard
+            g = await guard(self.db, project, pipeline)
+            if not g["ok"]:
+                raise BranchLimit(g["message"])
         clean = validate_inputs(pipeline, inputs or {})
         overrides = {k: v for k, v in (limit_overrides or {}).items() if k != "mock"}
         if overrides.get("output_style") not in (None, "", *OUTPUT_STYLES):
@@ -180,6 +189,13 @@ class Runner:
                     if sha:
                         self.bus.publish(rid, "log", None, message=f"lavoro non concluso salvato sul branch "
                                          f"{w['branch']} (commit {sha[:10]})")
+                    elif w.get("source") and w.get("branch"):
+                        # nothing of its own on the branch: it would only add to the list
+                        from .branches import drop_if_empty
+                        if await asyncio.shield(drop_if_empty(Path(w["source"]), w["branch"], w.get("base_commit"))):
+                            self.db.update_run(rid, branch=None)
+                            self.bus.publish(rid, "log", None, message=f"branch {w['branch']} rimosso: nessun "
+                                             "commit da conservare")
                 except Exception as e:  # cleanup must not hide the run's own outcome
                     self.bus.publish(rid, "warning", None, message=f"workspace cleanup: {e}")
             for key in [k for k in self.approvals if k[0] == rid]:
