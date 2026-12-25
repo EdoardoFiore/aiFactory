@@ -339,6 +339,8 @@ export interface Prefs {
     events: Record<string, boolean>;
     include_details: boolean;
     skip_mock: boolean;
+    live: boolean;
+    quiet_when_panel: boolean;
   };
   telegram: { enabled: boolean; chats: { id: number; title: string; added_at: number }[] };
   discord: { enabled: boolean };
@@ -458,6 +460,7 @@ export const api = {
   rerun: (id: string, limits: Json = {}) => req<{ id: string }>("POST", `/api/runs/${id}/rerun`, { limits }),
   decide: (id: string, step_id: string, decision: "approve" | "reject", note?: string) =>
     req<Json>("POST", `/api/runs/${id}/decide`, { step_id, decision, note }),
+  presence: () => req<Json>("POST", "/api/presence"),
   answer: (id: string, step_id: string, answers: Record<string, Answer>, stop: boolean, note?: string) =>
     req<Json>("POST", `/api/runs/${id}/answer`, { step_id, answers, stop, note }),
   config: (name: string) => req<{ yaml: string; data: Json }>("GET", `/api/config/${name}`),

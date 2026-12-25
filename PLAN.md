@@ -192,7 +192,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.10 | fatto | Interviste: step `ask` (domande a turni dell'AI, risposte dal pannello o dalla CLI, persistenti e riusate nella ripresa), skill `spec-kit` e template pinnati (§11) |
 | F1.11 | fatto | Progetto da zero (`new-project`): intervista, discovery sul web, opzioni e scelta dello stack, spec + constitution + ADR, `git init` locale registrato, repo GitHub opzionale con conferma, prima feature in un run separato (§11) |
 | F1.12 | fatto | Feature spec-driven (clarify → specify → plan con `covers` → trace → build → converge nell'aggregatore → `specs/NNN-slug/` nel branch), onboarding che propone la constitution (§11) |
-| F1.13 | da fare | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, risposte alle domande `ask` con bottoni, domande e approvazioni chiuse ovunque, niente doppioni (§11) |
+| F1.13 | fatto | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande `ask` con bottoni e risposte testuali, approvazioni e domande chiuse in place ovunque, deduplica, silenzioso col pannello in uso (§11) |
 | F1.14 | da fare | Assistente operativo da Telegram (Sonnet): domande sullo stato, verifiche e report, avvio di pipeline con conferma, digest programmati (§11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |

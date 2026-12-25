@@ -54,6 +54,8 @@ DEFAULT_PREFS: dict[str, Any] = {
                    "cancelled": False, "budget_warning": True},
         "include_details": True,
         "skip_mock": False,
+        "live": True,              # Telegram: one live message per run, edited, instead of one per event
+        "quiet_when_panel": True,  # Telegram: no sound while the panel is open and in use
     },
     "telegram": {"enabled": False, "chats": []},
     "discord": {"enabled": False},

@@ -1,8 +1,12 @@
-"""Messaging: run notifications and remote approvals.
+"""Messaging: run notifications, remote approvals and answers to interview questions.
 
-Telegram is two-way: notifications, Approve/Reject buttons, and commands. It uses long polling,
-so no public URL is needed. Only chats paired with a one-time code from the UI may give commands.
-Discord is one-way, through a channel webhook.
+Telegram is two-way and shows the same objects as the panel, not a second stream of messages:
+- one live message per run and chat, edited as the run goes (silent), replaced by one final message;
+- a new message only when something needs the human (approval, questions, budget pause); it is
+  edited in place when the decision is taken, here or in the panel;
+- every action message is sent once (deduplicated), silently while the panel is open and in use.
+Telegram uses long polling, so no public URL is needed. Only chats paired with a one-time code from
+the UI may give commands or answers. Discord is one-way, through a channel webhook.
 """
 from __future__ import annotations
 
@@ -34,16 +38,20 @@ log = logging.getLogger("factory.notify")
 TG_API = "https://api.telegram.org/bot"
 PAIR_TTL = 600
 PAIR_MAX_ATTEMPTS = 5
+CARD_EDIT_GAP = 4.0      # seconds between two edits of a run's live message
+PANEL_ACTIVE_S = 90      # the panel counts as in use this long after its last heartbeat
+FINAL = ("done", "failed", "budget_exceeded", "cancelled", "interrupted")
 
 HELP = (
     "<b>aiFactory</b>\n"
     "/status: run attivi e spesa di oggi\n"
     "/runs: ultimi run\n"
-    "/pending: decisioni in attesa\n"
+    "/pending: decisioni e domande in attesa\n"
     "/approve &lt;run&gt; [nota]: approva\n"
     "/reject &lt;run&gt; [nota]: rifiuta\n"
     "/stop &lt;run&gt;: ferma un run\n"
-    "&lt;run&gt; può essere la parte finale dell'id, es. 9aaa"
+    "&lt;run&gt; può essere la parte finale dell'id, es. 9aaa\n"
+    "Alle domande degli agenti rispondi con i pulsanti o rispondendo al messaggio."
 )
 
 
@@ -54,6 +62,31 @@ class Note:
     detail: str = ""
     run_id: str | None = None
     approval: tuple[str, str] | None = None  # (run_id, step_id) → buttons
+    telegram: bool = True   # False: Discord only (Telegram shows it in the run's live message)
+    primary: bool = False   # Telegram: only the first paired chat (where actions are taken)
+
+
+@dataclass
+class Card:
+    """A run's live message in one chat."""
+    message_id: int
+    text: str = ""
+    at: float = 0.0
+
+
+@dataclass
+class Asking:
+    """A round of interview questions being answered in a Telegram chat, one question at a time."""
+    run_id: str
+    step_id: str
+    chat_id: int
+    message_id: int
+    questions: list[dict]
+    title: str = ""
+    index: int = 0
+    answers: dict[str, Any] = field(default_factory=dict)
+    selected: list[str] = field(default_factory=list)  # multi-choice: options ticked so far
+    key: str = field(default_factory=lambda: secrets.token_urlsafe(6))
 
 
 def _usd(v: float | None) -> str:
@@ -68,7 +101,13 @@ class Messenger:
         self._poll_task: asyncio.Task | None = None
         self._poll_token: str | None = None
         self._buttons: dict[str, tuple[str, str]] = {}
-        self._sent_approvals: dict[tuple[str, str], list[tuple[int, int]]] = {}
+        self._sent_approvals: dict[tuple[str, str], list[tuple[int, int, str]]] = {}
+        self._cards: dict[str, dict[int, Card]] = {}
+        self._card_dirty: set[str] = set()
+        self._card_lock: dict[str, asyncio.Lock] = {}
+        self._asking: dict[str, Asking] = {}          # key → state
+        self._sent_keys: set[tuple] = set()
+        self.panel_seen = 0.0
         self.pair_code: str | None = None
         self.pair_expires = 0.0
         self.pair_attempts = 0
@@ -140,9 +179,15 @@ class Messenger:
                     continue
                 if note:
                     self._spawn(self.send(note))
-                if e["kind"] == "approval" and e["data"].get("status") in ("approve", "reject", "expired"):
-                    self._spawn(self._close_buttons(e["run_id"], e["step_id"], e["data"]["status"],
-                                                    e["data"].get("note")))
+                kind, st = e["kind"], e["data"].get("status")
+                if kind == "approval" and st in ("approve", "reject", "expired"):
+                    self._spawn(self._close_buttons(e["run_id"], e["step_id"], st, e["data"].get("note")))
+                if kind == "questions" and st == "pending":
+                    self._spawn(self._tg_questions(e["run_id"], e["step_id"]))
+                if kind == "questions" and st in ("answered", "expired"):
+                    self._spawn(self._close_questions(e["run_id"], e["step_id"], st, e["data"].get("via")))
+                if e.get("run_id") and kind in ("run", "step", "approval", "questions"):
+                    self._spawn(self._card_event(e["run_id"], kind, st))
         finally:
             self.bus.unsubscribe(q)
 
@@ -169,34 +214,41 @@ class Messenger:
         if run and prefs["notify"]["skip_mock"] and self._is_mock_run(rid):
             return None
         details = prefs["notify"]["include_details"]
+        live = bool(prefs["notify"].get("live", True))
         if kind == "run":
             st = d.get("status")
             spent = f"spesa {_usd(d.get('spent'))}" if d.get("spent") is not None else ""
             if st == "running" and ev.get("started") and run and not run.get("finished_at") \
                     and abs((run.get("started_at") or 0) - e["ts"]) < 5:
-                return Note(f"▶ Avviato: {label}", run_id=rid)
+                return Note(f"▶ Avviato: {label}", run_id=rid, telegram=not live)
             if st == "done" and ev.get("done"):
-                return Note(f"✅ Completato: {label}", [spent], run_id=rid)
+                return Note(f"✅ Completato: {label}", [spent], run_id=rid, telegram=not live)
             if st in ("failed", "budget_exceeded", "interrupted") and ev.get("failed"):
                 why = "budget superato" if st == "budget_exceeded" else "fallito"
                 return Note(f"❌ {why.capitalize()}: {label}", [spent],
-                            detail=(d.get("error") or "")[:800] if details else "", run_id=rid)
+                            detail=(d.get("error") or "")[:800] if details else "", run_id=rid, telegram=not live)
             if st == "cancelled" and ev.get("cancelled"):
-                return Note(f"■ Fermato: {label}", [spent], run_id=rid)
+                return Note(f"■ Fermato: {label}", [spent], run_id=rid, telegram=not live)
             return None
         if kind == "questions" and d.get("status") == "pending" and ev.get("questions", True):
+            # Telegram gets the questions themselves, with buttons (_tg_questions); Discord a pointer
             row = next((a for a in self.db.approvals(rid) if a["step_id"] == e["step_id"]), None)
             qs = ((row or {}).get("payload") or {}).get("questions") or []
             detail = "\n".join(f"{i}. {q['question']}" for i, q in enumerate(qs, 1))[:1500] if details else ""
-            return Note(f"❓ Domande in attesa: {label}", [d.get("message") or "", "Rispondi dal pannello."],
-                        detail=detail, run_id=rid)
+            return Note(f"❓ Domande in attesa: {label}", [d.get("message") or "", "Rispondi dal pannello o da Telegram."],
+                        detail=detail, run_id=rid, telegram=False)
         if kind == "approval" and d.get("status") == "pending" and ev.get("approval"):
             budget = e["step_id"] == "budget"
             if budget and not ev.get("budget_warning"):
                 return None
+            row = next((a for a in self.db.approvals(rid) if a["step_id"] == e["step_id"]), None)
+            once = (rid, e["step_id"], "approval", (row or {}).get("created_at"))
+            if once in self._sent_keys:
+                return None
+            self._sent_keys.add(once)
             title = ("💰 Soglia di spesa raggiunta" if budget else "⏸ Serve una decisione") + f": {label}"
             return Note(title, [f"step {e['step_id']}"], detail=(d.get("message") or "")[:1500] if details else "",
-                        run_id=rid, approval=(rid, e["step_id"]))
+                        run_id=rid, approval=(rid, e["step_id"]), primary=True)
         return None
 
     def _is_mock_run(self, rid: str) -> bool:
@@ -212,8 +264,9 @@ class Messenger:
         results: dict[str, Any] = {}
         async with self._send_lock:
             token = os.environ.get("TELEGRAM_BOT_TOKEN")
-            if prefs["telegram"]["enabled"] and token:
-                for chat in prefs["telegram"]["chats"]:
+            if prefs["telegram"]["enabled"] and token and note.telegram:
+                chats = prefs["telegram"]["chats"][:1] if note.primary else prefs["telegram"]["chats"]
+                for chat in chats:
                     results[f"telegram:{chat['id']}"] = await self._tg_note(token, chat["id"], note)
             hook = os.environ.get("DISCORD_WEBHOOK_URL")
             if prefs["discord"]["enabled"] and hook:
@@ -241,7 +294,7 @@ class Messenger:
 
     async def _tg_note(self, token: str, chat_id: int, note: Note) -> bool:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": self._tg_text(note), "parse_mode": "HTML",
-                                   "disable_web_page_preview": True}
+                                   "disable_web_page_preview": True, "disable_notification": self._quiet()}
         if note.approval:
             key = secrets.token_urlsafe(6)
             self._buttons[key] = note.approval
@@ -251,21 +304,255 @@ class Messenger:
             ]]}
         res = await self._tg(token, "sendMessage", **payload)
         if res.get("ok") and note.approval:
-            self._sent_approvals.setdefault(note.approval, []).append((chat_id, res["result"]["message_id"]))
+            self._sent_approvals.setdefault(note.approval, []).append(
+                (chat_id, res["result"]["message_id"], payload["text"]))
         return bool(res.get("ok"))
 
     async def _close_buttons(self, rid: str, sid: str, decision: str, note: str | None) -> None:
+        """The decision was taken (here, in the panel, or the run ended): the message says so, in place."""
         token = os.environ.get("TELEGRAM_BOT_TOKEN")
         sent = self._sent_approvals.pop((rid, sid), [])
         self._buttons = {k: v for k, v in self._buttons.items() if v != (rid, sid)}
         if not token:
             return
         label = {"approve": "✅ approvato", "reject": "✖ rifiutato"}.get(decision, "⌛ scaduto (run terminato)")
-        for chat_id, mid in sent:
-            await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=mid,
-                           reply_markup={"inline_keyboard": []})
-            await self._tg(token, "sendMessage", chat_id=chat_id, reply_to_message_id=mid,
-                           text=f"{label}" + (f": {note}" if note else ""))
+        for chat_id, mid, text in sent:
+            await self._tg(token, "editMessageText", chat_id=chat_id, message_id=mid, parse_mode="HTML",
+                           disable_web_page_preview=True, reply_markup={"inline_keyboard": []},
+                           text=(text + f"\n\n<b>{label}</b>" + (f": {html.escape(note)}" if note else ""))[:4000])
+
+    # -- Telegram: the live message of a run ---------------------------------------------
+    def _quiet(self) -> bool:
+        """Panel open and in use: Telegram messages arrive without a sound."""
+        return bool(AS.load_prefs()["notify"].get("quiet_when_panel", True)) \
+            and time.time() - self.panel_seen < PANEL_ACTIVE_S
+
+    def panel_heartbeat(self) -> None:
+        self.panel_seen = time.time()
+
+    def _card_text(self, rid: str) -> tuple[str, str | None]:
+        """(text, final status or None) of a run's live message, from the database."""
+        label, run = self._run_label(rid)
+        if not run:
+            return "", None
+        st = run["status"]
+        steps = self.db.list_steps(rid)
+        done = sum(1 for x in steps if x["status"] in ("done", "reused", "skipped"))
+        icon = {"queued": "…", "running": "▶", "waiting": "⏸", "done": "✅", "failed": "❌",
+                "budget_exceeded": "💰", "cancelled": "■", "interrupted": "⚠"}.get(st, "·")
+        word = {"queued": "in coda", "running": "in corso", "waiting": "in attesa di te", "done": "completato",
+                "failed": "fallito", "budget_exceeded": "budget superato", "cancelled": "fermato",
+                "interrupted": "interrotto"}.get(st, st)
+        lines = [f"<b>{icon} {html.escape(label)}</b> · {word}"]
+        running = [x for x in steps if x["status"] in ("running", "waiting")]
+        if running and st not in FINAL:
+            cur = running[-1]
+            lines.append(f"passo: {html.escape(cur.get('name') or cur['step_id'])} · {done}/{len(steps)} completati")
+        else:
+            lines.append(f"{done}/{len(steps)} passi")
+        cap = (run.get("limits") or {}).get("max_usd")
+        start = run.get("started_at") or run.get("created_at")
+        took = int((run.get("finished_at") or time.time()) - start) if start else 0
+        lines.append(f"spesa {_usd(run.get('cost_usd'))}" + (f" / {_usd(cap)}" if cap else "")
+                     + f" · {took // 60}m {took % 60:02d}s")
+        pend = [a for a in self.db.approvals(rid) if a["status"] == "pending"]
+        if pend and st not in FINAL:
+            a = pend[0]
+            lines.append("⏸ " + ("domande in attesa: rispondi qui sotto o dal pannello" if a["kind"] == "questions"
+                                 else f"decisione in attesa ({html.escape(a['step_id'])})"))
+        if run.get("error") and st in FINAL:
+            lines.append(f"<pre>{html.escape(str(run['error'])[:600])}</pre>")
+        link = self._link(rid)
+        if link:
+            lines.append(html.escape(link))
+        return "\n".join(lines)[:4000], st if st in FINAL else None
+
+    async def _card_event(self, rid: str, kind: str, status: str | None) -> None:
+        prefs = AS.load_prefs()
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        if not (prefs["telegram"]["enabled"] and token and prefs["notify"].get("live", True)):
+            return
+        if prefs["notify"]["skip_mock"] and self._is_mock_run(rid):
+            return
+        lock = self._card_lock.setdefault(rid, asyncio.Lock())
+        async with lock:
+            if rid not in self._cards:
+                if kind != "run" or status in FINAL:
+                    return  # the card starts with the run; a run that ended before it had one needs none
+                text, _ = self._card_text(rid)
+                cards: dict[int, Card] = {}
+                for chat in prefs["telegram"]["chats"]:
+                    res = await self._tg(token, "sendMessage", chat_id=chat["id"], text=text, parse_mode="HTML",
+                                         disable_web_page_preview=True, disable_notification=True)
+                    if res.get("ok"):
+                        cards[chat["id"]] = Card(res["result"]["message_id"], text, time.time())
+                self._cards[rid] = cards
+                return
+        if kind == "run" and status in FINAL:
+            await self._card_final(rid, token)
+            return
+        if rid in self._card_dirty:
+            return
+        self._card_dirty.add(rid)
+        try:
+            last = max((c.at for c in self._cards.get(rid, {}).values()), default=0.0)
+            await asyncio.sleep(max(0.0, CARD_EDIT_GAP - (time.time() - last)))
+        finally:
+            self._card_dirty.discard(rid)
+        async with lock:
+            text, final = self._card_text(rid)
+            if final or rid not in self._cards:
+                return
+            for chat_id, card in self._cards[rid].items():
+                if text != card.text:
+                    await self._tg(token, "editMessageText", chat_id=chat_id, message_id=card.message_id,
+                                   text=text, parse_mode="HTML", disable_web_page_preview=True)
+                    card.text, card.at = text, time.time()
+
+    async def _card_final(self, rid: str, token: str) -> None:
+        """The run ended: its live message becomes one final message. A fresh message (with sound,
+        unless the panel is in use) when that outcome is on in the notification settings, else an edit."""
+        async with self._card_lock.setdefault(rid, asyncio.Lock()):
+            cards = self._cards.pop(rid, {})
+            text, final = self._card_text(rid)
+            ev = AS.load_prefs()["notify"]["events"]
+            loud = bool(final and ev.get({"done": "done", "cancelled": "cancelled"}.get(final, "failed")))
+            for chat_id, card in cards.items():
+                if loud:
+                    res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
+                                         disable_web_page_preview=True, disable_notification=self._quiet())
+                    if res.get("ok"):
+                        await self._tg(token, "deleteMessage", chat_id=chat_id, message_id=card.message_id)
+                        continue
+                await self._tg(token, "editMessageText", chat_id=chat_id, message_id=card.message_id, text=text,
+                               parse_mode="HTML", disable_web_page_preview=True)
+        self._card_lock.pop(rid, None)
+
+    # -- Telegram: interview questions -------------------------------------------------
+    def _asking_for(self, rid: str, sid: str) -> Asking | None:
+        return next((a for a in self._asking.values() if a.run_id == rid and a.step_id == sid), None)
+
+    async def _tg_questions(self, rid: str, sid: str) -> None:
+        prefs = AS.load_prefs()
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        if not (prefs["telegram"]["enabled"] and token and prefs["telegram"]["chats"]) \
+                or not prefs["notify"]["events"].get("questions", True):
+            return
+        if prefs["notify"]["skip_mock"] and self._is_mock_run(rid):
+            return
+        row = next((a for a in self.db.approvals(rid) if a["step_id"] == sid and a["status"] == "pending"), None)
+        payload = (row or {}).get("payload") or {}
+        once = (rid, sid, "questions", payload.get("round"), (row or {}).get("created_at"))
+        if not row or not payload.get("questions") or once in self._sent_keys or self._asking_for(rid, sid):
+            return
+        self._sent_keys.add(once)
+        label, _ = self._run_label(rid)
+        st = Asking(rid, sid, prefs["telegram"]["chats"][0]["id"], 0, payload["questions"],
+                    title=f"{payload.get('title') or 'Domande'} · {label} · turno {payload.get('round', 1)}")
+        text, markup = self._question_view(st)
+        res = await self._tg(token, "sendMessage", chat_id=st.chat_id, text=text, parse_mode="HTML",
+                             disable_web_page_preview=True, reply_markup=markup,
+                             disable_notification=self._quiet())
+        if res.get("ok"):
+            st.message_id = res["result"]["message_id"]
+            self._asking[st.key] = st
+
+    def _question_view(self, st: Asking) -> tuple[str, dict]:
+        q = st.questions[st.index]
+        head = f"❓ <b>{html.escape(st.title)}</b>\nDomanda {st.index + 1} di {len(st.questions)}"
+        lines = [head, "", f"<b>{html.escape(q['question'])}</b>"]
+        if q.get("why"):
+            lines.append(f"<i>{html.escape(q['why'])}</i>")
+        rows: list[list[dict]] = []
+        if q["type"] == "choice":
+            rows = [[{"text": ("⭐ " if o == q.get("recommended") else "") + o[:60], "callback_data": f"q:{st.key}:o{i}"}]
+                    for i, o in enumerate(q["options"])]
+            lines.append("\nScegli, oppure rispondi a questo messaggio con un testo.")
+        elif q["type"] == "multi":
+            rows = [[{"text": ("☑ " if o in st.selected else "☐ ") + ("⭐ " if o == q.get("recommended") else "") + o[:56],
+                      "callback_data": f"q:{st.key}:m{i}"}] for i, o in enumerate(q["options"])]
+            rows.append([{"text": "✓ Conferma la scelta", "callback_data": f"q:{st.key}:c"}])
+        else:
+            lines.append("\nRispondi a questo messaggio con la tua risposta"
+                         + (f" (consigliata: {html.escape(q['recommended'][:200])})." if q.get("recommended") else "."))
+        rows.append([{"text": "🤷 Decidi tu", "callback_data": f"q:{st.key}:d"},
+                     {"text": "⏹ Basta domande", "callback_data": f"q:{st.key}:s"}])
+        return "\n".join(lines)[:4000], {"inline_keyboard": rows}
+
+    async def _question_answered(self, token: str, st: Asking, value: Any, who: str, stop: bool = False) -> str:
+        """Record the answer to the current question and show the next one, or send the round."""
+        q = st.questions[st.index]
+        st.answers[q["id"]] = value
+        st.selected = []
+        st.index += 1
+        if stop or st.index >= len(st.questions):
+            self._asking.pop(st.key, None)
+            ok = self.runner.answer(st.run_id, st.step_id, st.answers, stop=stop, via=f"Telegram ({who})")
+            given = sum(1 for v in st.answers.values() if not (isinstance(v, dict) and v.get("delegated")))
+            text = (f"❓ <b>{html.escape(st.title)}</b>\n\n"
+                    + (f"✓ Risposte inviate: {given} tue, le altre decise dagli agenti"
+                       + (" · intervista chiusa" if stop else "") if ok else "⌛ Domande non più valide"))
+            await self._tg(token, "editMessageText", chat_id=st.chat_id, message_id=st.message_id, text=text,
+                           parse_mode="HTML", reply_markup={"inline_keyboard": []})
+            return "Inviate" if ok else "Non più valide"
+        text, markup = self._question_view(st)
+        await self._tg(token, "editMessageText", chat_id=st.chat_id, message_id=st.message_id, text=text,
+                       parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup)
+        return "Ok"
+
+    async def _close_questions(self, rid: str, sid: str, status: str, via: str | None) -> None:
+        st = self._asking_for(rid, sid)
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        if not st or not token:
+            return
+        self._asking.pop(st.key, None)
+        word = f"✓ risposte date da {html.escape(via or 'pannello')}" if status == "answered" else "⌛ scadute (run terminato)"
+        await self._tg(token, "editMessageText", chat_id=st.chat_id, message_id=st.message_id, parse_mode="HTML",
+                       text=f"❓ <b>{html.escape(st.title)}</b>\n\n{word}", reply_markup={"inline_keyboard": []})
+
+    async def _question_callback(self, token: str, chat_id: int, data: str, who: str) -> str:
+        _, key, action = (data.split(":", 2) + ["", ""])[:3]
+        st = self._asking.get(key)
+        if not st or st.chat_id != chat_id:
+            return "Domande non più valide"
+        q = st.questions[st.index]
+        if action == "d":
+            return await self._question_answered(token, st, {"delegated": True}, who)
+        if action == "s":
+            return await self._question_answered(token, st, {"delegated": True}, who, stop=True)
+        if action[:1] in ("o", "m") and action[1:].isdigit() and int(action[1:]) < len(q["options"]):
+            opt = q["options"][int(action[1:])]
+            if action[0] == "o":
+                return await self._question_answered(token, st, opt, who)
+            st.selected = [x for x in st.selected if x != opt] if opt in st.selected else [*st.selected, opt]
+            text, markup = self._question_view(st)
+            await self._tg(token, "editMessageReplyMarkup", chat_id=st.chat_id, message_id=st.message_id,
+                           reply_markup=markup)
+            return "Ok"
+        if action == "c":
+            return await self._question_answered(token, st, list(st.selected) or {"delegated": True}, who)
+        return "?"
+
+    async def _question_text(self, token: str, msg: dict) -> bool:
+        """A text reply to a question message (or plain text while a free-text question waits) answers it."""
+        chat_id = (msg.get("chat") or {}).get("id")
+        reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+        mine = [a for a in self._asking.values() if a.chat_id == chat_id]
+        st = next((a for a in mine if a.message_id == reply_to), None) if reply_to else None
+        if not st and not reply_to and len(mine) == 1 and mine[0].questions[mine[0].index]["type"] in ("text", "number"):
+            st = mine[0]
+        if not st:
+            return False
+        q = st.questions[st.index]
+        value: Any = (msg.get("text") or "").strip()[:4000]
+        if q["type"] == "number":
+            try:
+                value = float(value.replace(",", ".")) if "." in value or "," in value else int(value)
+            except ValueError:
+                pass  # kept as text: the interviewer reads it anyway
+        who = (msg.get("from") or {}).get("username") or "telegram"
+        await self._question_answered(token, st, value, who)
+        return True
 
     async def _poll(self, token: str) -> None:
         me = await self._tg(token, "getMe")
@@ -307,7 +594,10 @@ class Messenger:
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
-            if chat_id is not None and self._authorized(chat_id) and data[:2] in ("a:", "r:"):
+            if chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
+                who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
+                answer = await self._question_callback(token, chat_id, data, who)
+            elif chat_id is not None and self._authorized(chat_id) and data[:2] in ("a:", "r:"):
                 target = self._buttons.get(data[2:])
                 if target:
                     who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
@@ -323,7 +613,11 @@ class Messenger:
         text = (msg.get("text") or "").strip()
         chat = msg.get("chat") or {}
         chat_id = chat.get("id")
-        if chat_id is None or not text.startswith("/"):
+        if chat_id is None:
+            return
+        if not text.startswith("/"):
+            if text and self._authorized(chat_id):
+                await self._question_text(token, msg)
             return
         cmd, _, rest = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
@@ -354,6 +648,15 @@ class Messenger:
             for rid, sid in pend:
                 row = next((a for a in self.db.approvals(rid) if a["step_id"] == sid), None)
                 label, _ = self._run_label(rid)
+                if (row or {}).get("kind") == "questions":
+                    old = self._asking_for(rid, sid)
+                    if old:  # shown again at the bottom of the chat, from the question it had reached
+                        self._asking.pop(old.key, None)
+                        await self._tg(token, "editMessageText", chat_id=old.chat_id, message_id=old.message_id,
+                                       text="❓ riaperte più sotto", reply_markup={"inline_keyboard": []})
+                    self._sent_keys = {k for k in self._sent_keys if k[:3] != (rid, sid, "questions")}
+                    await self._tg_questions(rid, sid)
+                    continue
                 await self._tg_note(token, chat_id, Note(f"⏸ {label}", [f"step {sid}"],
                                                          detail=(row or {}).get("message", "")[:1500],
                                                          run_id=rid, approval=(rid, sid)))

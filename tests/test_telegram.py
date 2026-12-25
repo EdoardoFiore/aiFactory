@@ -1,0 +1,143 @@
+"""Telegram shows the same objects as the panel: one live message per run, questions answered with
+buttons or replies, decisions closed in place, every action message sent once."""
+import asyncio
+
+import pytest
+
+from factory import appsettings as AS
+from factory import config as C
+from factory import notify as N
+from factory.db import DB
+from factory.events import EventBus
+from factory.runner import Runner
+from factory.skills import SkillRegistry
+
+
+@pytest.fixture
+def tg(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setattr(N, "CARD_EDIT_GAP", 0.0)
+    AS.save_prefs({"telegram": {"enabled": True}})
+    AS.add_chat(42, "me")
+    db = DB(C.DATA_DIR / "tg.db")
+    bus = EventBus(db)
+    runner = Runner(db, bus, SkillRegistry())
+    m = N.Messenger(db, bus, runner)
+    sent: list[tuple[str, dict]] = []
+    mid = [100]
+
+    async def fake_tg(token, method, **payload):
+        sent.append((method, payload))
+        mid[0] += 1
+        return {"ok": True, "result": {"message_id": mid[0]}}
+
+    monkeypatch.setattr(m, "_tg", fake_tg)
+    yield db, runner, m, sent
+    AS.remove_chat(42)
+    AS.save_prefs({"telegram": {"enabled": False}})
+
+
+def _questions(db, runner, rid, sid, qs):
+    db.insert_run(rid, None, "feature", {}, {"max_usd": 2})
+    fut = asyncio.get_running_loop().create_future()
+    runner.approvals[(rid, sid)] = fut
+    db.add_approval(rid, sid, "2 domande", kind="questions", payload={"round": 1, "title": "Domande", "questions": qs})
+    return fut
+
+
+QS = [
+    {"id": "r1-a", "question": "Chi lo usa?", "type": "choice", "options": ["Io", "Il team"], "recommended": "Il team",
+     "why": ""},
+    {"id": "r1-b", "question": "Quanti utenti?", "type": "number", "options": [], "recommended": "10", "why": ""},
+    {"id": "r1-c", "question": "Cosa esportare?", "type": "multi", "options": ["CSV", "PDF"], "recommended": "CSV",
+     "why": ""},
+]
+
+
+async def test_questions_are_answered_from_telegram(tg):
+    db, runner, m, sent = tg
+    fut = _questions(db, runner, "rq1", "clarify", QS)
+    await m._tg_questions("rq1", "clarify")
+    await m._tg_questions("rq1", "clarify")  # a second event for the same round: no second message
+    assert [x[0] for x in sent] == ["sendMessage"]
+    assert "Chi lo usa?" in sent[0][1]["text"] and "⭐ Il team" in str(sent[0][1]["reply_markup"])
+    key = next(iter(m._asking))
+    q = {"id": "c", "message": {"chat": {"id": 42}}, "from": {"username": "me"}}
+    await m._handle("T", {"callback_query": {**q, "data": f"q:{key}:o0"}})           # choice → "Io"
+    assert "Quanti utenti?" in sent[-2][1]["text"]                                    # same message, edited
+    st = m._asking[key]
+    await m._handle("T", {"message": {"text": "25", "chat": {"id": 42}, "from": {"username": "me"},
+                                      "reply_to_message": {"message_id": st.message_id}}})
+    await m._handle("T", {"callback_query": {**q, "data": f"q:{key}:m1"}})           # tick PDF
+    await m._handle("T", {"callback_query": {**q, "data": f"q:{key}:c"}})            # confirm
+    assert fut.done()
+    res = fut.result()["answers"]
+    assert res["r1-a"]["value"] == "Io" and res["r1-b"]["value"] == 25 and res["r1-c"]["value"] == ["PDF"]
+    assert fut.result()["via"] == "Telegram (me)"
+    assert not [x for x in sent if x[0] == "sendMessage"][1:]                         # never a second message
+    edit = [x for x in sent if x[0] == "editMessageText"][-1]
+    assert "Risposte inviate" in edit[1]["text"] and edit[1]["reply_markup"] == {"inline_keyboard": []}
+
+
+async def test_stop_and_panel_answers_close_the_telegram_message(tg):
+    db, runner, m, sent = tg
+    fut = _questions(db, runner, "rq2", "clarify", QS)
+    await m._tg_questions("rq2", "clarify")
+    key = next(k for k, a in m._asking.items() if a.run_id == "rq2")
+    await m._handle("T", {"callback_query": {"id": "c", "data": f"q:{key}:s", "message": {"chat": {"id": 42}},
+                                             "from": {"username": "me"}}})
+    assert fut.done() and fut.result()["stop"] and all(v["delegated"] for v in fut.result()["answers"].values())
+
+    _questions(db, runner, "rq3", "clarify", QS)
+    await m._tg_questions("rq3", "clarify")
+    runner.answer("rq3", "clarify", {}, via="pannello")
+    await m._close_questions("rq3", "clarify", "answered", "pannello")
+    assert sent[-1][0] == "editMessageText" and "pannello" in sent[-1][1]["text"]
+    assert not m._asking_for("rq3", "clarify")
+
+
+async def test_approval_closes_in_place_without_a_second_message(tg):
+    db, runner, m, sent = tg
+    db.insert_run("ra1", None, "feature", {}, {})
+    db.add_approval("ra1", "plan_approval", "ok?")
+    note = m._note_for({"kind": "approval", "run_id": "ra1", "step_id": "plan_approval", "ts": 0,
+                        "data": {"status": "pending", "message": "ok?"}})
+    assert note and note.primary
+    again = m._note_for({"kind": "approval", "run_id": "ra1", "step_id": "plan_approval", "ts": 0,
+                         "data": {"status": "pending", "message": "ok?"}})
+    assert again is None  # deduplicated
+    await m.send(note)
+    await m._close_buttons("ra1", "plan_approval", "approve", "via pannello")
+    assert [x[0] for x in sent] == ["sendMessage", "editMessageText"]
+    assert "approvato" in sent[-1][1]["text"] and sent[-1][1]["reply_markup"] == {"inline_keyboard": []}
+
+
+async def test_live_message_is_edited_and_becomes_the_final_message(tg):
+    db, runner, m, sent = tg
+    db.insert_run("rl1", None, "feature", {}, {"max_usd": 3})
+    db.upsert_step("rl1", "plan", name="Piano", type="llm", status="running")
+    await m._card_event("rl1", "run", "queued")
+    assert sent[0][0] == "sendMessage" and sent[0][1]["disable_notification"] is True
+    db.update_run("rl1", status="running", started_at=1)
+    await m._card_event("rl1", "step", "running")
+    assert sent[-1][0] == "editMessageText" and "Piano" in sent[-1][1]["text"]
+    n = len(sent)
+    await m._card_event("rl1", "step", "running")  # nothing changed: no edit
+    assert len(sent) == n
+    db.update_run("rl1", status="done", finished_at=5)
+    await m._card_event("rl1", "run", "done")      # 'done' notifications on: fresh message, live one deleted
+    assert [x[0] for x in sent[-2:]] == ["sendMessage", "deleteMessage"]
+    assert "completato" in sent[-2][1]["text"] and "rl1" not in m._cards
+    # in live mode the run lifecycle never produces separate Telegram notes
+    note = m._note_for({"kind": "run", "run_id": "rl1", "step_id": None, "ts": 5, "data": {"status": "done"}})
+    assert note is None or not note.telegram
+
+
+async def test_panel_in_use_makes_messages_silent(tg):
+    db, runner, m, sent = tg
+    assert not m._quiet()
+    m.panel_heartbeat()
+    assert m._quiet()
+    db.insert_run("rs1", None, "feature", {}, {})
+    await m.send(N.Note("x", run_id="rs1"))
+    assert sent[-1][1]["disable_notification"] is True

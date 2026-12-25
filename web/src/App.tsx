@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, usd, type FactoryState, type Project, type Run } from "./api";
 import { Bar, Kbd } from "./components/ui";
 import { ProviderIcon } from "./components/Provider";
@@ -99,6 +99,17 @@ export default function App() {
   }, []);
   useInterval(refreshState, 5000);
   useInterval(refreshRuns, 15000);
+  // the panel is in use (visible, touched in the last 2 minutes): Telegram stays silent meanwhile
+  const touched = useRef(Date.now());
+  useEffect(() => {
+    const mark = () => (touched.current = Date.now());
+    const evs = ["pointerdown", "keydown", "mousemove", "wheel"];
+    evs.forEach((n) => window.addEventListener(n, mark, { passive: true }));
+    return () => evs.forEach((n) => window.removeEventListener(n, mark));
+  }, []);
+  useInterval(() => {
+    if (document.visibilityState === "visible" && Date.now() - touched.current < 120_000) api.presence().catch(() => undefined);
+  }, 30_000);
   useEffect(refreshProjects, []);
   useEffect(() => {
     // keep sub-paths (#runs/<id>, #settings/<section>) that belong to the current view

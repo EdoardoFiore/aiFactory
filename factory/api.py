@@ -719,6 +719,13 @@ def telegram_unpair(chat_id: int) -> dict:
     return S.messenger.status()
 
 
+@app.post("/api/presence")
+def presence() -> dict:
+    """Heartbeat of a panel tab in use: Telegram stays silent meanwhile (quiet_when_panel)."""
+    S.messenger.panel_heartbeat()
+    return {"ok": True}
+
+
 @app.post("/api/messaging/test")
 async def messaging_test() -> dict:
     from .notify import Note

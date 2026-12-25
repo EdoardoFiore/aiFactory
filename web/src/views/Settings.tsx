@@ -219,7 +219,7 @@ function KeysPane(props: { notify: Notify; refreshState: () => void }) {
 
 const EVENTS: [string, string][] = [
   ["approval", "Serve una decisione (con pulsanti Approva / Rifiuta su Telegram)"],
-  ["questions", "Domande degli agenti in attesa di risposta"],
+  ["questions", "Domande degli agenti: su Telegram arrivano con i pulsanti per rispondere"],
   ["budget_warning", "Soglia di spesa raggiunta (pausa in attesa di conferma)"],
   ["done", "Run completato"],
   ["failed", "Run fallito o budget superato"],
@@ -357,6 +357,23 @@ function MessagingPane(props: { notify: Notify }) {
               <span>{l}</span>
             </label>
           ))}
+          <div className="section-title">Telegram senza doppioni</div>
+          <label className="field field--check">
+            <input type="checkbox" checked={p.notify.live !== false} onChange={(e) => save({ notify: { live: e.target.checked } })} />
+            <span>Un solo messaggio per run, aggiornato man mano (passo, spesa, attese); a fine run diventa il messaggio finale</span>
+          </label>
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={p.notify.quiet_when_panel !== false}
+              onChange={(e) => save({ notify: { quiet_when_panel: e.target.checked } })}
+            />
+            <span>Senza suono mentre il pannello è aperto e in uso</span>
+          </label>
+          <p className="dim small">
+            Domande e approvazioni arrivano una volta sola, nella prima chat collegata; quando rispondi (qui o nel pannello) il messaggio
+            viene aggiornato, senza un secondo messaggio.
+          </p>
           <div className="section-title">Contenuto</div>
           <label className="field field--check">
             <input type="checkbox" checked={p.notify.include_details} onChange={(e) => save({ notify: { include_details: e.target.checked } })} />

@@ -74,6 +74,14 @@ request for the same project. The tour state lives in the browser (`localStorage
     `/status /runs /pending /approve /reject /stop`. It uses long polling, so the server does not
     need to be reachable from the internet. Create a bot with @BotFather, paste its token, enable it,
     then link a chat with a one-time code (`/pair 123456`). Only linked chats can give commands.
+  - Telegram shows the same objects as the panel instead of a stream of notifications. Each run has
+    **one live message** (step, progress, spend, what it waits for), edited silently as it goes; at
+    the end it becomes one final message (with sound if that outcome is enabled). Approvals and
+    interview questions arrive **once**, in the first linked chat; questions come one at a time in
+    the same message, with a button per option (⭐ recommended), «Decidi tu», «Basta domande», and
+    a text reply for free answers. Whatever you decide, here or in the panel, edits that message:
+    no second message. While the panel is open and in use, Telegram messages arrive without sound.
+    `/pending` shows waiting decisions and reopens open questions at the bottom of the chat.
   - Discord sends notifications only, through a channel webhook.
   - WhatsApp is not included: its API needs a verified Meta Business account and a public HTTPS webhook.
 - **Modelli**, **Limiti**: role → model table and `limits.yaml`.
