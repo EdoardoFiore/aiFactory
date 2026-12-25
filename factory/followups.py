@@ -1,0 +1,238 @@
+"""What comes after a run that committed to a branch: a pull request and the project's commands.
+
+- Pull request: push the run's branch `factory/<run>` to the project's GitHub remote and open a PR
+  with the title and body the approver wrote. Started only by a human (panel, Telegram, an approved
+  assistant card), never merged.
+- Commands: when a run changes build files (manifests, lockfiles, CI, Dockerfile) or the project has
+  no test command yet (a project created from nothing), the same rule-based detection the Projects
+  page uses reads the branch, in a detached worktree, and the differences from the project's
+  settings are offered for one-click approval. Detection reads files only: nothing is executed.
+
+State per run is kept in DATA_DIR/runs/<run>/followups.json and announced as `followup` events.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from . import github as GH
+from . import workspace as W
+from .config import DATA_DIR
+
+BUILD_RX = re.compile(
+    r"(^|/)(pyproject\.toml|setup\.(py|cfg)|requirements[\w.-]*\.txt|Pipfile(\.lock)?|poetry\.lock|uv\.lock|"
+    r"package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|"
+    r"composer\.(json|lock)|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?|Makefile|Dockerfile|"
+    r"docker-compose\.ya?ml|compose\.ya?ml|\.gitlab-ci\.yml|tox\.ini|noxfile\.py)$|^\.github/workflows/")
+SETTING_KEYS = ("sandbox_image", "install_command", "test_command", "lint_command", "typecheck_command")
+
+
+def _file(rid: str) -> Path:
+    return DATA_DIR / "runs" / rid / "followups.json"
+
+
+def load(rid: str) -> dict[str, Any]:
+    try:
+        return json.loads(_file(rid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(rid: str, patch: dict[str, Any]) -> dict[str, Any]:
+    d = {**load(rid), **patch}
+    f = _file(rid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(d, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    return d
+
+
+def _artifact(rid: str, name: str) -> Any:
+    p = DATA_DIR / "runs" / rid / "artifacts" / name
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.suffix == ".json" else p.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _simulated(run: dict[str, Any]) -> bool:
+    lim = run.get("limits") or {}
+    if isinstance(lim, str):
+        try:
+            lim = json.loads(lim)
+        except ValueError:
+            lim = {}
+    return bool(lim.get("mock"))
+
+
+def settings_diff(suggestions: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """The detected values that are missing from, or different in, the project's settings."""
+    out = {k: suggestions[k] for k in SETTING_KEYS if suggestions.get(k) and suggestions[k] != settings.get(k)}
+    have = {c.get("name"): c for c in settings.get("components") or []}
+    comps = [c for c in suggestions.get("components") or [] if have.get(c.get("name")) != c]
+    if comps:
+        out["components"] = comps
+    return out
+
+
+class Followups:
+    def __init__(self, db: Any, bus: Any, jobs: Any, prepare: Any = None):
+        self.db, self.bus, self.jobs = db, bus, jobs
+        self.prepare = prepare  # async (project_id) -> job: the Projects page's "Prepara sandbox"
+        self._tasks: set[asyncio.Task] = set()
+
+    # -- after every run ----------------------------------------------------------------
+    async def after_run(self, rid: str, status: str) -> None:
+        run = self.db.get_run(rid)
+        if not run or status != "done" or not run.get("branch") or not run.get("project_id"):
+            return
+        project = self.db.get_project(run["project_id"])
+        if not project:
+            return
+        repo = Path(project["path"])
+        base, branch = run.get("base_commit"), run["branch"]
+        ahead = (await W.git("rev-list", "--count", f"{base}..{branch}", cwd=repo, check=False)).strip()
+        if not ahead or ahead == "0":
+            return
+        changed = (await W.git("diff", "--name-only", f"{base}...{branch}", cwd=repo, check=False)).split()
+        build = sorted({f for f in changed if BUILD_RX.search(f)})
+        _save(rid, {"commits": int(ahead), "changed": len(changed), "build_files": build[:30]})
+        if build or not (project.get("settings") or {}).get("test_command"):
+            self.jobs.start("detect", f"Comandi dal branch · {project['name']}",
+                            lambda job: self._detect(job, rid, project, branch, build), project_id=project["id"],
+                            meta={"run_id": rid})
+        self.bus.publish(rid, "followup", None, what="ready")
+
+    async def _detect(self, job: Any, rid: str, project: dict[str, Any], branch: str, build: list[str]) -> dict:
+        from .detect import detect
+        w = None
+        try:
+            job.step(f"copia separata di {branch} (sola lettura)")
+            w = await W.create(f"detect-{job.id}", Path(project["path"]), "read", branch)
+            job.step("lettura di CI e manifest (nessun codice eseguito)")
+            det = await asyncio.to_thread(detect, w["ws"])
+        finally:
+            if w:
+                await W.remove(w["ws"], w["source"])
+        fresh = self.db.get_project(project["id"]) or project
+        diff = settings_diff(det.get("suggestions") or {}, fresh.get("settings") or {})
+        _save(rid, {"detect": {"branch": branch, "suggestions": diff, "evidence": det.get("evidence") or [],
+                               "notes": det.get("notes") or [], "build_files": build, "applied": False}})
+        job.step(f"{len(diff)} impostazioni nuove o diverse" if diff else "le impostazioni corrispondono già")
+        self.bus.publish(rid, "followup", None, what="detect", count=len(diff))
+        return {"run_id": rid, "suggestions": diff}
+
+    # -- commands ---------------------------------------------------------------------------
+    async def apply_detect(self, rid: str, prepare: bool = False) -> dict[str, Any]:
+        from . import projects as P
+        run = self.db.get_run(rid)
+        d = load(rid).get("detect") or {}
+        if not run or not d.get("suggestions"):
+            raise ValueError("nessuna impostazione proposta per questo run")
+        if d.get("applied"):
+            raise ValueError("impostazioni già applicate")
+        project = self.db.get_project(run["project_id"])
+        if not project:
+            raise ValueError("progetto non trovato")
+        st = dict(project.get("settings") or {})
+        sug = d["suggestions"]
+        new = {k: v for k, v in sug.items() if k != "components"}
+        comps = sug.get("components") or []
+        names = {c.get("name") for c in comps}
+        st.update(new)
+        if comps:
+            st["components"] = [c for c in st.get("components") or [] if c.get("name") not in names] + comps
+        self.db.update_project_settings(project["id"], P.clean_settings(st))
+        d["applied"] = True
+        out: dict[str, Any] = {"project_id": project["id"], "applied": sorted(sug)}
+        if prepare and self.prepare:
+            out["job"] = await self.prepare(project["id"])
+        _save(rid, {"detect": d})
+        self.bus.publish(rid, "followup", None, what="applied")
+        return out
+
+    # -- pull request -------------------------------------------------------------------
+    async def pr_info(self, rid: str) -> dict[str, Any]:
+        run = self.db.get_run(rid)
+        saved = load(rid)
+        out: dict[str, Any] = {"available": False, "reason": None, "pr": saved.get("pr")}
+        if not run:
+            return {**out, "reason": "run non trovato"}
+        project = self.db.get_project(run.get("project_id") or "")
+        if not run.get("branch") or not project:
+            return {**out, "reason": "il run non ha un branch"}
+        if run["status"] != "done":
+            return {**out, "reason": "il run non è concluso"}
+        if _simulated(run):
+            return {**out, "reason": "run simulato: il codice è finto, niente PR"}
+        repo = Path(project["path"])
+        ahead = (await W.git("rev-list", "--count", f"{run['base_commit']}..{run['branch']}", cwd=repo,
+                             check=False)).strip()
+        if not ahead or ahead == "0":
+            return {**out, "reason": "nessun commit sul branch"}
+        origin = (await W.git("remote", "get-url", "origin", cwd=repo, check=False)).strip()
+        gh = GH.parse_remote(origin)
+        if not gh:
+            return {**out, "reason": "il repository non ha un remote GitHub (origin)"}
+        if not GH.token():
+            return {**out, "reason": "manca GITHUB_TOKEN (Impostazioni → Chiavi API)"}
+        approve = _artifact(rid, "approve.json") or {}
+        subject = (await W.git("log", "-1", "--format=%s", run["branch"], cwd=repo, check=False)).strip()
+        title = approve.get("pr_title") or subject or f"aiFactory: {run['pipeline']} {rid}"
+        spec = (_artifact(rid, "speckit.json") or {}).get("dir")
+        body = (approve.get("pr_body") or "").strip()
+        if not body:
+            report = (DATA_DIR / "runs" / rid / "REPORT.md")
+            body = report.read_text(encoding="utf-8")[:20000] if report.is_file() else ""
+        body += ("\n\n---\n" + (f"Specifica: `{spec}/`  \n" if spec else "")
+                 + f"Creata da aiFactory, run `{rid}` (branch `{run['branch']}`, costo ${run.get('cost_usd') or 0:.2f}).")
+        return {**out, "available": not saved.get("pr"), "owner": gh[0], "repo": gh[1], "branch": run["branch"],
+                "commits": int(ahead), "title": title, "body": body,
+                "reason": "PR già aperta" if saved.get("pr") else None}
+
+    def open_pr(self, rid: str, draft: bool = False) -> dict[str, Any]:
+        """Start a job that pushes the branch and opens the PR. Raises ValueError when it cannot."""
+        run = self.db.get_run(rid)
+        if not run:
+            raise ValueError("run non trovato")
+        if any((j.get("meta") or "").find(rid) >= 0 for j in self.jobs.list(20, run.get("project_id"), active=True)
+               if j["kind"] == "pr"):
+            raise ValueError("PR già in preparazione")
+
+        async def work(job: Any) -> dict[str, Any]:
+            try:
+                return await attempt(job)
+            except Exception as e:
+                self.bus.publish(rid, "followup", None, what="pr_failed", error=str(e)[:300])
+                raise
+
+        async def attempt(job: Any) -> dict[str, Any]:
+            info = await self.pr_info(rid)
+            if not info["available"]:
+                raise RuntimeError(info["reason"] or "PR non disponibile")
+            owner, repo, branch = info["owner"], info["repo"], info["branch"]
+            project = self.db.get_project(run["project_id"])
+            url = f"https://github.com/{owner}/{repo}.git"
+            job.step(f"push di {branch} su {owner}/{repo}")
+            await GH.push_branch(Path(project["path"]), url, branch, job.log)
+            meta = await GH.repo_info(owner, repo)
+            pr = await GH.find_pr(owner, repo, branch)
+            if pr and pr["state"] == "open":
+                job.step(f"PR già aperta: #{pr['number']}")
+            else:
+                job.step(f"apertura della PR verso {meta['default_branch']}" + (" (bozza)" if draft else ""))
+                pr = await GH.create_pr(owner, repo, branch, meta["default_branch"], info["title"], info["body"], draft)
+            _save(rid, {"pr": pr})
+            self.bus.publish(rid, "followup", None, what="pr", url=pr["url"], number=pr["number"])
+            job.step(f"PR #{pr['number']}: {pr['url']}")
+            return pr
+
+        return self.jobs.start("pr", f"Apri PR · {rid}", work, project_id=run.get("project_id"),
+                               meta={"run_id": rid})
+
+    async def state(self, rid: str) -> dict[str, Any]:
+        d = load(rid)
+        return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"),
+                "build_files": d.get("build_files") or []}

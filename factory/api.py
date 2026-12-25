@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import secrets
 import shutil
@@ -60,7 +61,18 @@ async def lifespan(app: FastAPI):
     AS.apply_secrets()
     S.jobs = Jobs(S.db, S.bus)
     S.assistant = Assistant(S.db, S.runner, S.jobs)
+    from .followups import Followups
+
+    async def _prepare(pid: str) -> dict:
+        try:
+            return await project_prepare(pid)
+        except HTTPException as e:
+            raise ValueError(str(e.detail))
+    S.followups = Followups(S.db, S.bus, S.jobs, _prepare)
+    S.runner.listeners.append(S.followups.after_run)
+    S.assistant.followups = S.followups
     S.messenger = Messenger(S.db, S.bus, S.runner)
+    S.messenger.followups = S.followups
     S.messenger.attach_assistant(S.assistant)
     await S.messenger.start()
     from . import janitor, procs
@@ -430,6 +442,65 @@ def run_detail(rid: str) -> dict:
     r["summary"] = json.loads(r["summary"]) if r.get("summary") else None
     return {"run": r, "steps": S.db.list_steps(rid), "approvals": S.db.approvals(rid), "artifacts": arts,
             "project": S.db.get_project(r["project_id"]) if r.get("project_id") else None}
+
+
+class PrIn(BaseModel):
+    draft: bool = False
+
+
+class ApplyIn(BaseModel):
+    prepare: bool = False
+
+
+@app.get("/api/runs/{rid}/followups")
+async def run_followups(rid: str) -> dict:
+    """After a run: can a PR be opened (and with what title and body), commands detected on its branch."""
+    if not S.db.get_run(rid):
+        raise HTTPException(404, "no such run")
+    return await S.followups.state(rid)
+
+
+@app.post("/api/runs/{rid}/pr")
+def run_open_pr(rid: str, body: PrIn) -> dict:
+    try:
+        return S.followups.open_pr(rid, body.draft)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/runs/{rid}/followups/apply")
+async def run_apply_detect(rid: str, body: ApplyIn) -> dict:
+    try:
+        return await S.followups.apply_detect(rid, body.prepare)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/projects/{pid}/specs")
+async def project_specs(pid: str) -> list[dict]:
+    """Spec Kit specifications of a project: on its current branch and on the factory's branches."""
+    from . import workspace as W
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    repo = Path(proj["path"])
+    if not await W.is_git_repo(repo):
+        return []
+    refs = ["HEAD"] + (await W.git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)",
+                                   "refs/heads/factory/", cwd=repo, check=False)).split()[:30]
+    out: dict[str, dict] = {}
+    for ref in refs:
+        names = (await W.git("ls-tree", "-r", "--name-only", ref, "--", "specs", cwd=repo, check=False)).split()
+        for n in names:
+            m = re.match(r"^(specs/[^/]+)/spec\.md$", n)
+            if not m or m.group(1) in out and ref != "HEAD":
+                continue
+            head = (await W.git("show", f"{ref}:{n}", cwd=repo, check=False)).splitlines()[:5]
+            title = next((h.lstrip("# ").strip() for h in head if h.startswith("#")), m.group(1))
+            tasks = (await W.git("show", f"{ref}:{m.group(1)}/tasks.md", cwd=repo, check=False))
+            out.setdefault(m.group(1), {"dir": m.group(1), "title": title[:200], "branch": None if ref == "HEAD" else ref,
+                                        "tasks_open": tasks.count("- [ ]"), "tasks_done": tasks.count("- [x]")})
+    return list(out.values())
 
 
 @app.get("/api/runs/{rid}/artifacts/{name:path}", response_class=PlainTextResponse)

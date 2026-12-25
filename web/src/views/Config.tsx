@@ -4,6 +4,7 @@ import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
 import { JobCard } from "../components/Jobs";
+import { QuickFeature } from "../components/QuickFeature";
 import { useJobs } from "../hooks";
 
 type Notify = (msg: string, tone?: string) => void;
@@ -25,6 +26,8 @@ export function ProjectsView(props: {
   notify: Notify;
   onOnboard: (pid: string) => void;
   onNewProject: () => void;
+  onStarted: (rid: string) => void;
+  onFeatureMore: (pid: string, inputs: Json) => void;
 }) {
   const [sel, setSel] = useState<string | null>(null);
   const [settings, setSettings] = useState<Json>({});
@@ -88,6 +91,9 @@ export function ProjectsView(props: {
       </Pane>
       <Pane title={p ? `Impostazioni · ${p.name}` : "Impostazioni"} className="area-right">
         {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
+        {p && (
+          <QuickFeature project={p} notify={props.notify} onStarted={props.onStarted} onMore={(inputs) => props.onFeatureMore(p.id, inputs)} />
+        )}
         {p && (
           <form
             className="form"

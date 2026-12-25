@@ -6,6 +6,7 @@ description: >
   revisori in parallelo, aggregatore che verifica anche i requisiti della spec) → approver →
   spec, plan e tasks in specs/NNN-slug/ → commit sul branch factory/<run>.
 workspace: write
+ref_input: base
 result: report
 inputs:
   - {name: request, type: text, required: true, label: "Cosa sviluppare"}
@@ -20,6 +21,7 @@ inputs:
   - {name: spec, type: text, label: "Spec esistente da continuare (cartella nel repo, es. specs/003-export)"}
   - {name: spec_files, type: bool, default: true, label: "Salva spec, plan e tasks nel branch (formato Spec Kit)"}
   - {name: plan_only, type: bool, default: false, label: "Solo progettazione: fermati al piano approvato (commit di spec, plan e tasks)"}
+  - {name: base, type: text, label: "Parti da un branch (es. factory/<run> di una progettazione; vuoto = branch attuale)"}
 
 steps:
   - id: repomap

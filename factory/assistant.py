@@ -82,6 +82,13 @@ SPECS = [
         "as a project. Ends your turn.",
         {"title": {"type": "string"}, "explanation": {"type": "string"}, "source": {"type": "string"},
          "name": {"type": "string"}, "branch": {"type": "string"}}, ["title", "explanation", "source"]),
+    _fn("propose_pr", "Propose pushing a finished run's branch factory/<run> to the project's GitHub remote and "
+        "opening a pull request with the approver's title and body (never merged). run_followups tells whether it "
+        "is possible. Ends your turn.",
+        {"title": {"type": "string"}, "explanation": {"type": "string"}, "run_id": {"type": "string"},
+         "draft": {"type": "boolean"}}, ["title", "explanation", "run_id"]),
+    _fn("run_followups", "After a run: whether a PR can be opened (or the one already open), and project commands "
+        "detected on its branch that differ from the settings.", {"run_id": {"type": "string"}}, ["run_id"]),
     _fn("propose_project_settings", "Propose changing project settings (sandbox_image, test_command, "
         "lint_command, typecheck_command, install_command, sandbox_network, notes, components: a list of "
         "{name, dir, image, install_command, test_command, lint_command, typecheck_command, network} for other "
@@ -91,7 +98,7 @@ SPECS = [
          "settings_json": {"type": "string"}}, ["title", "explanation", "project_id", "settings_json"]),
 ]
 PROPOSALS = {"propose_run": "start_run", "propose_add_project": "add_project", "propose_clone": "clone_repo",
-             "propose_project_settings": "project_settings"}
+             "propose_project_settings": "project_settings", "propose_pr": "open_pr"}
 
 
 class QuietBus:
@@ -136,6 +143,7 @@ class Assistant:
         self.db = db
         self.runner = runner
         self.jobs = jobs
+        self.followups: Any = None  # set by the server: PRs and detected commands after a run
         self.tasks: dict[str, asyncio.Task] = {}
         self.listeners: list[Any] = []  # async callables(session id), called after every turn (Telegram)
         db.execute("UPDATE assistant_sessions SET data=json_set(data, '$.busy', json('false')) "
@@ -384,6 +392,8 @@ class Assistant:
             return {"source": a.get("source", ""), "name": a.get("name") or "", "branch": a.get("branch") or ""}
         if kind == "project_settings":
             return {"project_id": a.get("project_id", ""), "settings": _loads(a.get("settings_json"), "settings_json")}
+        if kind == "open_pr":
+            return {"run_id": a.get("run_id", ""), "draft": bool(a.get("draft"))}
         raise ValueError(f"unknown proposal {kind}")
 
     def _validate(self, kind: str, p: dict[str, Any]) -> dict[str, Any]:
@@ -418,6 +428,10 @@ class Assistant:
             if not st:
                 raise ValueError(f"no valid settings (allowed: {', '.join(sorted(P.SETTINGS_KEYS))})")
             return {"project_id": p["project_id"], "settings": st}
+        if kind == "open_pr":
+            if not self.db.get_run(str(p.get("run_id", ""))):
+                raise ValueError("run does not exist")
+            return {"run_id": p["run_id"], "draft": bool(p.get("draft"))}
         raise ValueError(f"unknown proposal {kind}")
 
     async def _execute(self, kind: str, p: dict[str, Any]) -> dict[str, Any]:
@@ -442,6 +456,17 @@ class Assistant:
             proj = self.db.get_project(p["project_id"])
             self.db.update_project_settings(proj["id"], {**proj["settings"], **p["settings"]})
             return {"project_id": proj["id"], "settings": {**proj["settings"], **p["settings"]}}
+        if kind == "open_pr":
+            if not self.followups:
+                raise RuntimeError("pull requests are not available here")
+            info = await self.followups.pr_info(p["run_id"])
+            if not info["available"]:
+                raise RuntimeError(info["reason"] or "PR not available")
+            job = self.followups.open_pr(p["run_id"], p["draft"])
+            done = await self.jobs.wait(job["id"])
+            if done.get("status") != "done":
+                raise RuntimeError(done.get("error") or "PR failed")
+            return {"job_id": job["id"], **(done.get("result") or {})}
         raise ValueError(kind)
 
     def _kview(self, project: dict) -> KnowledgeView:
@@ -592,6 +617,12 @@ class Assistant:
                             "files_changed": len(files), "specs": sorted({"/".join(f.split("/")[:2]) for f in files
                                                                           if f.startswith("specs/")})})
             return {"main": head, "branches": out}
+        if name == "run_followups":
+            if not self.followups:
+                return {"error": "not available"}
+            st = await self.followups.state(str(a.get("run_id", "")))
+            st["pr"].pop("body", None)
+            return st
         if name == "github_repos":
             repos = await GH.my_repos(str(a.get("filter") or ""))
             return {"count": len(repos), "repos": repos[:60]}

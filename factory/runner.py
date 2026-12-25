@@ -39,6 +39,8 @@ class Runner:
         self.skills = skills
         self.tasks: dict[str, asyncio.Task] = {}
         self.approvals: dict[tuple[str, str], asyncio.Future] = {}
+        self.listeners: list[Any] = []  # async callables(run id, status), started when a run ends
+        self._after: set[asyncio.Task] = set()
         n = int(limits_config().get("global", {}).get("max_concurrent_runs", 2))
         self.slots = asyncio.Semaphore(max(1, n))
 
@@ -145,6 +147,9 @@ class Runner:
                 mode = pipeline.get("workspace", "read")
                 if project and mode in ("read", "write"):
                     ref = inputs.get(pipeline.get("ref_input", "")) if pipeline.get("ref_input") else None
+                    ref = str(ref).strip() if ref else None
+                    if ref and (ref.startswith("-") or not re.match(r"^[A-Za-z0-9._/@^~-]{1,200}$", ref)):
+                        raise StepFailed(f"branch o commit di partenza non valido: {ref[:80]}")
                     if old and old.get("base_commit"):
                         ref = old["base_commit"]  # same code as the interrupted run, so its steps still apply
                         self.bus.publish(rid, "log", None, message=f"ripresa del run {old['id']}: i passi già "
@@ -194,6 +199,16 @@ class Runner:
                                summary=json.dumps(summary))
             self.bus.publish(rid, "run", None, status=status, error=error, spent=round(ctx.budget.spent, 5))
             self.tasks.pop(rid, None)
+            for fn in self.listeners:  # follow-ups (PR, detected commands): never part of the run itself
+                t = asyncio.get_running_loop().create_task(self._listen(fn, rid, status))
+                self._after.add(t)
+                t.add_done_callback(self._after.discard)
+
+    async def _listen(self, fn: Any, rid: str, status: str) -> None:
+        try:
+            await fn(rid, status)
+        except Exception as e:  # a follow-up failure is reported, the run's outcome stands
+            self.bus.publish(rid, "warning", None, message=f"dopo il run: {e}")
 
     async def ask_human(self, rid: str, sid: str, message: str) -> dict[str, Any]:
         loop = asyncio.get_running_loop()

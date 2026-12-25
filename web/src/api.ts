@@ -439,7 +439,43 @@ async function req<T>(method: string, path: string, body?: unknown, text = false
   return (text ? r.text() : r.json()) as Promise<T>;
 }
 
+export interface Followups {
+  pr: {
+    available: boolean;
+    reason: string | null;
+    pr: { number: number; url: string; state: string; draft: boolean } | null;
+    owner?: string;
+    repo?: string;
+    branch?: string;
+    commits?: number;
+    title?: string;
+    body?: string;
+  };
+  detect: {
+    branch: string;
+    suggestions: Record<string, any>;
+    evidence: string[];
+    notes: string[];
+    build_files: string[];
+    applied: boolean;
+  } | null;
+  commits: number | null;
+  build_files: string[];
+}
+
+export interface SpecEntry {
+  dir: string;
+  title: string;
+  branch: string | null;
+  tasks_open: number;
+  tasks_done: number;
+}
+
 export const api = {
+  followups: (id: string) => req<Followups>("GET", `/api/runs/${id}/followups`),
+  openPr: (id: string, draft: boolean) => req<Job>("POST", `/api/runs/${id}/pr`, { draft }),
+  applyFollowup: (id: string, prepare: boolean) => req<Json>("POST", `/api/runs/${id}/followups/apply`, { prepare }),
+  projectSpecs: (pid: string) => req<SpecEntry[]>("GET", `/api/projects/${pid}/specs`),
   state: () => req<FactoryState>("GET", "/api/state"),
   projects: () => req<Project[]>("GET", "/api/projects"),
   addProject: (name: string, path: string) => req<Project>("POST", "/api/projects", { name, path, settings: {} }),

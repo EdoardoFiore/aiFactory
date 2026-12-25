@@ -195,7 +195,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.13 | fatto | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande `ask` con bottoni e risposte testuali, approvazioni e domande chiuse in place ovunque, deduplica, silenzioso col pannello in uso (§11) |
 | F1.14 | fatto | Assistente operativo da Telegram (Sonnet): conversazione per chat, strumenti di verifica (attività, run, artefatti, branch), azioni con bottoni di conferma, tetto giornaliero, digest giornaliero, feature «solo progettazione» (§11) |
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
-| F1.16 | da fare | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
+| F1.16 | fatto | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
 | F1.18 | da fare | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |

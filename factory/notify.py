@@ -114,6 +114,8 @@ class Messenger:
         self._sent_keys: set[tuple] = set()
         self.panel_seen = 0.0
         self.assistant: Any = None
+        self.followups: Any = None
+        self._finals: dict[str, tuple[int, int, str]] = {}  # run → (primary chat, final message, text)
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
         self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
         self._digest_task: asyncio.Task | None = None
@@ -203,6 +205,10 @@ class Messenger:
                     self._spawn(self._close_questions(e["run_id"], e["step_id"], st, e["data"].get("via")))
                 if e.get("run_id") and kind in ("run", "step", "approval", "questions"):
                     self._spawn(self._card_event(e["run_id"], kind, st))
+                if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied"):
+                    self._spawn(self._followup_card(e["run_id"]))
+                if kind == "followup" and e["data"].get("what") == "pr_failed":
+                    self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
         finally:
             self.bus.unsubscribe(q)
 
@@ -432,16 +438,96 @@ class Messenger:
             text, final = self._card_text(rid)
             ev = AS.load_prefs()["notify"]["events"]
             loud = bool(final and ev.get({"done": "done", "cancelled": "cancelled"}.get(final, "failed")))
+            chats = AS.load_prefs()["telegram"]["chats"]
+            primary = chats[0]["id"] if chats else None
             for chat_id, card in cards.items():
+                mid = card.message_id
                 if loud:
                     res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
                                          disable_web_page_preview=True, disable_notification=self._quiet())
                     if res.get("ok"):
                         await self._tg(token, "deleteMessage", chat_id=chat_id, message_id=card.message_id)
-                        continue
-                await self._tg(token, "editMessageText", chat_id=chat_id, message_id=card.message_id, text=text,
-                               parse_mode="HTML", disable_web_page_preview=True)
+                        mid = res["result"]["message_id"]
+                    else:
+                        loud = False
+                if not loud:
+                    await self._tg(token, "editMessageText", chat_id=chat_id, message_id=card.message_id, text=text,
+                                   parse_mode="HTML", disable_web_page_preview=True)
+                if chat_id == primary:
+                    self._finals[rid] = (chat_id, mid, text)
+                    while len(self._finals) > 50:
+                        self._finals.pop(next(iter(self._finals)))
         self._card_lock.pop(rid, None)
+
+    # -- Telegram: after a run (PR, detected commands) ---------------------------------
+    async def _followup_card(self, rid: str) -> None:
+        """Buttons on the run's final message: open a PR, apply commands detected on its branch.
+        Edited in place as things change; a new message only if the final one is not known."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        prefs = AS.load_prefs()
+        if not (self.followups and token and prefs["telegram"]["enabled"] and prefs["telegram"]["chats"]):
+            return
+        if prefs["notify"]["skip_mock"] and self._is_mock_run(rid):
+            return
+        await asyncio.sleep(0.5)  # let the run's final message go first
+        async with self._card_lock.setdefault(f"fu:{rid}", asyncio.Lock()):
+            st = await self.followups.state(rid)
+            pr, det = st["pr"], st.get("detect") or {}
+            lines, row = [], []
+            if pr.get("pr"):
+                lines.append(f'🔀 PR <a href="{html.escape(pr["pr"]["url"])}">#{pr["pr"]["number"]}</a> aperta')
+            elif pr.get("available"):
+                lines.append(f"🔀 {pr['commits']} commit su <code>{html.escape(pr['branch'])}</code>: pronta per una PR")
+                row.append({"text": "🔀 Apri PR", "callback_data": f"fu:pr:{rid}"})
+            sug = det.get("suggestions") or {}
+            if sug and not det.get("applied"):
+                lines.append("⚙ Comandi rilevati dal branch: " + ", ".join(
+                    f"{k.replace('_command', '')} <code>{html.escape(str(v)[:60])}</code>" if k != "components"
+                    else f"{len(v)} componenti" for k, v in sug.items()))
+                row.append({"text": "⚙ Applica", "callback_data": f"fu:det:{rid}"})
+                row.append({"text": "⚙ Applica e prepara", "callback_data": f"fu:detp:{rid}"})
+            elif sug:
+                lines.append("⚙ Comandi del progetto aggiornati")
+            if not lines:
+                return
+            extra = "\n\n" + "\n".join(lines)
+            markup = {"inline_keyboard": [row[:1], row[1:]] if len(row) > 2 else [row]} if row else {"inline_keyboard": []}
+            final = self._finals.get(rid)
+            if final:
+                chat_id, mid, text = final
+                await self._tg(token, "editMessageText", chat_id=chat_id, message_id=mid, parse_mode="HTML",
+                               text=(text + extra)[:4000], disable_web_page_preview=True, reply_markup=markup)
+            elif row:
+                label, _ = self._run_label(rid)
+                chat_id = prefs["telegram"]["chats"][0]["id"]
+                text = f"<b>Dopo il run</b> {html.escape(label)}"
+                res = await self._tg(token, "sendMessage", chat_id=chat_id, text=(text + extra)[:4000],
+                                     parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup,
+                                     disable_notification=self._quiet())
+                if res.get("ok"):
+                    self._finals[rid] = (chat_id, res["result"]["message_id"], text)
+
+    async def _followup_failed(self, rid: str, error: str) -> None:
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        chats = AS.load_prefs()["telegram"]["chats"]
+        if token and chats and AS.load_prefs()["telegram"]["enabled"]:
+            label, _ = self._run_label(rid)
+            await self._reply(token, chats[0]["id"], f"⚠ PR non aperta per {html.escape(label)}: {html.escape(error)}")
+
+    async def _followup_callback(self, data: str) -> str:
+        _, what, rid = (data.split(":", 2) + ["", ""])[:3]
+        if not self.followups or not self.db.get_run(rid):
+            return "Run non trovato"
+        try:
+            if what == "pr":
+                self.followups.open_pr(rid)
+                return "PR in preparazione…"
+            if what in ("det", "detp"):
+                await self.followups.apply_detect(rid, prepare=what == "detp")
+                return "Impostazioni applicate" + (", preparazione avviata" if what == "detp" else "")
+        except (ValueError, RuntimeError) as e:
+            return str(e)[:180]
+        return "?"
 
     # -- Telegram: interview questions -------------------------------------------------
     def _asking_for(self, rid: str, sid: str) -> Asking | None:
@@ -787,7 +873,9 @@ class Messenger:
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
-            if chat_id is not None and self._authorized(chat_id) and data.startswith("as:"):
+            if chat_id is not None and self._authorized(chat_id) and data.startswith("fu:"):
+                answer = await self._followup_callback(data)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("as:"):
                 answer = await self._asst_callback(token, data)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"

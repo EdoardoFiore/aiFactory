@@ -6,6 +6,7 @@ import { CallTable } from "./Connections";
 import { ArtifactView, Bar, Empty, Pane, Status } from "../components/ui";
 import { useKeys, useRunEvents } from "../hooks";
 import { ModelTag, ProviderIcon } from "../components/Provider";
+import { AfterRun } from "../components/AfterRun";
 import { Questions } from "../components/Questions";
 
 const ACTIVE = new Set(["queued", "running", "waiting"]);
@@ -350,6 +351,13 @@ export default function RunsView(props: {
                 </div>
               )}
             </div>
+            {selected && run.status === "done" && run.branch && (
+              <AfterRun
+                runId={selected}
+                reloadKey={events.filter((e) => e.kind === "followup").length}
+                notify={props.notify}
+              />
+            )}
             {asking && selected && (
               <Questions
                 pending={asking}

@@ -18,10 +18,9 @@ def make_runner():
     return db, bus, Runner(db, bus, SkillRegistry())
 
 
-async def run_pipeline(name, repo, inputs, approve=True, max_usd=50):
+async def run_pipeline(name, repo, inputs, approve=True, max_usd=50, pid=None):
     db, bus, runner = make_runner()
-    pid = None
-    if repo is not None:
+    if repo is not None and pid is None:
         pid = secrets.token_hex(6)
         db.add_project(pid, "sample", str(repo), {})
     q = bus.subscribe(None)
@@ -248,3 +247,26 @@ async def test_feature_plan_only_commits_the_design(sample_repo):
     files = subprocess.run(["git", "diff", "--name-only", f"{run['base_commit']}..{run['branch']}"], cwd=sample_repo,
                            capture_output=True, text=True, check=True).stdout.split()
     assert files and all(f.startswith(("specs/", ".specify/")) for f in files), files
+
+
+async def test_feature_builds_a_designed_spec_from_its_branch(sample_repo):
+    from factory import api as A
+    db, rid1, run1 = await run_pipeline("feature", sample_repo, {"request": "Add CSV export", "plan_only": True})
+    assert run1["status"] == "done"
+    # the spec is on the design branch only: the project page lists it with its branch
+    A.S.db = db
+    pid = run1["project_id"]
+    specs = await A.project_specs(pid)
+    spec = next(s for s in specs if s["branch"] == run1["branch"])
+    assert spec["dir"].startswith("specs/") and spec["tasks_open"] > 0
+    db2, rid2, run2 = await run_pipeline("feature", sample_repo, {
+        "request": f"Implementa {spec['dir']}", "spec": spec["dir"], "base": run1["branch"], "interview": False}, pid=pid)
+    assert run2["status"] == "done", run2["error"]
+    import subprocess
+    tip = subprocess.run(["git", "rev-parse", run1["branch"]], cwd=sample_repo, capture_output=True, text=True).stdout.strip()
+    assert run2["base_commit"] == tip  # built on top of the design branch
+
+
+async def test_feature_refuses_an_unsafe_base(sample_repo):
+    db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x", "base": "--upload-pack=evil"})
+    assert run["status"] == "failed" and "non valido" in run["error"]

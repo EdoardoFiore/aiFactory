@@ -473,6 +473,23 @@ skill's outline without them.
    branch for you to review: its principles come from the project's CI, configuration and docs,
    each with its evidence, and plan and critique check the change against it.
 
+### Fewer clicks: from the project page to the PR
+
+- **4 Progetti → «Nuova feature»**: the project is already chosen and there is one field, the
+  request; «Avvia feature» uses the recommended options (interview, spec, plan approval), «Solo
+  progettazione» stops at the approved plan, «altre opzioni…» opens the full form. The project's specs
+  (on its branch and on the factory's branches) are listed with their open tasks; «Costruisci» builds
+  one without a new interview, starting from the branch it lives on (`base` input of `feature`).
+- **After the run** (run detail, Telegram final message, assistant): when the branch has commits,
+  «Apri PR su GitHub» pushes `factory/<run>` to the project's GitHub `origin` and opens a pull request
+  (optionally a draft) with the approver's title and body and a link to the spec. Never merged. The
+  token is passed to git only through its environment; the repository's remotes are not changed.
+  Simulated runs open no PR.
+- **Commands after the first feature**: when a run changes build files (manifests, lockfiles, CI,
+  Dockerfile) or the project has no test command yet (a project created from nothing), the detection
+  of the Projects page reads the branch in a detached worktree (no code runs) and proposes what differs
+  from the project's settings: «Applica al progetto» or «Applica e prepara la sandbox».
+
 ## Recommended flow for a project
 
 0. Unsure where to start? Ask **9 Assistente**: it checks prerequisites and proposes each step.

@@ -633,3 +633,17 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 
 /* ── new project from scratch ─────────────────────── */
 .newproj { display: grid; gap: 0.3rem; margin: 0.8rem 0; padding: 0.6rem 1ch; border: 1px dashed var(--rule); }
+
+/* after a run: PR and detected commands */
+.afterrun { border: 1px solid var(--line, #333); padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
+.afterrun__title { font-weight: bold; margin-bottom: 0.3rem; }
+.afterrun__row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin: 0.25rem 0; }
+.afterrun__det { flex-direction: column; align-items: flex-start; }
+.afterrun__det ul { margin: 0.2rem 0 0.2rem 1rem; padding: 0; }
+
+/* project page: new feature in one field */
+.quickfeat { border: 1px solid var(--line, #333); padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; }
+.quickfeat__title { font-weight: bold; margin-bottom: 0.3rem; }
+.quickfeat textarea { width: 100%; }
+.quickfeat__specs { margin: 0.3rem 0 0 1rem; padding: 0; }
+.quickfeat__specs li { margin: 0.2rem 0; }

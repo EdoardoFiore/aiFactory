@@ -186,3 +186,34 @@ async def test_digest_and_markdown(tg):
     text = m._digest_text()
     assert "ultime 24 ore" in text and "spesa" in text
     assert N.Messenger._tg_md("**ok** `x<y>`\n# Titolo") == "<b>ok</b> <code>x&lt;y&gt;</code>\n<b>Titolo</b>"
+
+
+async def test_after_run_buttons_on_the_final_message(tg):
+    db, runner, m, sent = tg
+    db.insert_run("rfu1", None, "feature", {"request": "x"}, {})
+    opened = []
+
+    class FakeFollowups:
+        async def state(self, rid):
+            return {"pr": {"available": True, "commits": 2, "branch": "factory/rfu1", "pr": None},
+                    "detect": {"suggestions": {"test_command": "npm test"}, "applied": False}}
+
+        def open_pr(self, rid, draft=False):
+            opened.append(rid)
+            return {"id": "j1"}
+
+        async def apply_detect(self, rid, prepare=False):
+            opened.append(("apply", prepare))
+            return {}
+
+    m.followups = FakeFollowups()
+    m._finals["rfu1"] = (42, 555, "✅ fine")
+    await m._followup_card("rfu1")
+    ed = [x for x in sent if x[0] == "editMessageText" and x[1]["message_id"] == 555][-1][1]
+    assert "pronta per una PR" in ed["text"] and "npm test" in ed["text"]
+    datas = [b["callback_data"] for row in ed["reply_markup"]["inline_keyboard"] for b in row]
+    assert datas == ["fu:pr:rfu1", "fu:det:rfu1", "fu:detp:rfu1"]
+    for d in ("fu:pr:rfu1", "fu:detp:rfu1"):
+        await m._handle("T", {"callback_query": {"id": "c", "data": d, "message": {"chat": {"id": 42}},
+                                                 "from": {"username": "me"}}})
+    assert opened == ["rfu1", ("apply", True)]

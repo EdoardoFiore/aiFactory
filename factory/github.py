@@ -226,3 +226,72 @@ async def push(path: Path, url: str, branch: str = "main") -> None:
     code, out = await git("push", "-u", "origin", f"{branch}:{branch}")
     if code:
         raise RuntimeError(f"git push non riuscito: {out[-400:]}")
+
+
+GH_REMOTE_RX = [re.compile(r"^https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$"),
+                re.compile(r"^(?:ssh://)?git@github\.com[:/]([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")]
+
+
+def parse_remote(url: str) -> tuple[str, str] | None:
+    """owner/repo of a GitHub remote (https or ssh form), None for any other host."""
+    u = re.sub(r"^https://[^@/]+@", "https://", (url or "").strip())  # drop credentials an old remote may hold
+    for rx in GH_REMOTE_RX:
+        m = rx.match(u)
+        if m:
+            return m.group(1), m.group(2)
+    return None
+
+
+async def repo_info(owner: str, repo: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(f"{API}/repos/{owner}/{repo}", headers=_headers())
+    if r.status_code != 200:
+        raise RuntimeError(f"GitHub: repository {owner}/{repo} non accessibile ({r.status_code})")
+    return _repo(r.json())
+
+
+async def find_pr(owner: str, repo: str, branch: str) -> dict[str, Any] | None:
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(f"{API}/repos/{owner}/{repo}/pulls", headers=_headers(),
+                        params={"head": f"{owner}:{branch}", "state": "all", "per_page": 1})
+    if r.status_code != 200 or not r.json():
+        return None
+    j = r.json()[0]
+    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft"))}
+
+
+async def create_pr(owner: str, repo: str, head: str, base: str, title: str, body: str,
+                    draft: bool = False) -> dict[str, Any]:
+    if not token():
+        raise RuntimeError("manca GITHUB_TOKEN (Impostazioni → Chiavi API)")
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.post(f"{API}/repos/{owner}/{repo}/pulls", headers=_headers(),
+                         json={"title": title[:250], "body": body[:60000], "head": head, "base": base,
+                               "draft": draft, "maintainer_can_modify": True})
+    if r.status_code not in (200, 201):
+        msg = ""
+        try:
+            j = r.json()
+            msg = j.get("message", "") + " " + "; ".join(str(e.get("message", "")) for e in j.get("errors") or [])
+        except ValueError:
+            pass
+        raise RuntimeError(f"GitHub ha rifiutato la PR ({r.status_code}): {msg.strip()[:300]}")
+    j = r.json()
+    return {"number": j["number"], "url": j["html_url"], "state": j["state"], "draft": bool(j.get("draft"))}
+
+
+async def push_branch(path: Path, url: str, branch: str, on_line: Any = None) -> None:
+    """Push one branch to a URL without touching the repository's remotes or config (token only in git's env)."""
+    from . import procs
+    if not re.match(r"^[A-Za-z0-9._/-]{1,200}$", branch) or branch.startswith("-"):
+        raise ValueError("nome del branch non valido")
+    proc = await procs.spawn("git", "-c", "core.hooksPath=/dev/null", "push", "--porcelain", url,
+                             f"refs/heads/{branch}:refs/heads/{branch}", cwd=str(path),
+                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=_git_env(url))
+    out, _, timed_out = await procs.communicate(proc, 600)
+    text = out.decode("utf-8", "replace")
+    if on_line:
+        for line in text.splitlines()[-20:]:
+            on_line(line)
+    if timed_out or proc.returncode:
+        raise RuntimeError(f"git push non riuscito: {text[-400:]}")
