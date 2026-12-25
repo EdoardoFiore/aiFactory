@@ -197,7 +197,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.16 | da fare | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | da fare | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
-| F1.18 | da fare | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, iterazione sullo stesso branch (§11.9) |
+| F1.18 | da fare | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
