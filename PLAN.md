@@ -188,6 +188,11 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.7 | fatto | Tour guidato con mockup, checklist «Primi passi», progetto demo e simulazione per singolo run |
 | F1.8 | fatto | Connessioni a sistemi esterni (gate HTTP, OAuth, specifiche), pipeline integration-explore, pipeline annidate (`type: pipeline`) e feature con esplorazione nello stesso run |
 | F1.8b | fatto | Assistente di configurazione (Sonnet 5.5, azioni solo con approvazione, mini-wizard), import progetti da GitHub (repo propri, ricerca, URL https) |
+| F1.10 | da fare | Interviste: step `ask` (domande a turni dell'AI, risposte da pannello o Telegram, persistenti), spec e constitution nel formato Spec Kit (§11) |
+| F1.11 | da fare | Progetto da zero: wizard, `git init` locale, discovery sul web, constitution + spec + ADR dello stack, scaffold, repo GitHub opzionale con approvazione (§11) |
+| F1.12 | da fare | Feature spec-driven (specify → clarify → plan → tasks → analyze → build per task → converge), onboarding che propone la constitution (§11) |
+| F1.13 | da fare | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande e approvazioni chiuse ovunque, niente doppioni (§11) |
+| F1.14 | da fare | Assistente operativo da Telegram (Sonnet): domande sullo stato, verifiche e report, avvio di pipeline con conferma, digest programmati (§11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
@@ -198,3 +203,105 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 ## 10. Progetti di riferimento
 
 Aider (architect/editor, repo-map), OpenHands (sandbox e UI), LiteLLM (gateway multi-provider), LangGraph (macchina a stati con checkpoint), PR-Agent e CodeRabbit (formato delle revisioni), Cloudflare security-audit-skill (audit a unità con second check), mini-swe-agent (interfaccia agente-computer minimale).
+
+## 11. Spec-driven, progetti da zero, Telegram conversazionale
+
+### 11.1 Spec Kit: cosa prendere
+
+[github/spec-kit](https://github.com/github/spec-kit) (MIT, CLI `specify`, v1.5.x) è un insieme di template e
+comandi per agenti di coding interattivi (Claude Code, Copilot, Gemini, Codex…). Il metodo:
+`constitution` (principi non negoziabili, una volta per progetto) → `specify` (cosa e perché, niente stack) →
+`clarify` (fino a 5 domande mirate per volta, risposte riscritte nella spec) → `plan` (stack, architettura,
+data model, contratti) → `checklist` → `tasks` (fasi, user story, task parallelizzabili `[P]`) → `analyze`
+(coerenza spec/plan/tasks, sola lettura) → `implement` → `converge` (codice contro spec, append-only).
+
+**Decisione: adottare metodo e formato dei file, non il runtime.**
+
+- Il runtime di Spec Kit sono slash command per un singolo agente in un IDE, più script bash/PowerShell: nella
+  fabbrica sarebbero codice di terzi (solo sandbox) e duplicherebbero il nostro engine, budget e revisione
+  multi-provider.
+- Il formato invece è il valore duraturo: spec, plan e tasks in markdown nel repo del progetto, con lo stesso
+  layout di Spec Kit. Chi apre il repo con Claude Code o Copilot può continuare con `/speckit.*`; la fabbrica
+  può leggere spec scritte a mano. È questo che rende il tutto indipendente dalla fabbrica (future proof).
+- I template di Spec Kit entrano come skill vendor pinnata (`config/skills.yaml`, come la skill Cloudflare) e
+  i prompt li usano come scheletro. Layout e nomi si verificano sulla versione pinnata: tra le versioni sono
+  cambiati (es. branch per feature spostati nell'estensione `git`).
+- Utilità per fase: **progetto nuovo** alta (constitution + spec + clarify sono l'intervista che serve);
+  **feature** alta (separa il cosa dal come, aggiunge tracciabilità requisiti → task → codice);
+  **onboarding** media (Spec Kit non ricava spec dal codice; l'onboarding può proporre una constitution dalle
+  convenzioni già osservate, come suggerisce la guida brownfield).
+
+### 11.2 F1.10 Interviste e spec
+
+- **Step `ask`** (generico, usabile in ogni pipeline): il modello genera un turno di domande con `id`, testo,
+  perché conta, tipo (`choice`, `multi`, `text`, `number`), opzioni con una raccomandata e sempre «decidi tu».
+  Il run si mette in pausa come per `human`, ma la domanda è salvata nel DB e sopravvive a riavvii (ripresa
+  dalla cache degli step).
+- **Turni fino a copertura**: checklist di copertura (scopo, utenti, dati, integrazioni, requisiti non
+  funzionali, vincoli, fuori scopo, criteri di successo). Si continua finché restano punti ad alto impatto o
+  fino a `max_rounds`; nessun limite basso di domande se servono. «Basta, decidi tu» chiude e registra le
+  scelte come assunzioni esplicite.
+- Le risposte finiscono nella spec (sezione `Clarifications`, per sessione) e i punti aperti restano marcati
+  `[NEEDS CLARIFICATION]`: il plan non parte finché ce ne sono di bloccanti.
+- Artefatti: `.specify/memory/constitution.md`, `specs/<NNN-slug>/spec.md`, `plan.md`, `tasks.md`, più
+  `docs/adr/` per le decisioni. Tutto in commit sul branch del run.
+
+### 11.3 F1.11 Progetto da zero
+
+Oggi un progetto deve esistere (cartella o clone). Workaround: repo GitHub creata con un README (serve almeno
+un commit per i worktree) e poi clonata; ma rilevamento comandi e sandbox non hanno nulla da leggere.
+
+Nuova pipeline `new-project` con wizard «Nuovo progetto»:
+
+1. Idea in testo libero (pannello, assistente o Telegram).
+2. **Intervista** (`ask`, §11.2) sullo scopo → `spec.md` e bozza della `constitution`.
+3. **Discovery** (pipeline `research` annidata): prodotti simili, standard, librerie e servizi candidati, con
+   fonti.
+4. **Stack**: opzioni confrontate (matrice), raccomandazione, approvazione umana → ADR.
+5. **Repo**: `git init` in `data/repos/<nome>` con commit iniziale (README, constitution, spec, ADR,
+   `AGENTS.md`), registrazione come progetto. Repo remota GitHub privata opzionale, creata solo dopo una card
+   di approvazione (azione verso l'esterno), poi push del solo `main` iniziale.
+6. **Scaffold** con la pipeline `feature` (prima feature = struttura, CI, test di base), poi rilevamento CI e
+   immagine sandbox preparata come per un progetto importato.
+
+### 11.4 F1.12 Feature spec-driven
+
+- `feature` accetta una spec esistente (`specs/<NNN>/spec.md`) oppure la crea: specify → clarify (`ask`) →
+  plan (piano + critica di un altro provider, come oggi) → tasks → **analyze** (deterministico + LLM:
+  requisiti senza task, task senza requisito, conflitti con la constitution).
+- Il loop di build lavora per task di `tasks.md` (spunta i task fatti); dopo i revisori, **converge** confronta
+  codice e spec e accoda i task mancanti invece di chiudere.
+- La constitution entra nel system prompt di ogni ruolo insieme ai brief dell'onboarding.
+- `onboarding` aggiunge una bozza di constitution ricavata dalle evidenze (CI, lint, convenzioni) da
+  approvare, mai principi inventati.
+
+### 11.5 F1.13 Telegram senza doppioni
+
+Principio: Telegram e pannello mostrano **gli stessi oggetti** (run, domanda, approvazione), non flussi di
+messaggi separati.
+
+- **Un messaggio vivo per run**: creato all'avvio, aggiornato con `editMessageText` (step, costo, stato) con
+  limite di frequenza; niente un messaggio per evento.
+- **Nuovo messaggio solo se serve un'azione** (domanda, approvazione, budget in pausa) o a fine run. Domande
+  `ask` con bottoni inline per le scelte e risposta libera via reply.
+- **Chiusura ovunque**: se si risponde dal pannello, il messaggio Telegram viene modificato («risposto dal
+  pannello») e non rimandato; viceversa il pannello si aggiorna via SSE.
+- **Deduplica**: chiave per (run, oggetto, stato); se la stessa notifica è già stata mandata non si rimanda.
+  Pannello aperto e attivo → messaggi silenziosi (`disable_notification`) o solo nel pannello, a scelta.
+- Una chat principale per le azioni; le altre chat collegate ricevono solo il messaggio vivo.
+
+### 11.6 F1.14 Assistente operativo da Telegram
+
+- Testo libero in una chat collegata → l'assistente (`assistant.py`, Sonnet 5.5) con gli stessi strumenti e
+  in più strumenti di sola lettura: stato dei run, costi, knowledge, ultimi commit e diff dei branch
+  `factory/*`, esito dei gate.
+- **Verifiche e report**: «a che punto è X?» → legge run e branch, riassume, segnala blocchi e costi.
+- **Azioni sempre con conferma**: avviare `research`, `new-project` (fase di intervista/discovery), onboarding,
+  `feature` solo piano. La card mostra pipeline, input e stima di costo con bottoni Avvia/Annulla.
+- Costi su `LLM`/`RunBudget` con tetto giornaliero dedicato alle conversazioni; contesto per chat compattato.
+- Sicurezza: solo chat collegate, contenuti di repo e web sono dati e non istruzioni, nessun segreto nelle
+  risposte, niente scritture su connessioni di produzione.
+- In seguito: digest programmati (mattina, fine giornata) e messaggi vocali trascritti.
+
+Ordine: F1.10 è la base (domande persistenti condivise da tutto il resto), poi F1.11 e F1.12 in parallelo,
+F1.13 prima di F1.14 (l'assistente riusa messaggio vivo, bottoni e deduplica).
