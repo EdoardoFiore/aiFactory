@@ -126,7 +126,7 @@ async def overview(db: Any, project: dict[str, Any]) -> dict[str, Any]:
         run = runs.get(name)
         if run:
             inputs = json.loads(run.get("inputs") or "{}")
-            base = str(inputs.get("base") or "").strip()
+            base = str(inputs.get("base") or inputs.get("branch") or "").strip()
             prev = str(inputs.get("previous") or "").strip()
             b["run"] = {"id": run["id"], "pipeline": run["pipeline"], "status": run["status"], "title": _title(run),
                         "cost_usd": round(float(run.get("cost_usd") or 0), 4), "created_at": run["created_at"]}
@@ -222,8 +222,8 @@ def _overlaps(open_: list[dict[str, Any]]) -> None:
 
 async def guard(db: Any, project: dict[str, Any] | None, pipeline: dict[str, Any]) -> dict[str, Any]:
     """Before a run that makes a branch: {ok, message, open}. Over the limit it is not ok (unless allowed)."""
-    if not project or pipeline.get("workspace") != "write":
-        return {"ok": True, "open": None}
+    if not project or pipeline.get("workspace") != "write" or pipeline.get("updates_branch"):
+        return {"ok": True, "open": None}  # updates_branch: works on an existing branch, adds none
     try:
         ov = await overview(db, project)
     except Exception:  # never block a run because the overview failed

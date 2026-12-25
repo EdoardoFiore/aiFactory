@@ -226,6 +226,39 @@ The development phases keep the count low:
 
 Branches not made by the factory are shown and never touched.
 
+### Git and GitHub from the panel
+
+**4 Progetti → Branch** opens with the default branch against origin:
+- ahead/behind from the last fetch, the branch checked out in your copy, uncommitted files;
+- «⬇ Aggiorna dal remoto»: `git fetch`, then the default branch moves forward only (fast-forward). If your
+  local default branch has commits origin lacks, it stops and says so: no automatic merge.
+
+Runs start from the default branch, not from whatever is checked out, unless you give a base. Turn on
+«aggiorna il principale da origin prima di ogni run» and each run pulls first; if that cannot move forward,
+the run starts from the local branch and warns.
+
+Each branch in the tree offers what fits its state:
+- «Apri PR» / «Unisci PR #n»: merged on GitHub with a method the repository allows (squash first), only if
+  it has no conflicts and required checks passed; then the local default branch is updated and the branch
+  deleted;
+- «Pubblica»: push without a PR;
+- «Aggiorna col principale»: merge, or rebase if you choose it; a rebased branch already on origin is
+  pushed with `--force-with-lease` only when you ask;
+- «Risolvi conflitti»: the `sync-branch` pipeline. An agent resolves the conflicts in the sandbox, the
+  gates must pass and no conflict marker may remain; only then the branch moves forward and is pushed;
+- «Unisci in locale»: merge without a PR, with a warning;
+- «Cancella».
+
+«Commit…» copies commits (cherry-pick) or undoes one (revert) on a new branch.
+
+Every operation first shows the factory's plan (steps, warnings, why it is blocked) and runs as a job after
+«Esegui». Merge, rebase and cherry-pick run in a temporary worktree, so your copy is not touched; on a
+conflict they undo and list the files. Git runs with hooks off, because the repository's code is
+not run on the host. The default branch is never rewritten or force-pushed.
+
+The assistant can do the same (also on Telegram) with `propose_git`: the card shows the same plan and runs
+only when you approve it, exactly as planned.
+
 ### Try the result: product preview
 
 «▶ Anteprima» (after a run with commits, on the project page, or the Telegram button) starts the

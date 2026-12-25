@@ -134,6 +134,29 @@ class Runner:
         self.tasks[rid] = asyncio.create_task(self._execute(rid, project, pipeline, clean, limits))
         return rid
 
+    async def _default_base(self, rid: str, project: dict) -> str:
+        """Runs start from the project's default branch (not whatever is checked out), brought up to date from
+        origin first when the project asks for it; a default branch behind origin is a warning."""
+        from . import gitops
+        from .branches import default_branch
+        repo = Path(project["path"])
+        default = await default_branch(repo)
+        if str((project.get("settings") or {}).get("pull_before_run", "")).lower() == "true":
+            try:
+                url = await gitops._origin(repo)
+                if url:
+                    await gitops._fetch(repo, gitops._env(url))
+                    r = await gitops._ff_default(repo, default)
+                    self.bus.publish(rid, "log", None, message=f"{default} aggiornato da origin: "
+                                     + (f"{r['commits']} commit nuovi" if r.get("updated") else "già al passo"))
+            except Exception as e:  # the run goes on from the local branch; the reason is shown
+                self.bus.publish(rid, "warning", None, message=f"aggiornamento di {default} da origin non riuscito: {e}")
+        st = await gitops.status(project)
+        for note in st.get("notes", []):
+            if "indietro" in note or "attivo" in note:
+                self.bus.publish(rid, "warning", None, message=note)
+        return default
+
     async def _execute(self, rid: str, project: dict | None, pipeline: dict, inputs: dict, limits: dict) -> None:
         run_dir = DATA_DIR / "runs" / rid
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +186,8 @@ class Runner:
                         ref = old["base_commit"]  # same code as the interrupted run, so its steps still apply
                         self.bus.publish(rid, "log", None, message=f"ripresa del run {old['id']}: i passi già "
                                          "completati vengono riusati senza nuove chiamate")
+                    elif not ref and await workspace.is_git_repo(Path(project["path"])):
+                        ref = await self._default_base(rid, project)
                     w = await workspace.create(rid, Path(project["path"]), mode, ref or None)
                     ctx.ws, ctx.base_commit, ctx.branch = w["ws"], w["base_commit"], w["branch"]
                     self.db.update_run(rid, workspace=str(w["ws"]), branch=w["branch"], base_commit=w["base_commit"])
@@ -189,6 +214,9 @@ class Runner:
                     if sha:
                         self.bus.publish(rid, "log", None, message=f"lavoro non concluso salvato sul branch "
                                          f"{w['branch']} (commit {sha[:10]})")
+                    elif w.get("source") and w.get("branch") and ctx.drop_branch:
+                        await workspace.git("branch", "-D", w["branch"], cwd=Path(w["source"]), check=False)
+                        self.db.update_run(rid, branch=None)
                     elif w.get("source") and w.get("branch"):
                         # nothing of its own on the branch: it would only add to the list
                         from .branches import drop_if_empty

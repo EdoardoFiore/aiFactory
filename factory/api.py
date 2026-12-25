@@ -488,6 +488,50 @@ async def project_branches_delete(pid: str, body: BranchDeleteIn) -> dict:
     return {"deleted": done, "errors": errors}
 
 
+class GitOpIn(BaseModel):
+    op: str
+    args: dict[str, Any] = {}
+
+
+@app.get("/api/projects/{pid}/git")
+async def project_git(pid: str) -> dict:
+    """The default branch against origin (local refs: «Aggiorna da origin» fetches), the working copy."""
+    from . import gitops
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    return await gitops.status(proj)
+
+
+@app.post("/api/projects/{pid}/git/plan")
+async def project_git_plan(pid: str, body: GitOpIn) -> dict:
+    """What a git operation would do: steps, warnings, why it is blocked. Nothing changes."""
+    from . import gitops
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    try:
+        return await gitops.plan(S.db, proj, body.op, body.args)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/git/run")
+async def project_git_run(pid: str, body: GitOpIn) -> dict:
+    """Run a git operation the user confirmed, as a job (Monitor → Attività)."""
+    from . import gitops
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    try:
+        p = await gitops.plan(S.db, proj, body.op, body.args)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    if p["blocked"]:
+        raise HTTPException(409, p["blocked"])
+    return gitops.start_job(S.jobs, S.db, proj, body.op, body.args, p["title"])
+
+
 @app.get("/api/runs/{rid}")
 def run_detail(rid: str) -> dict:
     r = S.db.get_run(rid)

@@ -1,0 +1,102 @@
+title: Risolvi conflitti
+category: costruisci
+use_when: >
+  Un branch non si unisce più al principale (conflitti, PR bloccata, «indietro»): va aggiornato.
+produces: >
+  Il branch indicato aggiornato con il principale (commit di merge), conflitti risolti da un agente,
+  test superati; pubblicato su origin se c'era già. La PR si aggiorna da sola.
+description: >
+  Porta il branch principale dentro un branch (tipicamente factory/<run> con una PR aperta). Senza
+  conflitti è un merge e basta; con conflitti un agente li risolve tenendo il senso di entrambi i lati,
+  poi gate test/lint e controllo che non restino marcatori. Solo se tutto passa il branch avanza (solo in
+  avanti, mai riscritto) ed è pubblicato su origin; altrimenti il tentativo resta su factory/<run>.
+workspace: write
+updates_branch: true
+ref_input: branch
+result: report
+inputs:
+  - {name: branch, type: text, required: true, label: "Branch da aggiornare (es. factory/<run>)"}
+  - {name: push, type: bool, default: true, label: "Pubblica su origin il branch aggiornato (se c'è già)"}
+  - {name: model, type: text, label: "Modello (vuoto = ruolo quick, Sonnet)"}
+
+steps:
+  - id: merge
+    name: Merge del principale
+    type: builtin
+    fn: merge_default
+
+  - id: loop
+    name: Risoluzione e gate
+    type: loop
+    max_rounds: 2
+    when: "a.merge.behind > 0"
+    until: "a.check.ok and a.gates.ok"
+    reset_each_round: [check, gates]
+    steps:
+      - id: resolve
+        name: Risolvi i conflitti
+        type: agent
+        role: quick
+        engine: auto
+        model: "{{ inputs.model or '' }}"
+        tools: [read, write, exec]
+        warm: true
+        max_steps: 40
+        when: "not a.merge.clean or round > 1"
+        prompt: sync/resolve.md
+        schema: sync/resolve.schema.json
+
+      - id: check
+        name: Marcatori di conflitto
+        type: builtin
+        fn: conflict_check
+
+      - id: gates
+        name: Gate deterministici
+        type: builtin
+        fn: run_gates
+        when: "a.check.ok"
+
+  - id: finish
+    name: Commit di merge
+    type: builtin
+    fn: finish_merge
+    when: "a.merge.behind > 0 and a.check.ok and a.gates.ok and (a.merge.clean or a.resolve.status == 'done')"
+    args:
+      message: "Merge {{ a.merge.default }} into {{ inputs.branch }}"
+
+  - id: advance
+    name: Aggiorna il branch
+    type: builtin
+    fn: advance_branch
+    when: "a.finish.sha"
+    args:
+      branch: "{{ inputs.branch }}"
+      push: "=inputs.push"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Aggiornamento di `{{ inputs.branch }}` con `{{ a.merge.default }}`
+
+      {% if a.merge.behind == 0 %}Niente da fare: `{{ inputs.branch }}` contiene già tutto `{{ a.merge.default }}`.
+      {% elif a.advance.to %}Fatto: `{{ inputs.branch }}` ora è `{{ a.advance.to }}` ({{ a.merge.behind }} commit di `{{ a.merge.default }}` portati dentro){% if a.advance.pushed %}, pubblicato su origin{% endif %}.
+      {% else %}Non concluso: `{{ inputs.branch }}` non è cambiato. {% if not a.check.ok %}Restano marcatori di conflitto in: {{ a.check.left | join(', ') }}.{% elif not a.gates.ok %}I gate non passano dopo la risoluzione.{% elif a.resolve.status != 'done' %}L'agente si è fermato: {{ a.resolve.reason }}{% endif %}
+      {% endif %}
+      {% if a.merge.conflicts %}## Conflitti
+      {% for f in a.merge.conflicts %}- `{{ f }}`
+      {% endfor %}
+      {% if a.resolve.summary %}{{ a.resolve.summary }}{% endif %}
+      {% if a.resolve.decisions %}### Scelte
+      {% for d in a.resolve.decisions %}- {{ d }}
+      {% endfor %}{% endif %}{% endif %}
+      {% if a.gates %}## Gate
+      {{ a.gates.summary }}{% endif %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

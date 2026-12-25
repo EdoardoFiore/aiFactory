@@ -236,7 +236,8 @@ def validate_inputs(pipeline: dict, inputs: dict[str, Any]) -> dict[str, Any]:
 # -- step cache (resuming an interrupted run) ----------------------------------------------
 
 CACHE_TYPES = {"llm", "agent", "builtin"}
-NO_CACHE_BUILTINS = {"write_files", "http_fixtures", "commit"}  # side effects: always run again
+NO_CACHE_BUILTINS = {"write_files", "http_fixtures", "commit", "merge_default", "conflict_check", "finish_merge",
+                     "advance_branch"}  # side effects: always run again
 # create_project, github_publish and start_run are cached on purpose: a resumed run reuses what they
 # did (the project, the repository, the started run) instead of doing it a second time
 
@@ -352,6 +353,7 @@ class RunContext:
     art_prefix: str = ""             # nested pipelines: "<step>/" prefix of their artifact names
     stack: tuple[str, ...] = ()      # names of the pipelines being run, outermost first
     resume_dir: Path | None = None   # run dir of the interrupted run this one resumes (its step cache)
+    drop_branch: bool = False        # the run's branch is redundant at the end (its work moved to another)
 
     def http_quota(self) -> None:
         cap = int(self.limits.get("max_http_calls", 80))
@@ -1337,6 +1339,83 @@ class Engine:
             raise StepFailed("no workspace")
         sha = await workspace.commit(ctx.ws, args.get("message") or f"aiFactory run {ctx.run_id}")
         return {"sha": sha, "branch": ctx.branch}
+
+    async def b_merge_default(self, args: dict, sid: str) -> Any:
+        """Start merging the default branch into the workspace; conflicts stay in the files, with markers."""
+        from .branches import default_branch
+        ctx = self.ctx
+        if not ctx.ws or not ctx.project:
+            raise StepFailed("no workspace")
+        default = await default_branch(Path(ctx.project["path"]))
+        head = (await workspace.git("rev-parse", "HEAD", cwd=ctx.ws)).strip()
+        behind = int((await workspace.git("rev-list", "--count", f"HEAD..{default}", cwd=ctx.ws)).strip() or 0)
+        if not behind:
+            return {"default": default, "behind": 0, "clean": True, "conflicts": [], "head": head}
+        await workspace.git(*workspace.GIT_ID, "merge", "--no-ff", "--no-commit", default, cwd=ctx.ws, check=False)
+        conflicts = [f for f in (await workspace.git("diff", "--name-only", "--diff-filter=U", cwd=ctx.ws)).splitlines() if f]
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"merge di {default} ({behind} commit): "
+                        + (f"{len(conflicts)} file in conflitto" if conflicts else "nessun conflitto"))
+        return {"default": default, "behind": behind, "clean": not conflicts, "conflicts": conflicts, "head": head}
+
+    async def b_conflict_check(self, args: dict, sid: str) -> Any:
+        """No conflict markers left in the files that conflicted (nor anywhere in the change)."""
+        ctx = self.ctx
+        if not ctx.ws:
+            return {"ok": True, "left": []}
+        await workspace.git("add", "-A", cwd=ctx.ws)
+        out = await workspace.git("diff", "--cached", "--check", cwd=ctx.ws, check=False)
+        left = sorted({ln.split(":", 1)[0] for ln in out.splitlines() if "conflict marker" in ln})
+        return {"ok": not left, "left": left}
+
+    async def b_finish_merge(self, args: dict, sid: str) -> Any:
+        """Commit the merge started by merge_default (a merge commit with both parents)."""
+        ctx = self.ctx
+        if not ctx.ws:
+            raise StepFailed("no workspace")
+        await workspace.git("add", "-A", cwd=ctx.ws)
+        merging = (await workspace.git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=ctx.ws, check=False)).strip()
+        if not merging:
+            return {"sha": None}
+        await workspace.git(*workspace.GIT_ID, "commit", "-q", "--no-edit", "-m",
+                            args.get("message") or "Merge the default branch", cwd=ctx.ws)
+        return {"sha": (await workspace.git("rev-parse", "HEAD", cwd=ctx.ws)).strip(), "branch": ctx.branch}
+
+    async def b_advance_branch(self, args: dict, sid: str) -> Any:
+        """Move an existing branch forward to this run's commit (fast-forward only), push it if it is on
+        origin, and drop the run's own branch, which is then the same commit."""
+        from . import gitops
+        from .branches import BRANCH_RX
+        ctx = self.ctx
+        target = str(args.get("branch") or "").strip()
+        if not ctx.ws or not ctx.project or not target or target.startswith("-") or not BRANCH_RX.match(target):
+            raise StepFailed("branch da aggiornare non valido")
+        repo = Path(ctx.project["path"])
+        new = (await workspace.git("rev-parse", "HEAD", cwd=ctx.ws)).strip()
+        old = (await workspace.git("rev-parse", "--verify", "--quiet", f"refs/heads/{target}", cwd=repo,
+                                   check=False)).strip()
+        if not old:
+            raise StepFailed(f"branch {target} non trovato")
+        anc = await gitops._rc(repo, "merge-base", "--is-ancestor", old, new)
+        if anc[0]:
+            raise StepFailed(f"{target} è cambiato durante il run: il risultato resta sul branch {ctx.branch}")
+        if target in await gitops._checked_out(repo):
+            raise StepFailed(f"{target} è aperto in una copia di lavoro: il risultato resta sul branch {ctx.branch}")
+        async with workspace.repo_lock(repo):
+            await workspace.git("update-ref", f"refs/heads/{target}", new, old, cwd=repo)
+        out: dict[str, Any] = {"branch": target, "from": old[:10], "to": new[:10], "pushed": False}
+        on_origin = (await workspace.git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{target}", cwd=repo,
+                                         check=False)).strip()
+        if on_origin and args.get("push", True) and not self.ctx.limits.get("mock"):
+            url = await gitops._origin(repo)
+            try:
+                await gitops._push(repo, url, gitops._env(url), target)
+                out["pushed"] = True
+            except gitops.GitOpError as e:
+                ctx.bus.publish(ctx.run_id, "warning", sid, message=str(e))
+        ctx.drop_branch = True  # factory/<run> now points at the same commit as the target
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"{target} aggiornato a {new[:10]}"
+                        + (" e pubblicato su origin" if out["pushed"] else ""))
+        return out
 
     async def b_glob(self, args: dict, sid: str) -> Any:
         pattern = args["pattern"]

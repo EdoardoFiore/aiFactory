@@ -1,0 +1,11 @@
+{
+ "type": "object",
+ "properties": {
+  "status": {"type": "string", "enum": ["done", "blocked"]},
+  "summary": {"type": "string", "description": "how the conflicts were resolved, two or three sentences"},
+  "decisions": {"type": "array", "items": {"type": "string"}, "description": "per file: which side was kept or how they were combined"},
+  "tests_run": {"type": "string"},
+  "reason": {"type": "string", "description": "for blocked: what decision is needed"}
+ },
+ "required": ["status", "summary"]
+}

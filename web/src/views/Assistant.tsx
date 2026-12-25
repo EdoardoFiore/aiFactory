@@ -41,6 +41,7 @@ const KIND_LABEL: Record<string, string> = {
   clone_repo: "Clonazione repository",
   project_settings: "Impostazioni progetto",
   open_pr: "Apri PR",
+  git_op: "Git",
 };
 
 export default function AssistantView(props: { projects: Project[]; notify: Notify; openRun: (id: string) => void; refreshProjects: () => void }) {
@@ -452,6 +453,18 @@ function Proposal(props: {
               </label>
             </div>
             <div className="small dim">Il codice di terzi viene clonato nella cartella dati e gira solo nella sandbox Docker.</div>
+          </>
+        )}
+        {it.kind === "git_op" && (
+          <>
+            <div className="small dim">
+              {p.op_title || p.op} · progetto {props.projects.find((x) => x.id === p.project_id)?.name || p.project_id}
+            </div>
+            <ol className="small gitsteps">
+              {(p.steps || []).map((s: string, i: number) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ol>
           </>
         )}
         {it.kind === "project_settings" && (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type BranchInfo, type BranchOverview, type Project } from "../api";
+import { api, type BranchInfo, type BranchOverview, type GitStatus, type Json, type Project } from "../api";
 import { useJobs } from "../hooks";
+import { GitBar, GitConfirm } from "./GitOps";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -28,9 +29,26 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
   const [busy, setBusy] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
-  const jobs = useJobs({ project_id: props.project.id, limit: 3 });
+  const [gst, setGst] = useState<GitStatus | null>(null);
+  const [op, setOp] = useState<{ op: string; args: Json } | null>(null);
+  const jobs = useJobs({ project_id: props.project.id, limit: 5 });
   const refreshing = jobs.find((j) => j.kind === "branches" && j.status === "running");
-  const load = () => api.branches(props.project.id).then(setOv).catch((e) => props.notify(String(e), "bad"));
+  const gitRunning = jobs.find((j) => j.kind === "git" && j.status === "running");
+  const load = () => {
+    api.branches(props.project.id).then(setOv).catch((e) => props.notify(String(e), "bad"));
+    api.gitStatus(props.project.id).then(setGst).catch(() => setGst(null));
+  };
+  const lastGit = jobs.find((j) => j.kind === "git");
+  useEffect(() => {
+    if (!lastGit || lastGit.status === "running") return;
+    load();
+    if (lastGit.status === "failed" && Date.now() / 1000 - (lastGit.finished || 0) < 30) props.notify(`${lastGit.title}: ${lastGit.error}`, "bad");
+  }, [lastGit?.id, lastGit?.status]);
+  const startSync = (branch: string) =>
+    api
+      .startRun({ project_id: props.project.id, pipeline: "sync-branch", inputs: { branch }, limits: {} })
+      .then((r) => props.openRun(r.id))
+      .catch((e) => props.notify(String(e), "bad"));
   useEffect(() => {
     setOv(null);
     load();
@@ -70,6 +88,9 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
 
   return (
     <div className="branches">
+      <GitBar project={props.project} status={gst} busy={!!gitRunning} notify={props.notify} onOp={(o, a) => setOp({ op: o, args: a })} onSaved={load} />
+      {gitRunning && <div className="small dim">⏳ {gitRunning.title}{gitRunning.step ? ` · ${gitRunning.step}` : ""}</div>}
+      {op && <GitConfirm project={props.project} op={op.op} args={op.args} notify={props.notify} onClose={() => setOp(null)} />}
       <div className="branches__head">
         <span>
           principale <code>{ov.default}</code> · <b>{ov.counts?.open ?? 0}</b> branch aperti
@@ -133,7 +154,20 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
                   {b.overlaps!.map((o) => `stessi file di ${o.branch} (${o.count})`).join(" · ")}
                 </div>
               )}
-              {isOpen && <Detail b={b} ov={ov} busy={busy} openRun={props.openRun} onDelete={() => del([b.name], b.name)} notify={props.notify} reload={load} />}
+              {isOpen && (
+                <Detail
+                  b={b}
+                  ov={ov}
+                  busy={busy || !!gitRunning}
+                  openRun={props.openRun}
+                  onDelete={() => del([b.name], b.name)}
+                  onOp={(o, a) => setOp({ op: o, args: a })}
+                  onSync={() => startSync(b.name)}
+                  github={!!gst?.github}
+                  notify={props.notify}
+                  reload={load}
+                />
+              )}
             </div>
           );
         })}
@@ -159,11 +193,16 @@ function Detail(props: {
   busy: boolean;
   openRun: (id: string) => void;
   onDelete: () => void;
+  onOp: (op: string, args: Json) => void;
+  onSync: () => void;
+  github: boolean;
   notify: Notify;
   reload: () => void;
 }) {
   const { b } = props;
   const canDelete = b.factory && b.state !== "working" && !b.default;
+  const prOpen = b.pr && b.pr.state === "open" && !b.pr.merged;
+  const working = b.state === "working";
   return (
     <div className="br__detail small">
       {(b.notes || []).map((n) => (
@@ -220,6 +259,43 @@ function Detail(props: {
             }
           >
             🔀 Apri PR
+          </button>
+        )}
+        {!b.default && !working && (b.ahead ?? 0) > 0 && (
+          <>
+            {b.action === "pr" && !b.run && !b.pr && props.github && (
+              <button className="btn btn--small btn--primary" disabled={props.busy} onClick={() => props.onOp("pr", { branch: b.name })}>
+                🔀 Apri PR
+              </button>
+            )}
+            {prOpen && (
+              <button className="btn btn--small btn--primary" disabled={props.busy} onClick={() => props.onOp("merge_pr", { branch: b.name, number: b.pr!.number })}>
+                ✔ Unisci PR #{b.pr!.number}
+              </button>
+            )}
+            {!b.on_origin && (
+              <button className="btn btn--small" disabled={props.busy} onClick={() => props.onOp("publish", { branch: b.name })} title="git push del branch, senza PR">
+                ⬆ Pubblica
+              </button>
+            )}
+            {(b.behind ?? 0) > 0 && (
+              <button className="btn btn--small" disabled={props.busy} onClick={() => props.onOp("update_branch", { branch: b.name })} title={`porta i ${b.behind} commit nuovi del principale in questo branch`}>
+                ⟳ Aggiorna col principale
+              </button>
+            )}
+            {(b.behind ?? 0) > 0 && (
+              <button className="btn btn--small" disabled={props.busy} onClick={props.onSync} title="pipeline sync-branch: un agente risolve i conflitti nella sandbox, i gate controllano, il branch avanza">
+                🤖 Risolvi conflitti
+              </button>
+            )}
+            <button className="btn btn--small" disabled={props.busy} onClick={() => props.onOp("merge_local", { branch: b.name })} title="merge nel principale senza pull request">
+              Unisci in locale
+            </button>
+          </>
+        )}
+        {!b.default && !b.factory && (
+          <button className="btn btn--small btn--bad" disabled={props.busy} onClick={() => props.onOp("delete_branch", { branch: b.name, any_branch: true })}>
+            Cancella
           </button>
         )}
         {canDelete && (

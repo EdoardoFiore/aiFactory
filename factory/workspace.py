@@ -14,11 +14,17 @@ COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "_
                                      ".next", "target", ".mypy_cache", ".pytest_cache")
 
 
-async def git(*args: str, cwd: Path, check: bool = True) -> str:
+# Git runs on this computer, not in the sandbox: nothing from the repository may run with it. Hooks (e.g. a
+# tracked .husky/ wired by core.hooksPath) and an fsmonitor command are switched off for every call.
+SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+
+async def git(*args: str, cwd: Path, check: bool = True, env: dict[str, str] | None = None,
+              timeout: float = 600) -> str:
     from . import procs
-    proc = await procs.spawn("git", *args, cwd=str(cwd), stdout=asyncio.subprocess.PIPE,
-                             stderr=asyncio.subprocess.PIPE)
-    out, err, timed_out = await procs.communicate(proc, 600)
+    proc = await procs.spawn("git", *SAFE_GIT, *args, cwd=str(cwd), stdout=asyncio.subprocess.PIPE,
+                             stderr=asyncio.subprocess.PIPE, **({"env": env} if env else {}))
+    out, err, timed_out = await procs.communicate(proc, timeout)
     if timed_out:
         raise RuntimeError(f"git {' '.join(args)}: timed out")
     if check and proc.returncode != 0:

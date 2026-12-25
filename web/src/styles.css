@@ -635,20 +635,20 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .newproj { display: grid; gap: 0.3rem; margin: 0.8rem 0; padding: 0.6rem 1ch; border: 1px dashed var(--rule); }
 
 /* after a run: PR and detected commands */
-.afterrun { border: 1px solid var(--line, #333); padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
+.afterrun { border: 1px solid var(--rule); padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
 .afterrun__title { font-weight: bold; margin-bottom: 0.3rem; }
 .afterrun__row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin: 0.25rem 0; }
 .afterrun__det { flex-direction: column; align-items: flex-start; }
 .afterrun__det ul { margin: 0.2rem 0 0.2rem 1rem; padding: 0; }
 
 /* project page: new feature in one field */
-.quickfeat { border: 1px solid var(--line, #333); padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; }
+.quickfeat { border: 1px solid var(--rule); padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; }
 .quickfeat__title { font-weight: bold; margin-bottom: 0.3rem; }
 .quickfeat textarea { width: 100%; }
 .quickfeat__specs { margin: 0.3rem 0 0 1rem; padding: 0; }
 .quickfeat__specs li { margin: 0.2rem 0; }
 
-.asst__ctx { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; padding: 0.3rem 0 0.5rem; border-bottom: 1px solid var(--line, #333); margin-bottom: 0.5rem; }
+.asst__ctx { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; padding: 0.3rem 0 0.5rem; border-bottom: 1px solid var(--rule); margin-bottom: 0.5rem; }
 
 /* Avvia: pipelines grouped by purpose, tabs Avvia / Come funziona / Definizione */
 .startlist__hint { margin: 0 0 0.6rem; }
@@ -683,3 +683,13 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .st--done { color: var(--muted); }
 .st--other { color: var(--muted); border-style: dashed; }
 .branches__help { margin-top: 0.8rem; }
+
+/* git operations */
+.gitbar { border: 1px solid var(--rule); padding: 6px 8px; margin-bottom: 8px; display: grid; gap: 4px; }
+.gitbar__line { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
+.gitbar__adv { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gitbar__adv .cell { min-width: 220px; }
+.gitconfirm { border: 1px solid var(--focus); padding: 8px 10px; margin-bottom: 8px; display: grid; gap: 6px; }
+.gitconfirm__head { display: flex; justify-content: space-between; }
+.gitsteps { margin: 2px 0 2px 18px; padding: 0; }
+.gitsteps li { margin: 1px 0; }

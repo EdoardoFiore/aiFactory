@@ -721,6 +721,12 @@ class Messenger:
                          + (" · simulazione (gratis)" if p.get("simulate") else f" · spesa massima {_usd(cap)}"))
             for k, v in list((p.get("inputs") or {}).items())[:8]:
                 lines.append(f"• {html.escape(k)}: {html.escape(str(v)[:300])}")
+        elif card.get("kind") == "git_op":
+            proj = self.db.get_project(p.get("project_id")) if p.get("project_id") else None
+            lines.append(f"git · {html.escape(p.get('op_title') or p.get('op', ''))}"
+                         + (f" · progetto {html.escape(proj['name'])}" if proj else ""))
+            for step in (p.get("steps") or [])[:10]:
+                lines.append(f"• {html.escape(str(step)[:300])}")
         else:
             lines.append(f"<pre>{html.escape(json.dumps(p, ensure_ascii=False)[:1200])}</pre>")
         if card.get("warning"):

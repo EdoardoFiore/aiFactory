@@ -177,7 +177,7 @@ export interface AsstItem {
   options?: string[];
   allow_text?: boolean;
   answer?: string;
-  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings";
+  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings" | "open_pr" | "git_op";
   title?: string;
   explanation?: string;
   warning?: string;
@@ -539,6 +539,9 @@ export const api = {
       return await req<{ id: string }>("POST", "/api/runs", { ...body, allow_extra_branch: true });
     }
   },
+  gitStatus: (pid: string) => req<GitStatus>("GET", `/api/projects/${pid}/git`),
+  gitPlan: (pid: string, op: string, args: Json) => req<GitPlan>("POST", `/api/projects/${pid}/git/plan`, { op, args }),
+  gitRun: (pid: string, op: string, args: Json) => req<Job>("POST", `/api/projects/${pid}/git/run`, { op, args }),
   branches: (pid: string) => req<BranchOverview>("GET", `/api/projects/${pid}/branches`),
   refreshBranches: (pid: string) => req<Job>("POST", `/api/projects/${pid}/branches/refresh`),
   deleteBranches: (pid: string, names: string[], remote: boolean) =>
@@ -679,4 +682,30 @@ export interface BranchOverview {
   branches: BranchInfo[];
   warnings: string[];
   counts?: { open: number; cleanup: number; total: number };
+}
+
+export interface GitStatus {
+  git: boolean;
+  default?: string;
+  current?: string | null;
+  dirty?: number;
+  origin?: boolean;
+  github?: string | null;
+  origin_url?: string;
+  ahead?: number;
+  behind?: number;
+  fetched_at?: number | null;
+  no_remote_branch?: boolean;
+  notes?: string[];
+}
+
+export interface GitPlan {
+  op: string;
+  title: string;
+  project_id: string;
+  default: string;
+  steps: string[];
+  warnings: string[];
+  blocked: string | null;
+  args: Json;
 }
