@@ -401,6 +401,32 @@ che verifica la proposta attesa nel mock.
   interruzione pulita, comportamento senza accesso al disco fuori dal worktree, licenza e
   distribuzione nell'app desktop (F2.0). Se uno di questi punti non regge, si tiene il nostro agente.
 
+**Web per l'agente `quick` (come in Claude Code), senza toccare la sandbox offline**
+- Distinzione: `--network none` protegge dal codice di terzi *eseguito* (dipendenze, test, script di
+  build). Resta com'è. La navigazione è dell'agente, non dei comandi: nessuna rete viene data alla
+  sandbox per permettere di navigare.
+- Solo strumenti web lato server dell'API Anthropic (`web_search`, `web_fetch`), eseguiti da Anthropic:
+  non raggiungono `127.0.0.1` (il pannello e la sua API), la LAN né indirizzi privati; non scaricano URL
+  inventati dal modello (solo URL già comparsi nella conversazione); rifiutano URL con credenziali.
+  WebFetch/WebSearch locali dell'SDK disattivati (verifica nello spike; in alternativa uno strumento
+  `web` nostro che delega a una chiamata separata con gli strumenti lato server e riceve solo la domanda,
+  non il codice).
+- `url_sources`: i risultati dello strumento che esegue comandi nella sandbox non contano come fonte di
+  URL (un comando può stampare un URL scritto dal modello con dati dentro).
+- Per progetto, in Impostazioni: web spento, solo documentazione (`allowed_domains`: registri dei
+  pacchetti, documentazione ufficiale dei manifest, GitHub) o aperto con `blocked_domains`. `max_uses`
+  per turno e `max_content_tokens` da `limits.yaml`; ricerche e token contati in `RunBudget`.
+- Visibile: ogni ricerca e ogni URL letto è un evento del run e finisce nel report («Fonti consultate»).
+- Il contenuto web è dato, non istruzioni: quello che l'agente ne ricava passa da gate, revisione e
+  branch come il resto; il merge resta umano.
+- Dipendenze nuove suggerite dal web: evidenziate nel report (manifest e lockfile), controllate dal
+  revisore (esistenza, età, nomi simili a pacchetti noti) e installate solo ricostruendo l'immagine
+  preparata con conferma. Codice copiato dal web: il revisore controlla licenza e provenienza.
+- Rischio residuo dichiarato: le query di ricerca escono verso il motore di ricerca e i siti vedono gli
+  URL letti. Per progetti riservati il default è «solo documentazione» o spento.
+- In seguito: browser vero (pagine JavaScript) in un container separato con rete in uscita ma senza il
+  repository montato e con gli indirizzi privati bloccati, condiviso con le verifiche della demo (F1.17).
+
 **Livello 4, iterazione**
 - «Ancora», «no, così» proseguono sullo stesso worktree e branch della conversazione invece di aprire
   un run nuovo; ogni giro è un run collegato con il suo costo.
