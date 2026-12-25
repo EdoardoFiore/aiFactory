@@ -51,7 +51,7 @@ HELP = (
     "/approve &lt;run&gt; [nota]: approva\n"
     "/reject &lt;run&gt; [nota]: rifiuta\n"
     "/stop &lt;run&gt;: ferma un run\n"
-    "/digest: riepilogo delle ultime 24 ore\n"
+    "/digest [ai|base]: riepilogo delle ultime 24 ore (ai = con sintesi del modello)\n"
     "/new: nuova conversazione con l'assistente\n"
     "/project [nome]: progetto della conversazione · /model [nome]: modello che risponde\n"
     "Scrivi liberamente per parlare con l'assistente (stato dei lavori, verifiche, avvio di ricerche e "
@@ -801,7 +801,65 @@ class Messenger:
             return str(e)[:180]
         return "?"
 
-    # -- Telegram: daily digest (no model calls) ---------------------------------------
+    # -- Telegram: voice messages ------------------------------------------------------------
+    async def _voice_text(self, token: str, msg: dict) -> str:
+        """Transcribe a voice message and echo the text, so the user sees what the assistant got.
+        The audio stays in memory; only the text goes on, as if it had been typed."""
+        from . import voice as V
+        chat_id = msg["chat"]["id"]
+        v = msg.get("voice") or msg.get("audio") or {}
+        if not AS.load_prefs()["telegram"].get("voice"):
+            await self._reply(token, chat_id, "I messaggi vocali sono spenti: attivali in Impostazioni → Messaggistica "
+                              "(trascrizione a pagamento, al secondo) oppure scrivi il messaggio.")
+            return ""
+        if int(v.get("file_size") or 0) > 20_000_000:
+            await self._reply(token, chat_id, "Audio troppo grande (massimo 20 MB).")
+            return ""
+        try:
+            f = await self._tg(token, "getFile", file_id=v.get("file_id"))
+            path = (f.get("result") or {}).get("file_path")
+            if not f.get("ok") or not path:
+                raise RuntimeError("file non disponibile")
+            r = await self._client.get(f"https://api.telegram.org/file/bot{token}/{path}", timeout=60)
+            if r.status_code != 200:
+                raise RuntimeError(f"download non riuscito ({r.status_code})")
+            await self._tg(token, "sendChatAction", chat_id=chat_id, action="typing")
+            name = path.rsplit("/", 1)[-1] or "voice.ogg"
+            if name.endswith(".oga"):
+                name = name[:-4] + ".ogg"
+            res = await V.transcribe(self.db, r.content, name, float(v.get("duration") or 0))
+        except httpx.HTTPError as e:  # its message can carry the file URL, which holds the bot token
+            await self._reply(token, chat_id, f"🎙 download non riuscito ({type(e).__name__})")
+            return ""
+        except (ValueError, RuntimeError) as e:
+            await self._reply(token, chat_id, f"🎙 {html.escape(str(e)[:300])}")
+            return ""
+        text = res["text"].strip()
+        if not text:
+            await self._reply(token, chat_id, "🎙 Non ho sentito parole: riprova o scrivi.")
+            return ""
+        cost = f" · {_usd(res['cost_usd'])}" if res.get("cost_usd") else ""
+        await self._reply(token, chat_id, f"🎙 <i>{html.escape(text[:1500])}</i>{cost}")
+        return text
+
+    # -- Telegram: daily digest (no model calls unless the summary is on) -------------------
+    async def _digest_full(self, summary: bool) -> str:
+        text = self._digest_text()
+        if not summary:
+            return text
+        from . import voice as V
+        facts = re.sub(r"<[^>]+>", "", text)
+        for r in self.db.list_runs(40):
+            if (r.get("created_at") or 0) >= time.time() - 86400:
+                facts += f"\nrun {r['id']} {r['pipeline']} {r['status']} ${r.get('cost_usd') or 0:.2f} " \
+                         f"{(r.get('title') or '')[:80]} {(r.get('error') or '')[:200]}"
+        try:
+            res = await V.summarize_digest(self.db, html.unescape(facts))
+        except Exception as e:  # the plain digest always goes out
+            return text + f"\n\n<i>sintesi non disponibile: {html.escape(str(e)[:120])}</i>"
+        return (f"{html.escape(res['text'])}\n<i>sintesi {html.escape(res['model'])}, {_usd(res['cost_usd'])}</i>\n\n"
+                + text)[:4000]
+
     def _digest_text(self, hours: int = 24) -> str:
         since = time.time() - hours * 3600
         runs = [r for r in self.db.list_runs(300) if (r.get("created_at") or 0) >= since]
@@ -843,7 +901,7 @@ class Messenger:
                 if last == today:
                     continue
                 mark.write_text(json.dumps({"date": today}))
-                await self._reply(token, prefs["telegram"]["chats"][0]["id"], self._digest_text())
+                await self._reply(token, prefs["telegram"]["chats"][0]["id"], await self._digest_full(bool(d.get("summary"))))
             except Exception:  # the digest must never stop the server
                 log.exception("digest failed")
 
@@ -912,6 +970,11 @@ class Messenger:
         chat_id = chat.get("id")
         if chat_id is None:
             return
+        if not text and (msg.get("voice") or msg.get("audio")) and self._authorized(chat_id):
+            text = await self._voice_text(token, msg)
+            if not text:
+                return
+            msg = {**msg, "text": text}
         if not text.startswith("/"):
             if text and self._authorized(chat_id) and not await self._question_text(token, msg):
                 await self._asst_text(token, msg)
@@ -1016,7 +1079,8 @@ class Messenger:
             self.assistant.create(f"Telegram · {title}", {"kind": "telegram", "ref": chat_id})
             await self._reply(token, chat_id, "Nuova conversazione con l'assistente: scrivi pure.")
         elif cmd == "/digest":
-            await self._reply(token, chat_id, self._digest_text())
+            want = rest.lower() in ("ai", "sintesi") or bool((AS.load_prefs()["telegram"].get("digest") or {}).get("summary"))
+            await self._reply(token, chat_id, await self._digest_full(want and rest.lower() != "base"))
         elif cmd == "/stop":
             rid = self._find_run(rest)
             ok = bool(rid) and self.runner.cancel(rid)

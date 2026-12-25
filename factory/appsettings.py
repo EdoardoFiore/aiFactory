@@ -59,7 +59,8 @@ DEFAULT_PREFS: dict[str, Any] = {
     },
     "telegram": {"enabled": False, "chats": [],
                  "assistant": True,   # free text in a linked chat goes to the assistant
-                 "digest": {"enabled": False, "hour": 8}},  # daily summary (no model calls)
+                 "voice": False,      # voice messages transcribed (transcriber role, costs per second)
+                 "digest": {"enabled": False, "hour": 8, "summary": False}},  # daily summary; summary = model
     "discord": {"enabled": False},
 }
 
@@ -167,10 +168,13 @@ def save_prefs(patch: dict[str, Any]) -> dict[str, Any]:
     allowed = {"mock", "base_url", "notify", "telegram", "discord"}
     patch = {k: v for k, v in patch.items() if k in allowed}
     if "telegram" in patch:  # chats are changed only through pairing and unpairing
-        t = {k: v for k, v in patch["telegram"].items() if k in ("enabled", "assistant", "digest")}
+        t = {k: v for k, v in patch["telegram"].items() if k in ("enabled", "assistant", "digest", "voice")}
+        if "voice" in t:
+            t["voice"] = bool(t["voice"])
         if "digest" in t:
             d = t["digest"] if isinstance(t["digest"], dict) else {}
-            t["digest"] = {"enabled": bool(d.get("enabled")), "hour": max(0, min(23, int(d.get("hour", 8) or 0)))}
+            t["digest"] = {"enabled": bool(d.get("enabled")), "hour": max(0, min(23, int(d.get("hour", 8) or 0))),
+                           "summary": bool(d.get("summary"))}
         patch["telegram"] = t
     if "base_url" in patch:
         u = str(patch["base_url"] or "").strip().rstrip("/")

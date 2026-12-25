@@ -217,3 +217,65 @@ async def test_after_run_buttons_on_the_final_message(tg):
         await m._handle("T", {"callback_query": {"id": "c", "data": d, "message": {"chat": {"id": 42}},
                                                  "from": {"username": "me"}}})
     assert opened == ["rfu1", ("apply", True)]
+
+
+async def test_voice_message_is_transcribed_then_handled_as_text(tg, monkeypatch):
+    db, runner, m, sent = tg
+    from factory import voice as V
+    got: dict = {}
+
+    class Resp:
+        status_code = 200
+        content = b"OggS..."
+
+    async def fake_get(url, timeout=None):
+        got["url"] = url
+        return Resp()
+
+    async def fake_transcribe(db_, audio, name, seconds):
+        got.update(audio=audio, name=name, seconds=seconds)
+        return {"text": "/status", "model": "openai/gpt-4o-mini-transcribe", "cost_usd": 0.0002}
+
+    orig_tg = m._tg
+
+    async def tg_with_file(token, method, **payload):
+        if method == "getFile":
+            return {"ok": True, "result": {"file_path": "voice/file_7.oga"}}
+        return await orig_tg(token, method, **payload)
+
+    monkeypatch.setattr(m, "_tg", tg_with_file)
+    monkeypatch.setattr(m._client, "get", fake_get)
+    monkeypatch.setattr(V, "transcribe", fake_transcribe)
+    voice = {"message": {"chat": {"id": 42}, "voice": {"file_id": "F1", "duration": 4, "file_size": 9000}}}
+    # off by default: nothing is downloaded or paid
+    await m._handle("T", voice)
+    assert "url" not in got and "spenti" in sent[-1][1]["text"]
+    AS.save_prefs({"telegram": {"voice": True}})
+    try:
+        await m._handle("T", voice)
+    finally:
+        AS.save_prefs({"telegram": {"voice": False}})
+    assert got["url"].endswith("/voice/file_7.oga") and got["name"] == "file_7.ogg" and got["seconds"] == 4.0
+    texts = [p.get("text", "") for meth, p in sent if meth == "sendMessage"]
+    assert any(t.startswith("🎙 <i>/status</i>") for t in texts)  # the user sees what was understood
+    assert "aiFactory" in texts[-1] or "run" in texts[-1].lower()  # then handled like the typed command
+
+
+async def test_voice_limits_and_mock(monkeypatch):
+    from factory import voice as V
+    db = DB(C.DATA_DIR / "voice.db")
+    with pytest.raises(ValueError):
+        await V.transcribe(db, b"x", "a.ogg", 10_000)
+    r = await V.transcribe(db, b"x", "a.ogg", 3)  # tests run in mock mode: no provider call, no cost
+    assert r["cost_usd"] == 0 and "simulata" in r["text"]
+    assert V.price_per_second("openai/gpt-4o-mini-transcribe") == pytest.approx(0.00005)
+
+
+async def test_digest_summary_is_optional_and_priced(tg):
+    db, runner, m, sent = tg
+    plain = await m._digest_full(False)
+    assert "ultime 24 ore" in plain and "sintesi" not in plain
+    full = await m._digest_full(True)
+    assert "sintesi mock:" in full and plain in full
+    u = db.one("SELECT COUNT(*) n FROM usage WHERE run_id='assistant-digest'")
+    assert u["n"] == 1

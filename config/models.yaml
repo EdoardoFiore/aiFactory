@@ -77,6 +77,12 @@ roles:
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: low}
     max_tokens: 3000
+  transcriber:          # Telegram voice messages to text (the Claude API takes no audio)
+    model: openai/gpt-4o-mini-transcribe
+    fallback: [groq/whisper-large-v3-turbo]
+  digest:               # optional model summary on top of the daily digest
+    model: anthropic/claude-haiku-5-5
+    max_tokens: 400
   web_helper:           # answers an agent's question with Anthropic's server-side web tools
     model: anthropic/claude-haiku-5-5
     max_tokens: 2000
@@ -135,6 +141,11 @@ model_limits:
 # USD per 1M tokens: [input, output, cached_input_read]. Used for cost accounting and estimates.
 # Anthropic prices from the official table (Haiku 5.5: prompts up to 100K tokens).
 # Others are approximate (sources disagree): verify on the provider pages.
+audio_prices:           # USD per second of audio, for transcription roles (else LiteLLM's table)
+  openai/gpt-4o-mini-transcribe: 0.00005
+  openai/gpt-4o-transcribe: 0.0001
+  groq/whisper-large-v3-turbo: 0.0000111
+
 prices:
   anthropic/claude-fable-5-2: [8.0, 40.0, 0.20]
   anthropic/claude-opus-5-5: [4.0, 20.0, 0.20]

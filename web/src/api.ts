@@ -349,7 +349,8 @@ export interface Prefs {
     enabled: boolean;
     chats: { id: number; title: string; added_at: number }[];
     assistant?: boolean;
-    digest?: { enabled: boolean; hour: number };
+    digest?: { enabled: boolean; hour: number; summary?: boolean };
+    voice?: boolean;
   };
   discord: { enabled: boolean };
 }

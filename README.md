@@ -132,7 +132,15 @@ Ask "a che punto è la feature di export?", "cosa aspetta me?", "verifica l'ulti
 option buttons (or type an answer); every action is a card with ✅ Approva / ✖ Rifiuta showing the
 pipeline, project, inputs and maximum spend, and the card is edited with the outcome. A daily summary
 (runs, spend, failures, what waits for you; no model calls) can be sent at a chosen hour
-(Impostazioni → Messaggistica), or any time with `/digest`.
+(Impostazioni → Messaggistica), or any time with `/digest`. Optionally a model summary goes on top
+(role `digest`, Haiku, about $0.001, capped by `digest.max_usd`; once with `/digest ai`).
+
+`/project NAME` and `/model NAME` choose the project and model of the chat's conversation.
+**Voice messages** (off by default, Impostazioni → Messaggistica) are transcribed by the `transcriber`
+role (`openai/gpt-4o-mini-transcribe`, about $0.003 a minute, Groq Whisper as fallback; the Claude API
+takes no audio), echoed back so you see what was understood, then handled like typed text. The audio
+is kept only in memory; length is capped by `voice.max_seconds`; the cost counts against the
+assistant's daily cap.
 
 Design without building: `feature` with «Solo progettazione» (`plan_only: true`) interviews, writes
 the spec, plans and traces, asks for the plan approval, then commits only `specs/NNN-slug/`

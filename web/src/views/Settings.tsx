@@ -373,13 +373,13 @@ function MessagingPane(props: { notify: Notify }) {
             <input
               type="checkbox"
               checked={!!p.telegram.digest?.enabled}
-              onChange={(e) => save({ telegram: { digest: { enabled: e.target.checked, hour: p.telegram.digest?.hour ?? 8 } } })}
+              onChange={(e) => save({ telegram: { digest: { ...p.telegram.digest, enabled: e.target.checked, hour: p.telegram.digest?.hour ?? 8 } } })}
             />
             <span>
               Riepilogo giornaliero alle{" "}
               <select
                 value={p.telegram.digest?.hour ?? 8}
-                onChange={(e) => save({ telegram: { digest: { enabled: !!p.telegram.digest?.enabled, hour: Number(e.target.value) } } })}
+                onChange={(e) => save({ telegram: { digest: { ...p.telegram.digest, enabled: !!p.telegram.digest?.enabled, hour: Number(e.target.value) } } })}
                 aria-label="Ora del riepilogo"
               >
                 {Array.from({ length: 24 }, (_, h) => (
@@ -389,6 +389,25 @@ function MessagingPane(props: { notify: Notify }) {
                 ))}
               </select>{" "}
               (run, spesa, errori, cosa aspetta te; senza chiamate ai modelli). Anche con /digest.
+            </span>
+          </label>
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={!!p.telegram.digest?.summary}
+              onChange={(e) => save({ telegram: { digest: { enabled: !!p.telegram.digest?.enabled, hour: p.telegram.digest?.hour ?? 8, summary: e.target.checked } } })}
+            />
+            <span>
+              Aggiungi al riepilogo una sintesi del modello (ruolo <code>digest</code>, Haiku: circa $0,001, massimo $0,03 a riepilogo, nel limite
+              giornaliero dell'assistente). Una volta sola: <code>/digest ai</code>.
+            </span>
+          </label>
+          <label className="field field--check">
+            <input type="checkbox" checked={!!p.telegram.voice} onChange={(e) => save({ telegram: { voice: e.target.checked } })} />
+            <span>
+              Messaggi vocali: trascritti (ruolo <code>transcriber</code>, di default gpt-4o-mini-transcribe di OpenAI, circa $0,003 al minuto;
+              l'API di Claude non accetta audio) e poi trattati come testo scritto. Il testo trascritto ti torna in chat. L'audio non viene
+              salvato. Serve la chiave del provider del modello.
             </span>
           </label>
           <div className="section-title">Telegram senza doppioni</div>

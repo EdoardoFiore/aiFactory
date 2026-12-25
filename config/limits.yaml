@@ -79,3 +79,10 @@ preview:                     # product previews from a branch (internal network,
   max_concurrent: 2
   ready_timeout_s: 180       # time for the app to answer before the preview is given up
   proxy_image: alpine/socat:1.8.0.3   # the only published container: forwards 127.0.0.1:<port> to the app
+
+voice:                       # Telegram voice messages, transcribed by the transcriber role (assistant daily cap)
+  max_seconds: 300
+  language: ""               # ISO code (e.g. it) to help the model; empty = detected
+
+digest:
+  max_usd: 0.03              # cap for the optional model summary of the daily digest

@@ -194,7 +194,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.12 | fatto | Feature spec-driven (clarify → specify → plan con `covers` → trace → build → converge nell'aggregatore → `specs/NNN-slug/` nel branch), onboarding che propone la constitution (§11) |
 | F1.13 | fatto | Telegram come seconda interfaccia degli stessi oggetti: un messaggio vivo per run, domande `ask` con bottoni e risposte testuali, approvazioni e domande chiuse in place ovunque, deduplica, silenzioso col pannello in uso (§11) |
 | F1.14 | fatto | Assistente operativo da Telegram (Sonnet): conversazione per chat, strumenti di verifica (attività, run, artefatti, branch), azioni con bottoni di conferma, tetto giornaliero, digest giornaliero, feature «solo progettazione» (§11) |
-| F1.15 | da fare | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
+| F1.15 | fatto | Messaggi vocali trascritti su Telegram; digest con sintesi del modello (opzionale, a costo dichiarato) |
 | F1.16 | fatto | Meno click: «Apri PR» a fine run con conferma, rilevamento dei comandi a fine prima feature di un progetto nuovo, «Nuova feature» dalla pagina del progetto (§11.7) |
 | F1.17 | fatto (locale) | Demo verificabile: anteprima del prodotto dal branch del run (Docker locale, poi provider di preview), link nel report e su Telegram, spegnimento automatico (§11.8) |
 | F1.18 | fatto | Assistente sul codice: modalità progetto con lettura del codice e della knowledge, instradamento verso le pipeline, intervento diretto `quick` col motore di Claude Code (Agent SDK) in sandbox, web solo lato server Anthropic con domini per progetto (sandbox resta offline), iterazione sullo stesso branch (§11.9) |
@@ -306,8 +306,11 @@ messaggi separati.
 - Costi su `LLM`/`RunBudget` con tetto giornaliero dedicato alle conversazioni; contesto per chat compattato.
 - Sicurezza: solo chat collegate, contenuti di repo e web sono dati e non istruzioni, nessun segreto nelle
   risposte, niente scritture su connessioni di produzione.
-- Fatto: digest giornaliero deterministico (`/digest`). In seguito (F1.15): messaggi vocali trascritti, digest
-  con sintesi del modello.
+- Fatto: digest giornaliero deterministico (`/digest`). F1.15 fatto: messaggi vocali trascritti (ruolo
+  `transcriber` via LiteLLM, di default `openai/gpt-4o-mini-transcribe` con Groq come riserva, perché
+  l'API di Claude non accetta audio; spenti di default, massimo `voice.max_seconds`, costo al secondo nel
+  limite giornaliero dell'assistente, audio solo in memoria, testo rimandato in chat e poi trattato come
+  scritto) e sintesi facoltativa del digest (ruolo `digest`, Haiku, `digest.max_usd`, `/digest ai`).
 
 Ordine: F1.10 è la base (domande persistenti condivise da tutto il resto), poi F1.11 e F1.12 in parallelo,
 F1.13 prima di F1.14 (l'assistente riusa messaggio vivo, bottoni e deduplica).
