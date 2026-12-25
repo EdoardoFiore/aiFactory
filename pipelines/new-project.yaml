@@ -1,0 +1,201 @@
+title: Nuovo progetto da zero
+description: >
+  Da un'idea a un repository pronto: intervista a turni sullo scopo → ricerca sul web (prodotti
+  simili, standard, librerie) → opzioni di stack e scelta → specifica e constitution (Spec Kit) →
+  approvazione → repository git locale con il primo commit, registrato tra i progetti → repo GitHub
+  privata (facoltativa, con conferma) → prima feature (struttura e user story P1) in un run separato.
+workspace: none
+needs_project: false
+result: report
+inputs:
+  - {name: idea, type: text, required: true, label: "L'idea: cosa vuoi costruire e per chi"}
+  - {name: name, type: text, label: "Nome del progetto (facoltativo: lo propone l'AI)"}
+  - {name: interview, type: bool, default: true, label: "Fai domande (consigliato: anche tante)"}
+  - {name: web, type: bool, default: true, label: "Ricerca sul web (prodotti simili, standard, librerie)"}
+  - {name: github, type: bool, default: false, label: "Crea anche una repo GitHub e fai push (chiede conferma)"}
+  - {name: private, type: bool, default: true, label: "Repo GitHub privata"}
+  - {name: scaffold, type: bool, default: true, label: "Avvia subito la prima feature (struttura + user story P1)"}
+  - {name: language, type: text, default: italiano, label: "Lingua dei documenti"}
+
+steps:
+  - id: clarify
+    name: Intervista sullo scopo
+    type: ask
+    max_rounds: 8
+    per_round: 5
+    auto_answer_if: "not inputs.interview"
+    prompt: new_project/clarify.md
+    areas:
+      - "problem and goal: why this project exists, what changes for its users"
+      - "users and roles, and who operates the system"
+      - "MVP scope: what the first version must do, and what is explicitly out"
+      - "main user journeys"
+      - "data and entities, and where they come from"
+      - "integrations and external services"
+      - "platform and delivery (web, mobile, desktop, CLI, API, library)"
+      - "non-functional requirements (scale, performance, security, privacy, compliance, availability)"
+      - "constraints: budget, hosting, deadlines, team skills, technology preferences or bans"
+      - "success criteria for the MVP"
+
+  - id: discovery
+    name: Ricerca (prodotti simili, standard, librerie)
+    type: pipeline
+    pipeline: research
+    when: "inputs.web and web_ok"
+    continue_on_error: true
+    inputs:
+      topic: "{% include 'new_project/discovery_topic.md' %}"
+      goal: comparison
+      questions: 5
+      language: "=inputs.language"
+
+  - id: stack
+    name: Opzioni di stack
+    type: llm
+    role: planner
+    prompt: new_project/stack.md
+    schema: new_project/stack.schema.json
+
+  - id: stack_choice
+    name: Scelta dello stack
+    type: ask
+    auto_answer_if: "not inputs.interview"
+    summary: "{{ a.stack.rationale }}"
+    questions:
+      - id: stack
+        area: "technology stack"
+        question: "Quale stack usiamo? Consigliato: {{ a.stack.recommended }}."
+        why: "{% for o in a.stack.options %}{{ o.name }}: {{ o.summary }}. {% endfor %}Pro e contro nell'output del passo «Opzioni di stack». Per altro, scrivilo nella nota."
+        type: choice
+        options: "=a.stack.options | map(attribute='name') | list"
+        recommended: "=a.stack.recommended"
+        impact: high
+
+  - id: spec
+    name: Specifica del MVP (Spec Kit)
+    type: llm
+    role: planner
+    skills: [spec-kit]
+    style: full
+    prompt: new_project/specify.md
+    max_tokens: 16000
+
+  - id: constitution
+    name: Constitution (Spec Kit)
+    type: llm
+    role: planner
+    skills: [spec-kit]
+    style: full
+    prompt: new_project/constitution.md
+    max_tokens: 8000
+
+  - id: blueprint
+    name: Repository iniziale
+    type: llm
+    role: planner
+    prompt: new_project/blueprint.md
+    schema: new_project/blueprint.schema.json
+    max_tokens: 16000
+
+  - id: approve_create
+    name: Conferma creazione
+    type: human
+    message: |
+      Creo il progetto «{{ inputs.name or a.blueprint.name }}» in data/repos/ con un primo commit su main:
+      README.md, AGENTS.md, .gitignore, .specify/memory/constitution.md, specs/001-mvp/spec.md,
+      docs/adr/0001-stack.md.
+
+      Stack: {{ a.stack_choice.qa[0].answer if a.stack_choice.qa else a.stack.recommended }}
+      Sandbox: {{ a.blueprint.sandbox_image or 'nessuna immagine' }} · test: {{ a.blueprint.test_command or '—' }}
+      {% if inputs.github %}Dopo, ti chiedo conferma per la repo GitHub {{ 'privata' if inputs.private else 'PUBBLICA' }} «{{ a.blueprint.repo_name }}».{% endif %}
+      {% if inputs.scaffold %}Poi parte un run «feature» separato per la struttura e la user story P1 (con approvazione del piano).{% endif %}
+
+      {{ a.clarify.summary }}
+
+  - id: create
+    name: Creazione del repository
+    type: builtin
+    fn: create_project
+    args:
+      name: "{{ inputs.name or a.blueprint.name }}"
+      message: "Start {{ inputs.name or a.blueprint.name }}: spec, constitution and stack decision"
+      settings:
+        sandbox_image: "{{ a.blueprint.sandbox_image }}"
+        test_command: "{{ a.blueprint.test_command }}"
+        lint_command: "{{ a.blueprint.lint_command }}"
+        typecheck_command: "{{ a.blueprint.typecheck_command }}"
+      files:
+        - {path: README.md, content: "{{ a.blueprint.readme | unfence }}"}
+        - {path: AGENTS.md, content: "{{ a.blueprint.agents_md | unfence }}"}
+        - {path: .gitignore, content: "{{ a.blueprint.gitignore }}"}
+        - {path: .specify/memory/constitution.md, content: "{{ a.constitution | unfence }}"}
+        - {path: specs/001-mvp/spec.md, content: "{{ a.spec | unfence }}"}
+        - {path: docs/adr/0001-stack.md, content: "{{ a.blueprint.adr | unfence }}"}
+      knowledge:
+        - {path: interview.md, content: "# Interview ({{ today }})\n\n{{ a.clarify.summary }}\n\n{{ a.clarify.text }}\n{{ a.stack_choice.text }}"}
+        - {path: research/discovery.md, content: "{{ a.discovery.result or '' }}"}
+        - {path: stack.json, content: "{{ a.stack | tojson }}"}
+
+  - id: github_ok
+    name: Conferma repo GitHub
+    type: human
+    when: "inputs.github"
+    on_reject: continue
+    message: |
+      Creo la repo {{ 'privata' if inputs.private else 'PUBBLICA' }} «{{ a.blueprint.repo_name }}» sul tuo account GitHub
+      e faccio push del primo commit di main (da {{ a.create.path }})?
+      Rifiuta per lasciare il progetto solo in locale: potrai collegarlo più tardi.
+
+  - id: github
+    name: Repo GitHub e push
+    type: builtin
+    fn: github_publish
+    when: "inputs.github and a.github_ok.decision == 'approve'"
+    continue_on_error: true
+    args:
+      project_id: "{{ a.create.project_id }}"
+      name: "{{ a.blueprint.repo_name }}"
+      private: "=inputs.private"
+      description: "{{ a.blueprint.description }}"
+
+  - id: scaffold
+    name: Prima feature (run separato)
+    type: builtin
+    fn: start_run
+    when: "inputs.scaffold"
+    args:
+      pipeline: feature
+      project_id: "{{ a.create.project_id }}"
+      inputs:
+        request: "{{ a.blueprint.first_feature }}"
+        spec: specs/001-mvp
+        interview: false
+        approve_plan: true
+        web: "=inputs.web"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Nuovo progetto: {{ a.create.name }}
+
+      - Repository: `{{ a.create.path }}` (commit `{{ a.create.commit[:10] }}` su main)
+      {% if a.github.url %}- GitHub: {{ a.github.url }}
+      {% elif inputs.github %}- GitHub: non creata{% if a.github.error %} ({{ a.github.error }}){% endif %}
+      {% endif %}- Stack: {{ a.stack_choice.qa[0].answer if a.stack_choice.qa else a.stack.recommended }}
+      - Intervista: {{ a.clarify.qa | length }} risposte in {{ a.clarify.rounds }} turni, {{ a.clarify.assumptions | length }} assunzioni
+      {% if a.scaffold.run_id %}- Prima feature: run `{{ a.scaffold.run_id }}`
+      {% endif %}
+
+      {{ a.clarify.summary }}
+
+      ## File creati
+      {% for f in a.create.files %}- `{{ f }}`
+      {% endfor %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

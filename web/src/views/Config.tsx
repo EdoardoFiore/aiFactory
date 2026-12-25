@@ -19,7 +19,13 @@ const SETTINGS: [string, string, string][] = [
   ["typecheck_command", "Comando typecheck", ""],
 ];
 
-export function ProjectsView(props: { projects: Project[]; reload: () => void; notify: Notify; onOnboard: (pid: string) => void }) {
+export function ProjectsView(props: {
+  projects: Project[];
+  reload: () => void;
+  notify: Notify;
+  onOnboard: (pid: string) => void;
+  onNewProject: () => void;
+}) {
   const [sel, setSel] = useState<string | null>(null);
   const [settings, setSettings] = useState<Json>({});
   const [det, setDet] = useState<Detection | null>(null);
@@ -64,6 +70,14 @@ export function ProjectsView(props: { projects: Project[]; reload: () => void; n
             </li>
           ))}
         </ul>
+        <div className="newproj">
+          <button type="button" className="btn btn--primary" onClick={props.onNewProject}>
+            ✦ Nuovo progetto da zero
+          </button>
+          <span className="dim">
+            Un'idea, tante domande, ricerca, scelta dello stack: poi il repository con spec e constitution, e la prima feature.
+          </span>
+        </div>
         <ImportProject
           notify={props.notify}
           onAdded={(id) => {

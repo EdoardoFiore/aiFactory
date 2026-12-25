@@ -72,7 +72,7 @@ MIGRATIONS = [
 
 RUN_FIELDS = {
     "status", "cost_usd", "tokens_in", "tokens_out", "llm_calls", "workspace", "branch",
-    "base_commit", "error", "summary", "started_at", "finished_at", "limits",
+    "base_commit", "error", "summary", "started_at", "finished_at", "limits", "project_id",
 }
 STEP_FIELDS = {
     "name", "type", "status", "role", "model", "round", "output_name", "error",

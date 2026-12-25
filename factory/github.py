@@ -182,3 +182,47 @@ async def clone(job: Any, plan: dict[str, Any], on_done: Any = None) -> dict[str
             import shutil
             shutil.rmtree(dest, ignore_errors=True)
         raise
+
+
+REPO_NAME_RX = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+async def create_repo(name: str, private: bool = True, description: str = "") -> dict[str, Any]:
+    """Create an empty repository for the token's user (no README: the first push brings the history)."""
+    if not token():
+        raise RuntimeError("manca GITHUB_TOKEN (Impostazioni → Chiavi API)")
+    if not REPO_NAME_RX.match(name) or name in (".", ".."):
+        raise ValueError(f"nome di repository non valido: {name}")
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.post(f"{API}/user/repos", headers=_headers(),
+                         json={"name": name, "private": private, "description": description[:300],
+                               "auto_init": False, "has_wiki": False})
+    if r.status_code not in (200, 201):
+        msg = ""
+        try:
+            j = r.json()
+            msg = j.get("message", "") + "; ".join(str(e.get("message", "")) for e in j.get("errors") or [])
+        except ValueError:
+            pass
+        raise RuntimeError(f"GitHub ha rifiutato la creazione ({r.status_code}): {msg[:300]}")
+    return _repo(r.json())
+
+
+async def push(path: Path, url: str, branch: str = "main") -> None:
+    """Set `origin` (a plain URL: the token goes only in git's environment) and push one branch."""
+    from . import procs
+
+    async def git(*args: str) -> tuple[int, str]:
+        proc = await procs.spawn("git", "-c", "core.hooksPath=/dev/null", *args, cwd=str(path),
+                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                 env=_git_env(url))
+        out, _, timed_out = await procs.communicate(proc, 600)
+        return (124 if timed_out else proc.returncode or 0), out.decode("utf-8", "replace")
+
+    code, _ = await git("remote", "get-url", "origin")
+    code, out = await git("remote", "set-url" if code == 0 else "add", "origin", url)
+    if code:
+        raise RuntimeError(f"git remote: {out[-300:]}")
+    code, out = await git("push", "-u", "origin", f"{branch}:{branch}")
+    if code:
+        raise RuntimeError(f"git push non riuscito: {out[-400:]}")

@@ -1,0 +1,29 @@
+{
+ "type": "object",
+ "properties": {
+  "options": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string"},
+     "summary": {"type": "string"},
+     "languages": {"type": "array", "items": {"type": "string"}},
+     "frameworks": {"type": "array", "items": {"type": "string"}},
+     "storage": {"type": "string"},
+     "hosting": {"type": "string"},
+     "pros": {"type": "array", "items": {"type": "string"}},
+     "cons": {"type": "array", "items": {"type": "string"}},
+     "fit": {"type": "string"},
+     "sandbox_image": {"type": "string"},
+     "test_command": {"type": "string"},
+     "lint_command": {"type": "string"}
+    },
+    "required": ["name", "summary", "pros", "cons", "sandbox_image"]
+   }
+  },
+  "recommended": {"type": "string"},
+  "rationale": {"type": "string"}
+ },
+ "required": ["options", "recommended", "rationale"]
+}

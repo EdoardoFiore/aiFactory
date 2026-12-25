@@ -163,6 +163,7 @@ export default function App() {
   // global stream: refresh the run list when any run changes status
   useLive((batch) => {
     if (batch.some((e) => e.kind === "run" || e.kind === "approval" || e.kind === "questions")) refreshRuns();
+    if (batch.some((e) => e.kind === "project")) refreshProjects(); // a new-project run registered one
     if (batch.some((e) => e.kind === "job" && e.data.status !== "running")) {
       refreshState();
       refreshProjects(); // a clone registers a project
@@ -292,6 +293,10 @@ export default function App() {
             notify={notify}
             onOnboard={(pid) => {
               setPreset({ pipeline: "onboarding", projectId: pid });
+              setView("new");
+            }}
+            onNewProject={() => {
+              setPreset({ pipeline: "new-project" });
               setView("new");
             }}
           />

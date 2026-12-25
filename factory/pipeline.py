@@ -184,6 +184,8 @@ def validate_inputs(pipeline: dict, inputs: dict[str, Any]) -> dict[str, Any]:
 
 CACHE_TYPES = {"llm", "agent", "builtin"}
 NO_CACHE_BUILTINS = {"write_files", "http_fixtures", "commit"}  # side effects: always run again
+# create_project, github_publish and start_run are cached on purpose: a resumed run reuses what they
+# did (the project, the repository, the started run) instead of doing it a second time
 
 
 def _cacheable(step: dict) -> bool:
@@ -855,27 +857,34 @@ class Engine:
         per_round = max(1, min(10, int(evaluate(step.get("per_round", 5), tc) or 5)))
         auto = bool(step.get("auto_answer_if")) and _truthy(evaluate(step["auto_answer_if"], tc))
         areas = render_value(step.get("areas"), tc) or ASK_AREAS
-        system, _ = build_system(ctx, step, tc, role)
+        system, _ = build_system(ctx, step, tc, role) if not step.get("questions") else ("", [])
         context = user_prompt(step, tc, ctx, sid) if step.get("prompt") or step.get("prompt_text") else ""
         schema = json.loads((PROMPTS_DIR / "shared" / "ask.schema.json").read_text())
         qa: list[dict[str, Any]] = []
         last: dict[str, Any] = {"summary": "", "coverage": [], "done": False}
         stopped = False
         rounds = 0
+        fixed = render_value(step.get("questions"), tc) if step.get("questions") else None
+        if fixed is not None:  # questions written in the pipeline: one round, no model call
+            max_rounds = 1
         for r in range(1, max_rounds + 1):
             rounds = r
-            fp = _fingerprint(ctx, step, {**scope, "_round": r, "_qa": qa})
+            fp = _fingerprint(ctx, step, {**scope, "_round": r, "_qa": qa, "_fixed": fixed})
             hit = _cache_get(ctx.resume_dir, f"{sid}#r{r}", fp) if ctx.resume_dir else None
             if hit is not None:
                 out, result = hit["out"], hit["result"]
             else:
-                frame = render_file("shared/ask_round.md", {**tc, "context": context, "qa": qa, "round": r,
-                                                             "max_rounds": max_rounds, "per_round": per_round,
-                                                             "areas": areas})
-                messages = [{"role": "system", "content": system}, {"role": "user", "content": frame}]
-                out, _ = await ctx.llm.call_json(role, messages, schema, step_id=sid,
-                                                 model_override=_model_override(step, tc, role))
-                out["questions"] = _clean_questions(out.get("questions"), r, per_round)
+                if fixed is not None:
+                    out = {"summary": render(step.get("summary", ""), tc), "coverage": [], "done": False,
+                           "questions": _clean_questions(fixed if isinstance(fixed, list) else [], r, 10)}
+                else:
+                    frame = render_file("shared/ask_round.md", {**tc, "context": context, "qa": qa, "round": r,
+                                                                 "max_rounds": max_rounds, "per_round": per_round,
+                                                                 "areas": areas})
+                    messages = [{"role": "system", "content": system}, {"role": "user", "content": frame}]
+                    out, _ = await ctx.llm.call_json(role, messages, schema, step_id=sid,
+                                                     model_override=_model_override(step, tc, role))
+                    out["questions"] = _clean_questions(out.get("questions"), r, per_round)
                 result = None
                 if out["questions"] and not out.get("done"):
                     payload = {"round": r, "max_rounds": max_rounds, "summary": out.get("summary", ""),
@@ -1130,6 +1139,79 @@ class Engine:
                 f"{', '.join(ids.get(str(d), str(d)) for d in t['depends_on'])}" for t in tasks if t.get("depends_on")]
         lines += deps or ["- in the order listed"]
         return "\n".join(lines) + "\n"
+
+    async def b_create_project(self, args: dict, sid: str) -> Any:
+        """A new project from nothing: a git repository under data/repos with a first commit on `main`
+        (the given files), registered in the panel, with its knowledge files. This run is attached
+        to it. Nothing leaves the machine."""
+        from . import github as GH
+        from . import projects as P
+        ctx = self.ctx
+        name = re.sub(r"\s+", " ", str(args.get("name") or "")).strip()[:80] or "nuovo-progetto"
+        dest = GH._dest_for(re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-.") or "project")
+        files = [f for f in args.get("files") or [] if isinstance(f, dict) and f.get("path")]
+        dest.mkdir(parents=True, exist_ok=False)
+        written = []
+        try:
+            for f in files:
+                rel = str(f["path"]).strip().lstrip("/")
+                target = (dest / rel).resolve()
+                if not rel or ".." in Path(rel).parts or not target.is_relative_to(dest.resolve()) \
+                        or Path(rel).parts[0] == ".git":
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = str(f.get("content") or "")
+                target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+                written.append(rel)
+            await workspace.git("init", "-q", "-b", "main", cwd=dest)
+            await workspace.git("add", "-A", cwd=dest)
+            ident = (await workspace.git("config", "user.email", cwd=dest, check=False)).strip()
+            await workspace.git(*([] if ident else workspace.GIT_ID), "-c", "commit.gpgsign=false", "commit", "-q",
+                                "--allow-empty", "-m", str(args.get("message") or f"Start {name}"), cwd=dest)
+            proj = P.register(ctx.db, name, str(dest), args.get("settings") or {})
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)  # a half-made project is useless: start again cleanly
+            raise
+        kdir = ctx.runner.knowledge_dir(proj)
+        for f in args.get("knowledge") or []:
+            rel = str(f.get("path", "")).strip().lstrip("/") if isinstance(f, dict) else ""
+            target = (kdir / rel).resolve()
+            if rel and ".." not in Path(rel).parts and target.is_relative_to(kdir.resolve()):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(str(f.get("content") or ""), encoding="utf-8")
+        ctx.db.update_run(ctx.run_id, project_id=proj["id"])
+        sha = (await workspace.git("rev-parse", "HEAD", cwd=dest)).strip()
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"project {name} created at {dest} (commit {sha[:10]}, "
+                        f"{len(written)} files)")
+        ctx.bus.publish(None, "project", None, status="created", project_id=proj["id"], name=name)
+        return {"project_id": proj["id"], "name": name, "path": str(dest), "commit": sha, "files": written}
+
+    async def b_github_publish(self, args: dict, sid: str) -> Any:
+        """Create the GitHub repository and push `main` to it (only after a human approved it)."""
+        from . import github as GH
+        ctx = self.ctx
+        proj = ctx.db.get_project(str(args.get("project_id") or ""))
+        if not proj:
+            raise StepFailed("no such project")
+        if ctx.limits.get("mock") or mock_enabled():
+            ctx.bus.publish(ctx.run_id, "log", sid, message="simulation: GitHub repository not created")
+            return {"simulated": True, "url": ""}
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(args.get("name") or "")).strip("-.")[:100] \
+            or Path(proj["path"]).name
+        repo = await GH.create_repo(name, _truthy(args.get("private", True)),
+                                    str(args.get("description") or ""))
+        await GH.push(Path(proj["path"]), repo["clone_url"], "main")
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"pushed main to {repo['html_url']}")
+        return {"url": repo["html_url"], "full_name": repo["full_name"], "private": repo["private"]}
+
+    async def b_start_run(self, args: dict, sid: str) -> Any:
+        """Start another run (its own budget and approvals), e.g. the first feature of a new project."""
+        ctx = self.ctx
+        limits = {k: v for k, v in (args.get("limits") or {}).items() if v not in (None, "")}
+        rid = await ctx.runner.start(args.get("project_id") or None, str(args["pipeline"]), args.get("inputs") or {},
+                                     limits, simulate=bool(ctx.limits.get("mock")))
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"started run {rid} ({args['pipeline']})")
+        return {"run_id": rid, "pipeline": args["pipeline"]}
 
     async def b_diff(self, args: dict, sid: str) -> Any:
         ctx = self.ctx

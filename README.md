@@ -14,6 +14,7 @@ Pipelines included:
 | `onboarding` | studies the project, writes PROJECT.md, commands, a threat model, per-role briefs and a proposed Spec Kit constitution into the knowledge folder | no |
 | `research` | in-depth research on standards and features, with a fact-check from a different provider | no |
 | `feature` | interview → Spec Kit spec → plan → critique from a different provider → requirement trace → design → cheap builder → gates → parallel reviewers → aggregator (checks the spec too) → approver → `specs/NNN-slug/` | only on branch `factory/<run>` |
+| `new-project` | a project from nothing: interview → web research → stack options and choice → Spec Kit spec and constitution → local repository with a first commit → optional private GitHub repository → first feature as its own run | creates the repository |
 | `security-audit` | full audit with Cloudflare's `security-audit` skill: unit review, check, cross-unit, report | no |
 | `code-review` | review of an existing branch, including the skill's diff-review | no |
 
@@ -109,6 +110,31 @@ it sees the result and continues with the next step.
   (default $0.50).
 - In mock mode a scripted assistant (read state → question → simulated run proposal) shows the flow at no cost.
 - Conversations are kept in the database (`assistant_sessions`).
+
+## A project from nothing
+
+**4 Progetti → «Nuovo progetto da zero»** (or the `new-project` pipeline) turns an idea into a
+repository. No empty GitHub repository is needed first.
+
+1. **Interview** (up to 8 rounds): purpose, users, MVP scope and what is out, journeys, data,
+   integrations, platform, non-functional requirements, constraints, success criteria. Stop it any
+   time with «Basta domande, decidi tu».
+2. **Research** (nested `research` run, when web search is configured): similar products, standards,
+   libraries and architectures, with sources and a fact-check.
+3. **Stack**: 2–4 really different options with pros, cons and fit; you pick one (or describe
+   another in the note). The choice becomes `docs/adr/0001-stack.md`.
+4. **Spec and constitution** in Spec Kit format: `specs/001-mvp/spec.md` and
+   `.specify/memory/constitution.md` (principles from your answers, defaults marked as such).
+5. **Confirmation**, then a git repository under `data/repos/<name>` with one commit on `main`
+   (README, AGENTS.md, .gitignore, spec, constitution, ADR), registered as a project with the sandbox
+   image and commands of the chosen stack. Interview, research and stack options go to the project's
+   knowledge.
+6. **GitHub** (optional, `GITHUB_TOKEN` with permission to create repositories): after a second
+   confirmation, a private (or public, if you say so) repository and a push of `main`. The token stays
+   in git's environment, never in the remote URL.
+7. **First feature**: a separate `feature` run on the new project (skeleton, tests, lint, CI and user
+   story P1, from `specs/001-mvp`), with its own budget and plan approval. Set the install command in
+   the project page once the skeleton exists, so the sandbox can be prepared.
 
 ## Projects from GitHub
 

@@ -1,0 +1,19 @@
+{
+ "type": "object",
+ "properties": {
+  "name": {"type": "string"},
+  "repo_name": {"type": "string"},
+  "description": {"type": "string"},
+  "readme": {"type": "string"},
+  "agents_md": {"type": "string"},
+  "gitignore": {"type": "string"},
+  "adr": {"type": "string"},
+  "sandbox_image": {"type": "string"},
+  "test_command": {"type": "string"},
+  "lint_command": {"type": "string"},
+  "typecheck_command": {"type": "string"},
+  "first_feature": {"type": "string"}
+ },
+ "required": ["name", "repo_name", "description", "readme", "agents_md", "gitignore", "adr", "sandbox_image",
+              "test_command", "first_feature"]
+}
