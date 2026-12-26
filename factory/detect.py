@@ -220,6 +220,11 @@ def _resolve(expr: str, versions: dict[str, Any]) -> str:
     return versions.get(f"matrix.{m.group(1)}", "") if m else expr
 
 
+def _py_tests(rel: dict[str, Path]) -> bool:
+    return any(Path(r).parts[0] in ("tests", "test") or re.match(r"test_\w+\.py$|\w+_test\.py$", Path(r).name)
+               for r in rel)
+
+
 def detect(path: str | Path) -> dict[str, Any]:
     root = Path(path)
     files = _files(root)
@@ -339,6 +344,12 @@ def detect(path: str | Path) -> dict[str, Any]:
         used = " ".join(v for k, v in sug.items() if k.endswith("_command"))
         tools = [t for t in ("pytest", "ruff", "mypy", "flake8", "pylint", "pyright") if re.search(rf"\b{t}\b", used)
                  and not re.search(rf"\b{t}\b", "\n".join(parts))]
+        if "test_command" not in sug and _py_tests(rel):  # no CI: pytest also runs unittest-style tests
+            sug["test_command"] = "python -m pytest -q"
+            evidence.append("test: cartella o file di test Python (pytest)")
+            used += " pytest"
+            if not re.search(r"\bpytest\b", "\n".join(parts)):
+                tools.append("pytest")
         pkgs = list(dict.fromkeys(extra + tools))
         if pkgs:
             parts.append("pip install -q " + " ".join(pkgs))
@@ -366,6 +377,13 @@ def detect(path: str | Path) -> dict[str, Any]:
                 sug[key] = f"npm run {hit}"
                 evidence.append(f"{key.split('_')[0]}: script «{hit}» di package.json")
         evidence.append(f"lockfile: {lock}")
+    elif lang == "Go":
+        mods = sorted(str(Path(r).parent) for r in go)
+        if "install_command" not in sug:  # modules into the image's cache, with network; tests then run offline
+            sug["install_command"] = " && ".join(_in("" if d == "." else d, "go mod download") for d in mods[:3])
+        if "test_command" not in sug:
+            sug["test_command"] = _in("" if mods[0] == "." else mods[0], "go test ./...")
+            evidence.append("test: go test sui moduli di go.mod")
     elif lang == "Rust":
         notes.append("Rust: cargo scarica le dipendenze; per test senza rete usa il comando install «cargo fetch»")
         sug.setdefault("test_command", "cargo test --locked --offline")

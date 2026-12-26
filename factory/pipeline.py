@@ -382,29 +382,14 @@ class RunContext:
         return KnowledgeView(self.kdir)
 
     def sandbox_cfg(self, component: str | None = None) -> dict[str, Any]:
-        cfg = dict(limits_config().get("sandbox", {}))
-        st = (self.project or {}).get("settings", {})
-        if component:
-            c = next((x for x in self.components() if x["name"] == component), None)
-            if not c:
-                raise ValueError(f"unknown component {component}")
-            cfg.update(image=c["image"], dir=c.get("dir", ""))
-            if c.get("network"):
-                cfg["network"] = c["network"]
-            if c.get("install_command"):
-                cfg["install"] = c["install_command"]
-            return cfg
-        cfg["image"] = st.get("sandbox_image") or cfg.get("default_image") or ""
-        if st.get("sandbox_network"):
-            cfg["network"] = st["sandbox_network"]
-        if st.get("install_command"):
-            cfg["install"] = st["install_command"]  # run once into a prepared image (sandbox.prepared_image)
+        from .envcheck import cfg_for
+        cfg = cfg_for((self.project or {}).get("settings", {}), component)
         cfg["ro_mounts"] = self.ro_mounts()
         return cfg
 
     def ro_mounts(self) -> list[str]:
         out: list[str] = []
-        for r in self.related or []:
+        for r in getattr(self, "related", None) or []:
             v = r.view()
             out += [x for x in (v.get("path"), v.get("kdir")) if x]
         return out

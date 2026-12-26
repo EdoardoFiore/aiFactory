@@ -99,7 +99,7 @@ def _dep_digest(cwd: Path, image: str, install: str) -> str:
     """Hash of the base image, the install command and the dependency files: a new one means a new prepared image."""
     import hashlib
     # v3: /node_modules kept, writable as in CI; +corepack: pnpm/yarn installs get them from corepack
-    v = "prep-v3" + ("+corepack" if re.search(r"\b(pnpm|yarn)\b", install) else "")
+    v = "prep-v4" + ("+tools" if re.search(r"\b(pnpm|yarn|uv|poetry|pdm|hatch)\b", install) else "")  # v4: from /work
     h = hashlib.sha256(f"{v}\n{image}\n{install}\n".encode())
     skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__"}
     for root, dirs, files in os.walk(cwd):
@@ -129,23 +129,33 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # A node_modules the install made in the project folder is moved to /node_modules: Node resolves modules by
 # walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
 # `npm run build` and imports work without network, while the mounted repository stays as it is.
-PREP_SRC = "/tmp/aifactory-src"
+# The install runs on a copy of the repository at /work (the repository itself is mounted read-only at /src):
+# what it records about the source (Python editable installs, workspace links) points to /work, where every
+# later command finds the run's worktree.
+PREP_SRC = "/work"
 # Scripts that call ./node_modules/... by path (not through Node's resolution) find the prepared dependencies
 # through a link the sandbox makes when the project has no node_modules of its own. The factory removes the
 # link before any diff or commit (workspace.drop_sandbox_links), so it never reaches a branch.
 NODE_LINK = ('if [ -d /node_modules ] && [ ! -e node_modules ] && [ ! -L node_modules ]; then '
              'ln -s /node_modules node_modules 2>/dev/null || true; fi; ')
-# Node images ship npm only: an install that calls pnpm or yarn gets them from corepack (bundled with
-# Node), which fetches the version named by package.json while the install has network. Its cache goes to
-# COREPACK_HOME, kept in the image and readable by any user, so later commands run without network.
+# Base images ship one installer (npm, pip): an install that calls another one gets it first, while the
+# install has network. pnpm and yarn come from corepack (bundled with Node), at the version package.json
+# names; uv, poetry, pdm and hatch from pip. Environments they create go outside the repository copy, which
+# is removed: uv's to /opt/venv, poetry installs into the image's Python, corepack's cache to
+# /opt/corepack. The same variables stay in the image, so later commands find them without network.
 COREPACK_HOME = "/opt/corepack"
-COREPACK = (f'export COREPACK_HOME={COREPACK_HOME} COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '
-            'for pm in pnpm yarn; do case "$AIF_INSTALL" in *"$pm"*) '
-            'command -v "$pm" >/dev/null 2>&1 || corepack enable "$pm" >/dev/null 2>&1 || true;; esac; done; ')
-PREP_WRAPPER = (f'set -e; {COREPACK}rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /work/. {PREP_SRC}/; '
+TOOL_ENV = {"COREPACK_HOME": COREPACK_HOME, "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+            "UV_PROJECT_ENVIRONMENT": "/opt/venv", "UV_LINK_MODE": "copy", "UV_PYTHON_DOWNLOADS": "automatic",
+            "POETRY_VIRTUALENVS_CREATE": "false", "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+TOOLS = (" ".join(f"export {k}={v};" for k, v in TOOL_ENV.items()) + " "
+         'for pm in pnpm yarn; do case "$AIF_INSTALL" in *"$pm"*) '
+         'command -v "$pm" >/dev/null 2>&1 || corepack enable "$pm" >/dev/null 2>&1 || true;; esac; done; '
+         'for t in uv poetry pdm hatch; do case "$AIF_INSTALL" in *"$t "*|*"$t") command -v "$t" >/dev/null 2>&1 || '
+         '{ python3 -m pip install -q "$t" 2>/dev/null || pip install -q "$t" 2>/dev/null || true; };; esac; done; ')
+PREP_WRAPPER = (f'set -e; {TOOLS}rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /src/. {PREP_SRC}/; '
                 f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; '
                 f'if [ $rc -eq 0 ] && [ -d node_modules ]; then rm -rf /node_modules; mv node_modules /node_modules; '
-                f'chmod -R a+rwX /node_modules; fi; [ -d {COREPACK_HOME} ] && chmod -R a+rwX {COREPACK_HOME} || true; '
+                f'chmod -R a+rwX /node_modules; fi; for d in {COREPACK_HOME} /opt/venv; do [ -d $d ] && chmod -R a+rwX $d || true; done; '
                 f'cd /; rm -rf {PREP_SRC}; exit $rc')
 
 
@@ -186,7 +196,7 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
     code, out = await _docker("run", "--name", name, *LABELS, "--network", net,
                               "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
                               "--pids-limit", "1024", "--security-opt", "no-new-privileges",
-                              "-v", f"{cwd}:/work:ro", "-w", "/",
+                              "-v", f"{cwd}:/src:ro", "-w", "/",
                               "-e", "HOME=/root", "-e", "CI=1", "-e", f"AIF_INSTALL={install}",
                               "-e", f"AIF_DIR={cfg.get('dir') or '.'}", "-e", f"GITHUB_WORKSPACE={PREP_SRC}",
                               image, "sh", "-c", PREP_WRAPPER, timeout=int(cfg.get("install_timeout_s", 1500)),
@@ -198,7 +208,7 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
     path = next((ln[5:] for ln in env.splitlines() if ln.startswith("PATH=")), "") if ci == 0 else ""
     path = path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     changes += ["--change", f"ENV PATH=/node_modules/.bin:{path}",
-                "--change", f"ENV COREPACK_HOME={COREPACK_HOME}", "--change", "ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0"]
+                *[x for k, v in TOOL_ENV.items() for x in ("--change", f"ENV {k}={v}")]]
     c2, out2 = await _docker("commit", *changes, name, tag, timeout=300)
     if c2 != 0:
         return image, f"docker commit failed: {out2[-500:]}"
