@@ -46,6 +46,12 @@ async def _get(path: str, params: dict[str, Any] | None = None, ttl: float = TTL
     if r.status_code == 404:
         raise LookupError("non trovato su GitHub (repository privato senza token, o Actions disattivate)")
     if r.status_code in (401, 403):
+        need = r.headers.get("x-accepted-github-permissions") or ""
+        if need:
+            perms = ", ".join(f"{k.strip().capitalize()}: {'Read' if v.strip() == 'read' else v.strip()}"
+                              for k, v in (x.split("=", 1) for x in need.split(",") if "=" in x))
+            raise PermissionError(f"al token GitHub manca il permesso «{perms}» su questo repository: aggiungilo nelle "
+                                  "impostazioni del token su GitHub (Settings → Developer settings → Fine-grained tokens)")
         raise PermissionError(f"GitHub ha rifiutato la richiesta ({r.status_code}): controlla il token")
     r.raise_for_status()
     data = r.json()
