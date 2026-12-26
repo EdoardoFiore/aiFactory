@@ -167,7 +167,7 @@ export interface HttpCall {
 
 export interface AsstItem {
   id: string;
-  type: "user" | "assistant" | "tool" | "question" | "proposal" | "error";
+  type: "user" | "assistant" | "tool" | "question" | "proposal" | "error" | "plan";
   ts: number;
   text?: string;
   model?: string;
@@ -177,8 +177,9 @@ export interface AsstItem {
   options?: string[];
   allow_text?: boolean;
   answer?: string;
-  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings" | "open_pr" | "git_op" | "issue_comment";
+  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings" | "open_pr" | "git_op" | "issue_comment" | "work_plan";
   title?: string;
+  plan_id?: string;
   explanation?: string;
   warning?: string;
   payload?: Json;
@@ -516,7 +517,50 @@ export interface SpecEntry {
   tasks_done: number;
 }
 
+export interface PlanStep {
+  id: string;
+  title: string;
+  pipeline: string;
+  project_id: string | null;
+  inputs: Record<string, unknown>;
+  depends_on: string[];
+  status: string;
+  run_id: string | null;
+  cost: number;
+  added_by: string;
+  why: string;
+  note: string;
+  max_usd: number | null;
+}
+
+export interface Plan {
+  id: string;
+  title: string;
+  goal: string;
+  status: string;
+  origin: string;
+  project_id: string | null;
+  steps: PlanStep[];
+  spent: number;
+  max_usd: number;
+  max_runs: number;
+  max_hours: number;
+  max_added: number;
+  added: number;
+  deadline: number;
+  created_at: number;
+  simulate: boolean;
+  supervised: boolean;
+  question: { text: string; options: string[]; step_id?: string } | null;
+  log: { at: number; kind: string; text: string; step_id?: string; run_id?: string }[];
+}
+
 export const api = {
+  plans: () => req<Plan[]>("GET", "/api/plans"),
+  plan: (id: string) => req<Plan>("GET", `/api/plans/${id}`),
+  planControl: (id: string, action: "pause" | "resume" | "stop") => req<Plan>("POST", `/api/plans/${id}/control`, { action }),
+  planAnswer: (id: string, text: string) => req<Plan>("POST", `/api/plans/${id}/answer`, { text }),
+  planStep: (id: string, step: string, approve: boolean) => req<Plan>("POST", `/api/plans/${id}/steps/${step}`, { approve }),
   followups: (id: string) => req<Followups>("GET", `/api/runs/${id}/followups`),
   openPr: (id: string, draft: boolean) => req<Job>("POST", `/api/runs/${id}/pr`, { draft }),
   commentIssue: (id: string) => req<Job>("POST", `/api/runs/${id}/issue-comment`),

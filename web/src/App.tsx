@@ -11,6 +11,7 @@ import NewRunView, { type RunPreset } from "./views/NewRun";
 import RunsView from "./views/Runs";
 import SettingsView from "./views/Settings";
 import AssistantView from "./views/Assistant";
+import PlansView from "./views/Plans";
 import { Crash } from "./components/Crash";
 
 const VIEWS = [
@@ -21,6 +22,7 @@ const VIEWS = [
   { key: "5", id: "knowledge", label: "Knowledge" },
   { key: "6", id: "settings", label: "Impostazioni" },
   { key: "7", id: "assistant", label: "Assistente" },
+  { key: "8", id: "plans", label: "Piani" },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
 
@@ -32,6 +34,7 @@ const HINTS: Record<ViewId, [string, string][]> = {
   knowledge: [],
   settings: [["j k", "sezione"]],
   assistant: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
+  plans: [],
 };
 
 /** Calls per minute over the last 30 minutes: a glance at whether the factory is busy. */
@@ -328,6 +331,7 @@ export default function App() {
         )}
         {view === "knowledge" && <KnowledgeView projects={projects} notify={notify} />}
         {view === "monitor" && <MonitorView onOpenRun={openRun} />}
+        {view === "plans" && <PlansView projects={projects} onOpenRun={openRun} notify={notify} />}
         {view === "settings" && (
           <SettingsView
             state={state}

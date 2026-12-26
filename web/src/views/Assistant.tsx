@@ -44,6 +44,7 @@ const KIND_LABEL: Record<string, string> = {
   project_settings: "Impostazioni progetto",
   open_pr: "Apri PR",
   issue_comment: "Commento sulla issue",
+  work_plan: "Piano di lavoro",
   git_op: "Git",
 };
 
@@ -289,6 +290,12 @@ function Item(props: {
       </div>
     );
   if (it.type === "error") return <div className="msg msg--err bad">✕ {it.text}</div>;
+  if (it.type === "plan")
+    return (
+      <div className="msg--tool small asst-plan">
+        📋 <b>{it.title}</b>: {it.text} <span className="dim">(vista Piani, tasto 8)</span>
+      </div>
+    );
   if (it.type === "question") return <Question {...props} />;
   return <Proposal {...props} />;
 }
@@ -456,6 +463,39 @@ function Proposal(props: {
               </label>
             </div>
             <div className="small dim">Il codice di terzi viene clonato nella cartella dati e gira solo nella sandbox Docker.</div>
+          </>
+        )}
+        {it.kind === "work_plan" && (
+          <>
+            {p.goal && <div className="small">{p.goal}</div>}
+            <ol className="small gitsteps">
+              {(p.steps || []).map((s: { id: string; title: string; pipeline: string; depends_on: string[]; inputs: Record<string, unknown> }) => (
+                <li key={s.id}>
+                  <b>{s.title}</b> · {s.pipeline}
+                  {s.depends_on?.length ? <span className="dim"> · dopo {s.depends_on.join(", ")}</span> : null}
+                  <div className="dim">{String((s.inputs || {}).request || (s.inputs || {}).issue || "").slice(0, 200)}</div>
+                </li>
+              ))}
+            </ol>
+            <div className="form-row">
+              <label className="field">
+                <span>Spesa massima del piano ($)</span>
+                <input type="number" step="0.5" value={p.max_usd ?? ""} onChange={(e) => set({ max_usd: Number(e.target.value) })} />
+              </label>
+              <label className="field">
+                <span>Run al massimo</span>
+                <input type="number" value={p.max_runs ?? ""} onChange={(e) => set({ max_runs: Number(e.target.value) })} />
+              </label>
+              <label className="field">
+                <span>Ore al massimo</span>
+                <input type="number" value={p.max_hours ?? ""} onChange={(e) => set({ max_hours: Number(e.target.value) })} />
+              </label>
+            </div>
+            <div className="small dim">
+              Approvi una volta: ogni passo parte quando i precedenti sono finiti; dopo ognuno un modello decide se andare avanti,
+              aggiungere correzioni (quick, ci-fix, sync-branch, code-review, issue) entro i limiti, chiederti qualcosa o fermarsi.
+              Altre pipeline aggiunte aspettano il tuo ok. Push, PR e unioni restano a te, run per run.
+            </div>
           </>
         )}
         {it.kind === "issue_comment" && (

@@ -75,10 +75,15 @@ async def lifespan(app: FastAPI):
     from . import ci as _ci
     _ci.CONTEXT.update(db=S.db, bus=S.bus, jobs=S.jobs, runner=S.runner)
     S.assistant.followups = S.followups
+    from .plans import Plans
+    S.plans = Plans(S.db, S.bus, S.runner, S.jobs)
+    S.plans.followups, S.plans.assistant, S.assistant.plans = S.followups, S.assistant, S.plans
     S.messenger = Messenger(S.db, S.bus, S.runner)
+    S.messenger.plans = S.plans
     S.messenger.followups = S.followups
     S.messenger.attach_assistant(S.assistant)
     await S.messenger.start()
+    S.plans.start()
     from . import janitor, procs
     S.janitor_report = None
 
@@ -100,6 +105,7 @@ async def lifespan(app: FastAPI):
     tasks = [t for t in S.runner.tasks.values() if not t.done()]
     for rid in S.runner.active():
         S.runner.cancel(rid)
+    await S.plans.stop()
     await S.jobs.shutdown()
     if tasks:
         await asyncio.wait(tasks, timeout=20)
@@ -621,6 +627,84 @@ async def run_followups(rid: str) -> dict:
 async def run_open_pr(rid: str, body: PrIn) -> dict:
     try:
         return S.followups.open_pr(rid, body.draft)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+class PlanIn(BaseModel):
+    title: str = ""
+    goal: str = ""
+    project_id: str | None = None
+    steps: list[dict[str, Any]]
+    max_usd: float | None = None
+    max_runs: int | None = None
+    max_hours: float | None = None
+    simulate: bool = False
+
+
+class PlanControlIn(BaseModel):
+    action: str
+
+
+class PlanAnswerIn(BaseModel):
+    text: str
+
+
+class PlanStepIn(BaseModel):
+    approve: bool
+
+
+def _plan_call(fn: Any) -> Any:
+    try:
+        return fn()
+    except KeyError:
+        raise HTTPException(404, "piano non trovato")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/plans")
+def plans_list() -> list[dict]:
+    return [{**p, "log": (p.get("log") or [])[-3:], "supervised": S.plans.supervised(p["id"])} for p in S.plans.list(100)]
+
+
+@app.get("/api/plans/{pid}")
+def plan_get(pid: str) -> dict:
+    return _plan_call(lambda: S.plans.get(pid))
+
+
+@app.post("/api/plans")
+def plan_create(body: PlanIn) -> dict:
+    """A plan written in the panel: creating it is the user's approval."""
+    return _plan_call(lambda: S.plans.create(body.model_dump(), "pannello"))
+
+
+@app.post("/api/plans/{pid}/control")
+async def plan_control(pid: str, body: PlanControlIn) -> dict:
+    try:
+        return await S.plans.control(pid, body.action, " dal pannello")
+    except KeyError:
+        raise HTTPException(404, "piano non trovato")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/plans/{pid}/answer")
+async def plan_answer(pid: str, body: PlanAnswerIn) -> dict:
+    try:
+        return await S.plans.answer(pid, body.text, " dal pannello")
+    except KeyError:
+        raise HTTPException(404, "piano non trovato")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/plans/{pid}/steps/{sid}")
+async def plan_step(pid: str, sid: str, body: PlanStepIn) -> dict:
+    try:
+        return await S.plans.approve_step(pid, sid, body.approve, " dal pannello")
+    except KeyError:
+        raise HTTPException(404, "piano non trovato")
     except ValueError as e:
         raise HTTPException(409, str(e))
 

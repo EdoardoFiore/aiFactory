@@ -400,6 +400,33 @@ as projects; then run onboarding.
 - Only https URLs are accepted (`ext::`, `file://`, ssh and local paths are refused), hooks are
   disabled for the clone, and no code from the repository runs outside the Docker sandbox.
 
+## Work plans: several runs toward one goal
+
+For a goal that needs more than one run (onboarding, then a feature, then its documentation site; a few
+issues; a fix and its review) ask the assistant: it proposes a **plan** (`propose_plan`) with steps,
+dependencies between them, a total spending cap, a maximum number of runs and a deadline. You approve
+it once (in the panel or on Telegram), and the factory carries it out:
+
+- every step whose dependencies are done starts (in parallel within `max_concurrent_runs`); an input can
+  refer to an earlier step: `{{ steps.<id>.run_id }}` or `{{ steps.<id>.branch }}` (a `quick` step with
+  `previous: "{{ steps.a.run_id }}"` continues on that step's branch);
+- after each step (and when the CI of a step's branch fails) a supervisor model (role
+  `plan_supervisor`, a short capped call counted in the plan's spend) reads the run's outcome and report
+  and decides: continue, add steps, ask you a question, stop, or goal reached;
+- added steps of corrective pipelines (`quick`, `ci-fix`, `sync-branch`, `code-review`, `issue`) start by
+  themselves within the caps (`max_added`, default 3); any other pipeline it adds waits for your approval;
+- the plan stops when the spending cap, the maximum number of runs or the deadline is reached;
+- plans never publish: `push` inputs are forced off, and PRs, pushes and merges stay per-run decisions
+  (Dopo il run).
+
+**Piani** (key 8) shows each plan: steps with their runs and costs, spend against the caps, the
+supervisor's question (answer with a button or free text), proposed steps to approve, the log, and
+pause, resume and stop (stopping also stops its running runs; branches already made stay). On Telegram
+`/piani` lists them with the same buttons; decisions, questions and the end of a plan arrive as messages
+(reply to a question to answer it). Plans are kept in `data/plans/` and their supervisor (a job in
+Monitor → Attività) starts again with the server; a run interrupted by a restart counts as a failed step,
+and the supervisor decides whether to retry it.
+
 ## GitHub issues: verify, reproduce, fix
 
 A project with a GitHub `origin` shows its issues in **Progetti → Issue** (open, closed or all, GitHub

@@ -54,6 +54,7 @@ COMMANDS = [  # (command, description for Telegram's "/" menu, usage shown by /h
     ("after", "cosa fare dopo un run: PR, unione, anteprima", "/after &lt;run&gt;"),
     ("digest", "riepilogo delle ultime 24 ore", "/digest [ai|base]"),
     ("projects", "progetti: onboarding, GitHub, run attivi", "/projects"),
+    ("piani", "piani di lavoro: avanzamento, spesa, decisioni", "/piani"),
     ("issues", "issue aperte di un progetto, da verificare e correggere", "/issues [progetto] [filtro]"),
     ("new", "nuova conversazione con l'assistente", "/new"),
     ("project", "progetto della conversazione", "/project [nome]"),
@@ -129,6 +130,8 @@ class Messenger:
         self._finals: dict[str, tuple[int, int, str]] = {}  # run → (primary chat, final message, text)
         self._git_pending: dict[str, dict[str, Any]] = {}  # key → a git operation waiting for its confirmation
         self._issue_pending: dict[str, dict[str, Any]] = {}  # key → an issue run waiting for its confirmation
+        self.plans: Any = None  # factory.plans.Plans
+        self._plan_q: dict[tuple[int, int], str] = {}  # (chat, message) of a plan's question → plan id
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
         self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
         self._digest_task: asyncio.Task | None = None
@@ -231,6 +234,8 @@ class Messenger:
                 if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied", "preview",
                                                                                       "pr_state", "issue_comment"):
                     self._spawn(self._followup_card(e["run_id"]))
+                if kind == "plan" and e["data"].get("what") in ("created", "decision", "finished", "stopped", "ci"):
+                    self._spawn(self._plan_note(e["data"]))
                 if kind == "followup" and e["data"].get("what") == "pr_failed":
                     self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
                 if kind == "followup" and e["data"].get("what") in ("ci", "ci_autofix", "ci_autofix_skipped"):
@@ -648,6 +653,142 @@ class Messenger:
             return str(e)[:180]
         return "?"
 
+    # -- Telegram: work plans ------------------------------------------------------------
+    @staticmethod
+    def _plan_line(p: dict) -> str:
+        icon = {"active": "▶", "waiting_user": "❔", "paused": "⏸", "done": "✓", "stopped": "■", "cancelled": "✖",
+                "failed": "✕"}.get(p["status"], "·")
+        n = len(p["steps"])
+        ok = sum(1 for s in p["steps"] if s["status"] == "done")
+        run = [s for s in p["steps"] if s["status"] in ("running", "waiting")]
+        return (f"{icon} <b>{html.escape(p['title'][:80])}</b> · {ok}/{n} passi · {_usd(p.get('spent'))} di "
+                f"{_usd(p['max_usd'])}" + (f"\n   in corso: " + ", ".join(
+                    f"{html.escape(s['title'][:50])} <code>{(s.get('run_id') or '')[-4:]}</code>" for s in run) if run else ""))
+
+    def _plan_buttons(self, p: dict) -> list[list[dict]]:
+        rows: list[list[dict]] = []
+        q = p.get("question")
+        if q:
+            rows += [[{"text": o[:60], "callback_data": f"pl:a:{p['id']}:{i}"}] for i, o in enumerate(q.get("options") or [])]
+        for s in p["steps"]:
+            if s["status"] == "proposed":
+                rows.append([{"text": f"✅ {s['title'][:40]}", "callback_data": f"pl:y:{p['id']}:{s['id']}"},
+                             {"text": "✖ No", "callback_data": f"pl:n:{p['id']}:{s['id']}"}])
+        if p["status"] in ("active", "waiting_user"):
+            rows.append([{"text": "⏸ Pausa", "callback_data": f"pl:p:{p['id']}"},
+                         {"text": "⏹ Ferma", "callback_data": f"pl:s:{p['id']}"}])
+        elif p["status"] == "paused":
+            rows.append([{"text": "▶ Riprendi", "callback_data": f"pl:r:{p['id']}"},
+                         {"text": "⏹ Ferma", "callback_data": f"pl:s:{p['id']}"}])
+        return rows
+
+    async def _plan_note(self, d: dict) -> None:
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        prefs = AS.load_prefs()
+        if not (self.plans and token and prefs["telegram"]["enabled"] and prefs["telegram"]["chats"]):
+            return
+        try:
+            p = self.plans.get(d["plan_id"])
+        except KeyError:
+            return
+        if p.get("simulate") and prefs["notify"]["skip_mock"]:
+            return
+        chat_id = prefs["telegram"]["chats"][0]["id"]
+        head = {"created": "📋 Piano avviato", "finished": "📋 Piano concluso", "stopped": "📋 Piano fermato",
+                "ci": "📋 CI fallita", "decision": "📋 Piano"}.get(d.get("what"), "📋 Piano")
+        text = f"{head}\n{self._plan_line(p)}\n\n{html.escape(str(d.get('message') or d.get('text') or '')[:1500])}"
+        q = p.get("question")
+        if q:
+            text += f"\n\n❔ <b>{html.escape(q['text'])}</b>\n<i>Scegli un'opzione o rispondi a questo messaggio.</i>"
+        if any(s["status"] == "proposed" for s in p["steps"]):
+            text += "\n\nPassi proposti che aspettano la tua approvazione:\n" + "\n".join(
+                f"• {html.escape(s['title'])} ({s['pipeline']}): {html.escape(s.get('why') or '')[:200]}"
+                for s in p["steps"] if s["status"] == "proposed")
+        res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text[:4000], parse_mode="HTML",
+                             disable_web_page_preview=True, reply_markup={"inline_keyboard": self._plan_buttons(p)},
+                             disable_notification=self._quiet() and not q)
+        if q and res.get("ok"):
+            self._plan_q[(chat_id, res["result"]["message_id"])] = p["id"]
+
+    async def _plans_cmd(self, token: str, chat_id: int) -> None:
+        if not self.plans:
+            await self._reply(token, chat_id, "Piani non disponibili.")
+            return
+        plans = self.plans.list(30)
+        live = [p for p in plans if p["status"] in ("active", "waiting_user", "paused")]
+        done = [p for p in plans if p not in live][:5]
+        if not plans:
+            await self._reply(token, chat_id, "Nessun piano. Chiedi all'assistente di prepararne uno per un obiettivo "
+                              "che richiede più run (es. onboarding, poi la funzione, poi la documentazione).")
+            return
+        for p in live:
+            text = self._plan_line(p)
+            if p.get("question"):
+                text += f"\n❔ {html.escape(p['question']['text'])}"
+            res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text[:4000], parse_mode="HTML",
+                                 reply_markup={"inline_keyboard": self._plan_buttons(p)})
+            if p.get("question") and res.get("ok"):
+                self._plan_q[(chat_id, res["result"]["message_id"])] = p["id"]
+        if done:
+            await self._reply(token, chat_id, "<b>Piani conclusi</b>\n" + "\n".join(self._plan_line(p) for p in done))
+
+    async def _plan_reply(self, token: str, msg: dict) -> bool:
+        """A text reply to a plan's question message answers it."""
+        chat_id = (msg.get("chat") or {}).get("id")
+        reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+        pid = self._plan_q.get((chat_id, reply_to)) if reply_to else None
+        if not pid or not self.plans:
+            return False
+        who = (msg.get("from") or {}).get("username") or "telegram"
+        try:
+            await self.plans.answer(pid, msg.get("text") or "", f" da Telegram ({who})")
+        except (KeyError, ValueError) as e:
+            await self._reply(token, chat_id, f"⚠ {html.escape(str(e))}")
+            return True
+        self._plan_q.pop((chat_id, reply_to), None)
+        await self._reply(token, chat_id, "Risposta inviata al supervisore del piano.")
+        return True
+
+    async def _plan_callback(self, token: str, chat_id: int, message_id: int | None, data: str, who: str) -> str:
+        parts = data.split(":")
+        if not self.plans or len(parts) < 3:
+            return "?"
+        op, pid = parts[1], parts[2]
+        by = f" da Telegram ({who})"
+        try:
+            if op == "s":  # stopping also stops the plan's running runs: ask first
+                await self._reply(token, chat_id, "Fermare il piano? I suoi run in corso vengono fermati; i branch già "
+                                  "fatti restano.", {"inline_keyboard": [[{"text": "⏹ Sì, ferma", "callback_data": f"pl:S:{pid}"}]]})
+                return "Conferma"
+            if op in ("S", "p", "r"):
+                await self.plans.control(pid, {"S": "stop", "p": "pause", "r": "resume"}[op], by)
+                done = {"S": "Piano fermato", "p": "In pausa", "r": "Ripreso"}[op]
+            elif op == "a" and len(parts) == 4:
+                q = (self.plans.get(pid).get("question") or {})
+                opts = q.get("options") or []
+                i = int(parts[3]) if parts[3].isdigit() else -1
+                if not 0 <= i < len(opts):
+                    return "Domanda non più attiva"
+                await self.plans.answer(pid, opts[i], by)
+                done = f"→ {opts[i][:60]}"
+            elif op in ("y", "n") and len(parts) == 4:
+                await self.plans.approve_step(pid, parts[3], op == "y", by)
+                done = "Passo approvato" if op == "y" else "Passo rifiutato"
+            else:
+                return "?"
+        except KeyError:
+            return "Piano non trovato"
+        except ValueError as e:
+            return str(e)[:180]
+        if message_id:
+            try:
+                p = self.plans.get(pid)
+                await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+                               reply_markup={"inline_keyboard": self._plan_buttons(p)})
+            except KeyError:
+                pass
+        return done
+
     # -- Telegram: projects and GitHub issues ---------------------------------------------
     async def _projects_text(self) -> str:
         from . import github as GH
@@ -985,6 +1126,18 @@ class Messenger:
             text = ((_artifact(run.get("id", ""), "approve.json") or {}).get("issue_comment") or "") if run else ""
             lines.append(f"commento pubblico sulla issue #{(run.get('inputs') or {}).get('issue', '?')} (run {html.escape(p.get('run_id', ''))})")
             lines.append(f"<blockquote>{html.escape(text[:1800])}</blockquote>")
+        elif card.get("kind") == "work_plan":
+            lines.append(f"📋 piano di lavoro · spesa massima {_usd(p.get('max_usd'))} · al massimo {p.get('max_runs')} run "
+                         f"· {p.get('max_hours')} ore" + (" · simulazione" if p.get("simulate") else ""))
+            if p.get("goal"):
+                lines.append(f"obiettivo: {html.escape(str(p['goal'])[:400])}")
+            for st in (p.get("steps") or [])[:15]:
+                proj = self.db.get_project(st.get("project_id") or "") if st.get("project_id") else None
+                lines.append(f"• <b>{html.escape(st.get('title', ''))}</b> ({html.escape(st.get('pipeline', ''))}"
+                             + (f", {html.escape(proj['name'])}" if proj else "")
+                             + (f", dopo {', '.join(st['depends_on'])}" if st.get("depends_on") else "") + ")")
+            lines.append("<i>Dopo ogni passo un modello decide come proseguire: correzioni entro i limiti, altre pipeline "
+                         "solo con il tuo ok. Push, PR e unioni restano a te.</i>")
         elif card.get("kind") == "git_op":
             proj = self.db.get_project(p.get("project_id")) if p.get("project_id") else None
             lines.append(f"git · {html.escape(p.get('op_title') or p.get('op', ''))}"
@@ -1224,6 +1377,9 @@ class Messenger:
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("gk:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._git_confirm(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("pl:"):
+                who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
+                answer = await self._plan_callback(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith(("is:", "isk:")):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._issue_callback(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
@@ -1256,6 +1412,8 @@ class Messenger:
                 return
             msg = {**msg, "text": text}
         if not text.startswith("/"):
+            if text and self._authorized(chat_id) and await self._plan_reply(token, msg):
+                return
             if text and self._authorized(chat_id) and not await self._question_text(token, msg):
                 await self._asst_text(token, msg)
             elif text and not self._authorized(chat_id):
@@ -1363,6 +1521,8 @@ class Messenger:
             await self._reply(token, chat_id, await self._digest_full(want and rest.lower() != "base"))
         elif cmd == "/projects":
             await self._reply(token, chat_id, await self._projects_text())
+        elif cmd in ("/piani", "/plans"):
+            await self._plans_cmd(token, chat_id)
         elif cmd == "/issues":
             await self._issues_cmd(token, chat_id, chat, rest)
         elif cmd == "/after":

@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["continue", "add_steps", "ask_user", "stop", "done"]},
+    "reason": {"type": "string", "description": "Why, in one or two sentences, for the plan's log."},
+    "message": {"type": "string", "description": "What the user reads (Italian), short."},
+    "steps": {"type": "array", "description": "Only for add_steps: the steps to add.", "items": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "pipeline": {"type": "string"},
+        "project": {"type": "string"},
+        "inputs": {"type": "object"},
+        "depends_on": {"type": "array", "items": {"type": "string"}},
+        "unblocks": {"type": "string", "description": "The failed step this one replaces: what depended on it waits for this one instead."},
+        "why": {"type": "string"}
+      },
+      "required": ["title", "pipeline", "inputs"]
+    }},
+    "question": {"type": "string", "description": "Only for ask_user (Italian)."},
+    "options": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["action", "reason", "message"]
+}

@@ -137,6 +137,22 @@ SPECS = [
         "and whether it can be posted. Ends your turn.",
         {"title": {"type": "string"}, "explanation": {"type": "string"}, "run_id": {"type": "string"}},
         ["title", "explanation", "run_id"]),
+    _fn("propose_plan", "Propose a work plan: several pipeline runs toward one goal, with dependencies, supervised by the "
+        "factory until done. The user approves it once; then every step starts when its dependencies are done, and "
+        "after each step a supervisor decides: go on, add corrective steps (quick, ci-fix, sync-branch, code-review, "
+        "issue start by themselves within the caps; other pipelines wait for the user's approval), ask the user, or "
+        "stop. Pushes, PRs and merges are never plan steps. steps_json: a JSON array as text of {id, title, pipeline, "
+        "project (name or id, default project_id), inputs, depends_on: [ids], max_usd?}. An input may refer to an "
+        "earlier step it depends on: \"{{ steps.<id>.run_id }}\" or \"{{ steps.<id>.branch }}\" (e.g. quick with "
+        "previous: \"{{ steps.s1.run_id }}\" builds on that step's branch). max_usd: the plan's total spending cap "
+        "(default: the steps' caps plus a margin); max_runs; max_hours (default 24). Ends your turn.",
+        {"title": {"type": "string"}, "explanation": {"type": "string"}, "goal": {"type": "string"},
+         "project_id": {"type": "string"}, "steps_json": {"type": "string"}, "max_usd": {"type": "number"},
+         "max_runs": {"type": "integer"}, "max_hours": {"type": "number"}, "simulate": {"type": "boolean"}},
+        ["title", "explanation", "goal", "steps_json"]),
+    _fn("work_plans", "Work plans (active first, then recent): status, spend against cap, each step with its run and "
+        "status, the supervisor's pending question and the last log lines. plan_id for one plan in full.",
+        {"plan_id": {"type": "string"}}, []),
     _fn("run_followups", "After a run: whether a PR can be opened (or the one already open), and project commands "
         "detected on its branch that differ from the settings.", {"run_id": {"type": "string"}}, ["run_id"]),
     _fn("propose_project_settings", "Propose changing project settings (sandbox_image, test_command, "
@@ -150,7 +166,7 @@ SPECS = [
 ]
 PROPOSALS = {"propose_run": "start_run", "propose_add_project": "add_project", "propose_clone": "clone_repo",
              "propose_project_settings": "project_settings", "propose_pr": "open_pr", "propose_git": "git_op",
-             "propose_issue_comment": "issue_comment"}
+             "propose_issue_comment": "issue_comment", "propose_plan": "work_plan"}
 
 
 class QuietBus:
@@ -196,6 +212,8 @@ class Assistant:
         self.runner = runner
         self.jobs = jobs
         self.followups: Any = None  # set by the server: PRs and detected commands after a run
+        self.plans: Any = None  # factory.plans.Plans, set by the server
+        self._notes: dict[str, list[dict]] = {}  # session → plan notes that arrived during a turn
         self.tasks: dict[str, asyncio.Task] = {}
         self.listeners: list[Any] = []  # async callables(session id), called after every turn (Telegram)
         db.execute("UPDATE assistant_sessions SET data=json_set(data, '$.busy', json('false')) "
@@ -267,6 +285,17 @@ class Assistant:
         return {"id": s["id"], "title": s["title"], "created_at": s["created_at"], "updated_at": s["updated_at"],
                 "items": d["items"], "busy": d["busy"], "error": d.get("error"), "channel": d.get("channel"),
                 "delivered": int(d.get("delivered") or 0), "project_id": d.get("project_id"), "model": d.get("model")}
+
+    def note(self, sid: str, text: str, plan_id: str, title: str) -> None:
+        """A line about a work plan born in this conversation (shown in it, not sent to the model)."""
+        item = {"id": _id(), "type": "plan", "text": str(text)[:1500], "plan_id": plan_id, "title": title[:200],
+                "ts": _now()}
+        s = self._load(sid)
+        if s["data"]["busy"]:  # the turn in progress saves the conversation: it adds the note then
+            self._notes.setdefault(sid, []).append(item)
+            return
+        s["data"]["items"].append(item)
+        self._save(s)
 
     def delete(self, sid: str) -> None:
         t = self.tasks.pop(sid, None)
@@ -343,7 +372,8 @@ class Assistant:
             if execute:
                 card = next(i for i in d["items"] if i["id"] == execute)
                 try:
-                    result = await self._execute(card["kind"], card["payload"])
+                    result = await self._execute(card["kind"], {**card["payload"], "_session": sid}
+                                                 if card["kind"] == "work_plan" else card["payload"])
                     card.update(status="done", result=result)
                     msg = f"I approved «{card['title']}». It was executed. Result: {json.dumps(result, ensure_ascii=False)}"
                 except Exception as e:
@@ -364,6 +394,7 @@ class Assistant:
             d["items"].append({"id": _id(), "type": "error", "text": d["error"], "ts": _now()})
         finally:
             d["busy"] = False
+            d["items"].extend(self._notes.pop(sid, []))
             try:
                 self._save(s)
             finally:
@@ -521,6 +552,11 @@ class Assistant:
             return {"run_id": a.get("run_id", ""), "draft": bool(a.get("draft"))}
         if kind == "issue_comment":
             return {"run_id": a.get("run_id", "")}
+        if kind == "work_plan":
+            steps = json.loads(a.get("steps_json") or "[]") if isinstance(a.get("steps_json"), str) else a.get("steps_json")
+            return {"title": a.get("title", ""), "goal": a.get("goal", ""), "project_id": a.get("project_id") or None,
+                    "steps": steps, "max_usd": a.get("max_usd"), "max_runs": a.get("max_runs"),
+                    "max_hours": a.get("max_hours"), "simulate": bool(a.get("simulate"))}
         if kind == "git_op":
             return {"project_id": a.get("project_id", ""), "op": a.get("op", ""),
                     "args": _loads(a.get("args_json"), "args_json")}
@@ -572,6 +608,10 @@ class Assistant:
             if not self.db.get_run(str(p.get("run_id", ""))):
                 raise ValueError("run does not exist")
             return {"run_id": p["run_id"]}
+        if kind == "work_plan":
+            if not self.plans:
+                raise ValueError("work plans are not available")
+            return self.plans.validate(p)
         if kind == "git_op":
             from .gitops import OPS
             if not self.db.get_project(str(p.get("project_id", ""))):
@@ -584,6 +624,9 @@ class Assistant:
         raise ValueError(f"unknown proposal {kind}")
 
     async def _execute(self, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        if kind == "work_plan":
+            plan = self.plans.create({k: v for k, v in p.items() if k != "_session"}, "assistente", p.get("_session"))
+            return {"plan_id": plan["id"], "steps": len(plan["steps"]), "max_usd": plan["max_usd"]}
         if kind == "start_run":
             # the card the user approved showed the open-branch warning, if any
             rid = await self.runner.start(p["project_id"], p["pipeline"], p["inputs"], p["limits"], p["simulate"],
@@ -824,6 +867,12 @@ class Assistant:
             return {"count": len(repos), "repos": repos[:60]}
         if name == "github_search":
             return await GH.search(str(a.get("query", "")))
+        if name == "work_plans":
+            if not self.plans:
+                return {"plans": []}
+            if a.get("plan_id"):
+                return self.plans.get(str(a["plan_id"]))
+            return {"plans": [self.plans.brief(x) for x in self.plans.list(20)]}
         if name in ("github_issues", "github_issue"):
             proj = db.get_project(str(a.get("project_id", "")))
             if not proj:
