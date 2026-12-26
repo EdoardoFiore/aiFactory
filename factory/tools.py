@@ -50,6 +50,7 @@ class ToolContext:
     session: Any = None    # sandbox.Session: one container kept for the step (run_command without component)
     web_ask: Callable[[str], Any] | None = None  # server-side web (factory.webserver) for steps with the repository
     env_error: str | None = None  # set when the sandbox itself failed: the agent loop stops after this turn
+    commands: list[dict[str, Any]] = field(default_factory=list)  # run_command log: evidence `cmd:<n>` (ledger)
 
 
 def _fn(name: str, desc: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -332,8 +333,10 @@ async def t_run_command(ctx: ToolContext, command: str, timeout_s: int | None = 
     if res.get("env_error"):
         ctx.env_error = res["env_error"]
         raise ToolError(ENV_UNAVAILABLE.format(res["env_error"][-300:]))
+    from .ledger import record
+    record(ctx.commands, command, res)
     status = "timed out" if res["timed_out"] else f"exit code {res['code']}"
-    return f"[{status}]\n{res['output']}"
+    return f"[cmd {len(ctx.commands)}] [{status}]\n{res['output']}"
 
 
 def t_read_skill(ctx: ToolContext, skill: str, path: str) -> str:

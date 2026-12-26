@@ -20,6 +20,9 @@ Reproduction test after the fix: {% if a.repro_after %}exit {{ a.repro_after.cod
 Complete: {{ 'yes' if (a.repro_after and a.repro_after.ok and a.review.decision == 'approve' and a.gates.ok) else 'no' }}
 {% else %}No fix attempted{% if a.fix_approval and a.fix_approval.decision != 'approve' %} (the owner did not approve it){% endif %}.{% endif %}
 
+{% if a.fix %}{% set ledger_checks = {'repro_after': a.repro_after} %}{% include 'shared/ledger.md' %}
+{% else %}No fix: give `requirements` as an empty list.{% endif %}
+
 For a complete fix: `pr_title` short; `pr_body` with what was wrong, the fix, the tests, and the line
 `Fixes #{{ a.issue.number }}`; `commit_message` conventional, referencing #{{ a.issue.number }}.
 The comment for a fix says a pull request is ready for review (its link is added when it is opened).

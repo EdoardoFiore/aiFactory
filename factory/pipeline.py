@@ -894,7 +894,7 @@ class Engine:
                     ctx, role=role, system=sys_prompt, user=user_prompt(step, tc, ctx, sid), step_id=sid, model=model,
                     max_turns=max_steps, web=tctx.web_ask is not None, session=session or sandbox.Session(ctx.ws, ctx.sandbox_cfg()),
                     sandboxes=ctx.sandboxes(), protect=protect, max_output=int(ad.get("max_tool_output_chars", 20000)),
-                    read_roots=read_roots)
+                    read_roots=read_roots, commands=tctx.commands)
                 written.extend(out["files"])
                 if out["stopped"]:
                     ctx.bus.publish(ctx.run_id, "warning", sid, message=f"agent stopped: {out['stopped']}")
@@ -916,6 +916,8 @@ class Engine:
         finally:
             if session is not None:
                 await session.close()
+            from . import ledger
+            ledger.save_commands(ctx.run_dir, sid, tctx.commands)
         if written:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"files written: {', '.join(sorted(set(written)))}")
         if step.get("coverage") and isinstance(result, dict):
@@ -1571,6 +1573,50 @@ class Engine:
         text = p.read_text(encoding="utf-8", errors="replace")
         n = int(args.get("max_chars", 400000))
         return text[:n]
+
+    def _ledger_title(self, args: dict) -> str:
+        return " ".join(str(args.get("title") or "").split())[:120]
+
+    async def b_ledger_open(self, args: dict, sid: str) -> Any:
+        """The clauses of the request, all OPEN, saved before the work starts (factory.ledger)."""
+        from . import ledger
+        items = ledger.clauses(args.get("clauses"))
+        led = ledger.check(items, [], ledger.evidence_index(None, [], {}, []))
+        ledger.save(self.ctx.run_dir, led, self._ledger_title(args))
+        self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"{len(items)} requisiti aperti")
+        return led
+
+    async def b_ledger_evidence(self, args: dict, sid: str) -> Any:
+        """What this run can cite as proof besides the gates: the commands the agent steps ran in the
+        sandbox (their last round) and the files the diff changes."""
+        from . import ledger
+        ctx = self.ctx
+        dirs = [ctx.run_dir]
+        if ctx.limits.get("resume_from"):
+            dirs.append(DATA_DIR / "runs" / str(ctx.limits["resume_from"]))
+        steps = args.get("commands_from") or []
+        cmds: list[dict] = []
+        for step in ([steps] if isinstance(steps, str) else steps):
+            cmds = ledger.load_commands(dirs, str(step)) or cmds
+        diff = args.get("diff") or {}
+        files = re.findall(r"^diff --git a/(\S+) b/", str(diff.get("text") or ""), re.M) if isinstance(diff, dict) else []
+        return {"commands": cmds, "files": sorted(set(files))}
+
+    async def b_ledger_check(self, args: dict, sid: str) -> Any:
+        """Close the ledger: the states a model claimed, kept only where the evidence is real (factory.ledger)."""
+        from . import ledger
+        ctx = self.ctx
+        items = ledger.clauses(args.get("clauses"))
+        ev = args.get("evidence") or {}
+        observed = {k: v for k, v in (args.get("observed") or {}).items() if isinstance(v, dict)}
+        idx = ledger.evidence_index(args.get("gates"), ev.get("commands") or [], observed, ev.get("files") or [])
+        led = ledger.check(items, args.get("claims") or [], idx)
+        ledger.save(ctx.run_dir, led, self._ledger_title(args))
+        for r in led["clauses"]:
+            if r["problems"]:
+                ctx.bus.publish(ctx.run_id, "warning", sid, message=f"requisito «{r['clause'][:80]}»: " + "; ".join(r["problems"]))
+        ctx.bus.publish(ctx.run_id, "log", sid, message=led["summary"])
+        return led
 
     async def b_set(self, args: dict, sid: str) -> Any:
         return args["value"] if "value" in args else args

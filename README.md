@@ -268,6 +268,22 @@ not run on the host. The default branch is never rewritten or force-pushed.
 The assistant can do the same (also on Telegram) with `propose_git`: the card shows the same plan and runs
 only when you approve it, exactly as planned.
 
+### Requirements with proof
+
+`feature`, `issue` and `quick` keep a ledger of the request (`LEDGER.md` and `ledger.json` in the run
+directory, a section of the report), adapted from the TASKS.md build-ledger format
+([taskade/tasks.md](https://github.com/taskade/tasks.md), Apache-2.0). Each clause (the plan's
+acceptance criteria, the issue and its reproduction test, the quick request) starts **OPEN**; the
+approver or reviewer then claims **BUILT** with evidence, **DEFAULTED** with the default it chose, or
+**DECLARED** with what only you can supply. The factory checks every reference against what actually ran:
+a gate that passed (`gate:<name>`), a command the agent ran in the sandbox with exit 0 (`cmd:<n>`, numbered
+in its output), a verification step (`check:repro_after`), a test name in passing output (`test:<name>`),
+or a changed file (`file:<path>`, which proves that something exists, never that it works). A claim
+without valid proof goes back to OPEN; one that rests only on files for something that should happen is
+WRITTEN, not observed. In `feature` the approver's yes commits by itself only when every clause is BUILT or
+DEFAULTED; otherwise the human review shows what has no proof and what needs you. The plan supervisor
+reads the ledger rather than the report's own claims. In simulation every clause is a stated default.
+
 ### CI: local gates and GitHub Actions
 
 Two checks, the same commands:

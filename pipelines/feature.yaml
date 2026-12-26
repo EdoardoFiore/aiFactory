@@ -136,6 +136,12 @@ steps:
     fn: spec_trace
     args: {spec: "=a.spec", plan: "=a.plan"}
 
+  - id: requirements
+    name: Registro dei requisiti
+    type: builtin
+    fn: ledger_open
+    args: {clauses: "=a.plan.acceptance_criteria", title: "{{ inputs.request }}"}
+
   - id: plan_approval
     name: Approvazione piano
     type: human
@@ -314,6 +320,12 @@ steps:
         fn: stall
         args: {artifact: aggregate, key: findings}
 
+  - id: evidence
+    type: builtin
+    fn: ledger_evidence
+    when: "not inputs.plan_only"
+    args: {commands_from: build, diff: "=a.diff"}
+
   - id: approve
     name: Approver
     type: llm
@@ -322,10 +334,23 @@ steps:
     prompt: feature/approve.md
     schema: shared/approve.schema.json
 
+  # the approver's claims, kept only where this run observed the proof (factory.ledger)
+  - id: ledger
+    name: Requisiti con prova
+    type: builtin
+    fn: ledger_check
+    when: "not inputs.plan_only"
+    args:
+      clauses: "=a.plan.acceptance_criteria"
+      claims: "=a.approve.requirements if a.approve else []"
+      gates: "=a.gates"
+      evidence: "=a.evidence"
+      title: "{{ inputs.request }}"
+
   - id: human_review
     name: Decisione umana
     type: human
-    when: "not inputs.plan_only and not (a.approve.decision == 'approve')"
+    when: "not inputs.plan_only and not (a.approve.decision == 'approve' and a.ledger.complete)"
     on_reject: continue
     message: |
       La pipeline non ha approvato da sola.
@@ -333,6 +358,10 @@ steps:
       {% if a.stall.stalled %}Stallo: gli stessi findings sono tornati.{% endif %}
       {% if a.diff.too_large %}Il diff supera il limite di righe.{% endif %}
       {% if a.approve %}Approver: {{ a.approve.decision }} — {{ a.approve.reason }}{% endif %}
+      {% if a.ledger %}Requisiti: {{ a.ledger.summary }}
+      {% for c in a.ledger.open %}- senza prova: {{ c }}
+      {% endfor %}{% for c in a.ledger.declared %}- serve da te: {{ c }}
+      {% endfor %}{% endif %}
       Findings aperti:
       {% for f in a.aggregate.findings %}- [{{ f.severity }}] {{ f.title }} ({{ f.source }})
       {% endfor %}
@@ -360,7 +389,7 @@ steps:
           plan: "=a.plan"
           title: "{{ inputs.request }}"
           branch: "{{ branch }}"
-          done: "=a.approve.decision == 'approve' or a.human_review.decision == 'approve'"
+          done: "=(a.approve.decision == 'approve' and a.ledger.complete) or a.human_review.decision == 'approve'"
       - id: write_tasks
         type: write
         allow_repo_write: true
@@ -377,7 +406,7 @@ steps:
   - id: commit
     type: builtin
     fn: commit
-    when: "(inputs.plan_only and inputs.spec_files) or ((a.approve.decision == 'approve' or a.human_review.decision == 'approve') and not a.diff.empty)"
+    when: "(inputs.plan_only and inputs.spec_files) or (((a.approve.decision == 'approve' and a.ledger.complete) or a.human_review.decision == 'approve') and not a.diff.empty)"
     args:
       message: "{{ ('spec: ' ~ a.speckit.dir ~ ' — ' ~ inputs.request[:60]) if inputs.plan_only else (a.approve.commit_message or ('aiFactory: ' ~ inputs.request[:60])) }}"
 
@@ -407,7 +436,11 @@ steps:
       {{ a.gates.summary }}
       - Diff: {{ a.diff.stats.changed }} file, +{{ a.diff.stats.added }} / -{{ a.diff.stats.removed }}
 
-      ## Findings aperti
+      {% if a.ledger %}## Requisiti
+      {{ a.ledger.summary }}
+      {% for r in a.ledger.clauses %}- {{ r.clause }}: **{{ r.state }}**{% if r.evidence %} — prove: {{ r.evidence | join(', ') }}{% endif %}{% if r.note %} — {{ r.note }}{% endif %}
+      {% endfor %}
+      {% endif %}## Findings aperti
       {% for f in a.aggregate.findings %}- [{{ f.severity }}] {{ f.title }} — {{ f.action }} ({{ f.source }})
       {% else %}nessuno
       {% endfor %}

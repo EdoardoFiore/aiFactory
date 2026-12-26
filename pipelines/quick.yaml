@@ -52,13 +52,35 @@ steps:
         fn: run_gates
         when: "a.work.status == 'done' and not a.diff.empty"
 
+  - id: requirements
+    type: builtin
+    fn: ledger_open
+    args: {clauses: "=[inputs.request]", title: "{{ inputs.request[:120] }}"}
+
+  - id: evidence
+    type: builtin
+    fn: ledger_evidence
+    args: {commands_from: work, diff: "=a.diff"}
+
   - id: review
     name: Revisione veloce
     type: llm
     role: quick_reviewer
     when: "a.work.status == 'done' and not a.diff.empty and a.gates.ok"
     prompt: quick/review.md
-    schema: quick/review.schema.json
+    schema: quick/review_ledger.schema.json
+
+  - id: ledger
+    name: Requisiti con prova
+    type: builtin
+    fn: ledger_check
+    when: "a.review"
+    args:
+      clauses: "=[inputs.request]"
+      claims: "=a.review.requirements"
+      gates: "=a.gates"
+      evidence: "=a.evidence"
+      title: "{{ inputs.request[:120] }}"
 
   - id: commit
     type: builtin
@@ -80,6 +102,7 @@ steps:
       - Diff: {{ a.diff.stats.changed or 0 }} file, +{{ a.diff.stats.added or 0 }} / -{{ a.diff.stats.removed or 0 }}
       - Gate: {{ a.gates.summary if a.gates else 'non eseguiti' }}
       - Revisione: {{ a.review.decision or 'n/a' }}{% if a.review.issues %} — {% for i in a.review.issues %}{{ i }}; {% endfor %}{% endif %}
+      {% if a.ledger %}- {{ a.ledger.summary }}{% for r in a.ledger.clauses if r.state != 'BUILT' or r.evidence %} — {{ r.state }}{% if r.evidence %}: {{ r.evidence | join(', ') }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}{% endfor %}{% endif %}
 
       {% if a.work.tests_run %}## Test eseguiti
       {{ a.work.tests_run }}

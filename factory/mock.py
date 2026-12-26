@@ -72,7 +72,14 @@ async def respond(role: str, messages: list[dict], tools: list[dict] | None,
                         "purpose": "simulated first read"}
         tool_calls = [{"id": f"mock_{random.randrange(1 << 30):x}", "name": pick, "arguments": json.dumps(args)}]
     elif schema:
-        text = json.dumps(from_schema(schema), ensure_ascii=False)
+        obj = from_schema(schema)
+        if isinstance(obj, dict) and "requirements" in (schema.get("properties") or {}):
+            # a simulated run cannot prove anything: each clause of the ledger takes a stated default
+            prompt = " ".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
+            obj["requirements"] = [{"clause": f"R{n}", "state": "DEFAULTED", "kind": "behaves", "evidence": [],
+                                    "note": "simulazione: nessuna prova reale"}
+                                   for n in re.findall(r"^R(\d+)\. ", prompt, re.M)]
+        text = json.dumps(obj, ensure_ascii=False)
     else:
         last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         c = last.get("content", "")

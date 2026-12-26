@@ -91,7 +91,8 @@ def _env(cfg_dir: Path) -> dict[str, str]:
 
 async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, model: str, max_turns: int,
               web: bool, session: "sandbox.Session", sandboxes: dict[str, dict[str, Any]],
-              protect: list[str], max_output: int = 20000, read_roots: list[Path] | None = None) -> dict[str, Any]:
+              protect: list[str], max_output: int = 20000, read_roots: list[Path] | None = None,
+              commands: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage, TextBlock,
                                   ToolUseBlock, create_sdk_mcp_server, query, tool)
     ws: Path = ctx.ws
@@ -118,7 +119,12 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
                     "is_error": True}
         status = "timed out" if res["timed_out"] else f"exit code {res['code']}"
         ctx.bus.publish(ctx.run_id, "log", step_id, message=status, output=res["output"][-2000:])
-        return {"content": [{"type": "text", "text": f"[{status}]\n{res['output']}"}]}
+        tag = ""
+        if commands is not None:  # evidence `cmd:<n>` for the requirements ledger
+            from .ledger import record
+            record(commands, cmd, res)
+            tag = f"[cmd {len(commands)}] "
+        return {"content": [{"type": "text", "text": f"{tag}[{status}]\n{res['output']}"}]}
 
     @tool("web", "Ask the web a question (documentation, versions, error messages, APIs). A separate model "
           "searches and reads pages and answers with sources. Never put code, secrets, file paths or "

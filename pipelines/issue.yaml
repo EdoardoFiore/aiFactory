@@ -137,12 +137,39 @@ steps:
     ok_codes: [0]
     allow_fail: true
 
+  - id: requirements
+    type: builtin
+    fn: ledger_open
+    when: "a.fix"
+    args:
+      clauses: "=['La issue #' ~ a.issue.number ~ ' è corretta: ' ~ a.issue.title] + (['Il test di riproduzione `' ~ a.triage.reproduction.test_command ~ '` passa dopo la correzione'] if (a.triage.reproduction and a.triage.reproduction.test_command) else [])"
+      title: "#{{ a.issue.number }} {{ a.issue.title }}"
+
+  - id: evidence
+    type: builtin
+    fn: ledger_evidence
+    when: "a.fix"
+    args: {commands_from: fix, diff: "=a.diff"}
+
   - id: approve
     name: PR e commento per la issue
     type: llm
     role: summarizer
     prompt: issue/outcome.md
     schema: issue/outcome.schema.json
+
+  - id: ledger
+    name: Requisiti con prova
+    type: builtin
+    fn: ledger_check
+    when: "a.fix"
+    args:
+      clauses: "=['La issue #' ~ a.issue.number ~ ' è corretta: ' ~ a.issue.title] + (['Il test di riproduzione `' ~ a.triage.reproduction.test_command ~ '` passa dopo la correzione'] if (a.triage.reproduction and a.triage.reproduction.test_command) else [])"
+      claims: "=a.approve.requirements"
+      gates: "=a.gates"
+      evidence: "=a.evidence"
+      observed: {repro_after: "=a.repro_after"}
+      title: "#{{ a.issue.number }} {{ a.issue.title }}"
 
   - id: commit
     type: builtin
@@ -184,6 +211,9 @@ steps:
       - Revisione: {{ a.review.decision or 'n/a' }}{% if a.review.issues %} — {% for i in a.review.issues %}{{ i }}; {% endfor %}{% endif %}
 
       {% if a.fix.tests_run %}- Test eseguiti: {{ a.fix.tests_run }}{% endif %}
+      {% if a.ledger %}- {{ a.ledger.summary }}
+      {% for r in a.ledger.clauses %}  - {{ r.clause }}: **{{ r.state }}**{% if r.evidence %} — prove: {{ r.evidence | join(', ') }}{% endif %}{% if r.note %} — {{ r.note }}{% endif %}
+      {% endfor %}{% endif %}
 
 
       {% elif a.fix_approval and a.fix_approval.decision != 'approve' %}## Correzione

@@ -10,6 +10,8 @@ Tests: {{ a.work.tests_run or 'not reported' }}
 ## Gates
 {{ a.gates.summary }}
 
+{% include 'shared/ledger.md' %}
+
 ## Diff
 ```diff
 {{ a.diff.text | trunc(60000) }}

@@ -65,7 +65,7 @@ def test_a_stop_interrupts_runs_and_the_next_start_resumes_them(sample_repo, mon
         assert subprocess.run(["git", "rev-parse", "--verify", branch], cwd=sample_repo).returncode == 0
     monkeypatch.setenv("FACTORY_RESUME_ON_RESTART", "1")
     with TestClient(app, base_url="http://127.0.0.1:8765") as c:
-        for _ in range(100):
+        for _ in range(400):  # the resume starts in the first janitor pass; slower under a loaded suite
             old = c.get(f"/api/runs/{rid}").json()["run"]
             if old.get("resumed_by"):
                 break

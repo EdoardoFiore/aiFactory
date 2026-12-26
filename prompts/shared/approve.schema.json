@@ -25,6 +25,49 @@
    "items": {
     "type": "string"
    }
+  },
+  "requirements": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "clause": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "OPEN",
+       "BUILT",
+       "DEFAULTED",
+       "DECLARED"
+      ]
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "behaves",
+       "exists"
+      ]
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "clause",
+     "state",
+     "kind",
+     "evidence",
+     "note"
+    ]
+   }
   }
  },
  "required": [
@@ -32,6 +75,7 @@
   "reason",
   "commit_message",
   "pr_title",
-  "pr_body"
+  "pr_body",
+  "requirements"
  ]
 }
