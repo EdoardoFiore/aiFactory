@@ -45,6 +45,14 @@ def test_api_settings_and_host_check():
         m = c.get("/api/metrics?minutes=15").json()
         assert m["n"] == 15 and "inflight" in m
         assert c.get("/api/state", headers={"host": "evil.example:8765"}).status_code == 421
+        # another site's page can send requests here: refused when they would change anything
+        evil = {"origin": "https://evil.example", "content-type": "text/plain"}
+        assert c.post("/api/maintenance/cleanup", headers=evil).status_code == 403
+        assert c.post("/api/assistant/sessions", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+        assert c.post("/api/assistant/sessions", headers={"origin": "null"}).status_code == 403
+        assert c.get("/api/state", headers={"origin": "https://evil.example"}).status_code == 200
+        own = {"origin": "http://127.0.0.1:8765", "sec-fetch-site": "same-origin"}
+        assert c.post("/api/assistant/sessions", headers=own).status_code == 200
 
 
 async def test_telegram_pairing_and_commands(monkeypatch):

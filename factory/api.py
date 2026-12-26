@@ -128,12 +128,30 @@ def _host_ok(host: str) -> bool:
     return name in LOCAL_HOSTS or host in EXTRA_HOSTS or name in EXTRA_HOSTS
 
 
+def _cross_site(request: Request) -> bool:
+    site = request.headers.get("sec-fetch-site", "").lower()  # set by the browser, pages cannot forge it
+    if site in ("cross-site", "same-site"):
+        return True
+    if site in ("same-origin", "none"):  # the panel itself (also through the Vite dev proxy), or typed/curl
+        return False
+    origin = request.headers.get("origin", "")
+    if not origin or origin == "null":
+        return origin == "null"
+    from urllib.parse import urlsplit
+    o = urlsplit(origin)
+    return (o.netloc or "").lower() != request.headers.get("host", "").lower()
+
+
 @app.middleware("http")
 async def auth(request: Request, call_next):
     # Without a token the server trusts local requests only. The Host check stops DNS rebinding,
     # where a web page on another domain resolves its name to 127.0.0.1 to read this API.
     if not TOKEN and not _host_ok(request.headers.get("host", "")):
         return JSONResponse({"detail": "host not allowed"}, status_code=421)
+    # A page on another site can still send requests here (a form, fetch with no-cors): browsers mark
+    # them with Origin and Sec-Fetch-Site. Only the panel itself may change anything.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and _cross_site(request):
+        return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
     # The OAuth callback is a browser redirect from the identity provider: it cannot carry the token,
     # and the single-use random state it must present authenticates it instead.
     if TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/oauth/callback":
