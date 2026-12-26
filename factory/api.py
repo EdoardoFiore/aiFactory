@@ -291,14 +291,15 @@ async def project_prepare(pid: str) -> dict:
     if not sandbox.docker_available():
         raise HTTPException(409, "docker non trovato su questo computer")
     base = C.limits_config().get("sandbox") or {}
-    targets = []  # (label, cfg, test command)
+    targets = []  # (label, cfg, test command, build command)
     if st.get("sandbox_image"):
         targets.append(("principale", {**base, "image": st["sandbox_image"], "install": st.get("install_command") or "",
-                                        "network": st.get("sandbox_network") or "none"}, st.get("test_command")))
+                                        "network": st.get("sandbox_network") or "none"}, st.get("test_command"),
+                        st.get("build_command")))
     for c in st.get("components") or []:
         targets.append((c["name"], {**base, "image": c["image"], "install": c.get("install_command") or "",
                                      "dir": c.get("dir", ""), "network": c.get("network") or "none"},
-                        c.get("test_command")))
+                        c.get("test_command"), c.get("build_command")))
     if S.jobs.list(5, pid, active=True):
         raise HTTPException(409, "c'è già un'attività in corso per questo progetto (vedi Monitor → Attività)")
 
@@ -310,7 +311,7 @@ async def project_prepare(pid: str) -> dict:
             job.step("copia di lavoro separata del repository")
             w = await workspace.create(f"prepare-{job.id}", Path(proj["path"]), "read")
             res: dict[str, Any] = {"targets": []}
-            for label, cfg, test in targets:
+            for label, cfg, test, build in targets:
                 job.step(f"{label}: immagine {cfg['image']} con le dipendenze (solo la prima volta o se cambiano)")
                 img, err = await sandbox.prepared_image(w["ws"], cfg, job.log)
                 item: dict[str, Any] = {"name": label, "image": img, "error": err}
@@ -320,13 +321,22 @@ async def project_prepare(pid: str) -> dict:
                     item["test"] = {"code": r["code"], "tail": r["output"][-1500:]}
                     outcome = "superati" if r["code"] == 0 else f"falliti (exit {r['code']})"
                     job.step(f"{label}: test {outcome}")
-                elif err:
+                if not err and build:
+                    # on a copy inside the container, as in the runs: the build may rewrite files
+                    job.step(f"{label}: build senza rete — {build}")
+                    r = await sandbox.run(build, w["ws"], {**cfg, "copy_in": True}, timeout=1500, max_output=3000,
+                                          on_line=job.log)
+                    item["build"] = {"code": r["code"], "tail": r["output"][-1500:]}
+                    job.step(f"{label}: build " + ("riuscita" if r["code"] == 0 else f"fallita (exit {r['code']})"))
+                if err:
                     job.step(f"{label}: preparazione non riuscita")
                 res["targets"].append(item)
-            bad = [x for x in res["targets"] if x["error"] or (x.get("test") or {}).get("code")]
+            bad = [x for x in res["targets"] if x["error"] or (x.get("test") or {}).get("code")
+                   or (x.get("build") or {}).get("code")]
             if bad:
-                res["_failed"] = "; ".join(f"{x['name']}: " + ("preparazione non riuscita" if x["error"] else "test falliti")
-                                           for x in bad)
+                res["_failed"] = "; ".join(f"{x['name']}: " + ("preparazione non riuscita" if x["error"] else
+                                                                "test falliti" if (x.get("test") or {}).get("code")
+                                                                else "build fallita") for x in bad)
             return res
         finally:
             if w:

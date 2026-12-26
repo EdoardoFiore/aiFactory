@@ -98,7 +98,7 @@ _PREP_LOCKS: dict[str, asyncio.Lock] = {}
 def _dep_digest(cwd: Path, image: str, install: str) -> str:
     """Hash of the base image, the install command and the dependency files: a new one means a new prepared image."""
     import hashlib
-    h = hashlib.sha256(f"prep-v2\n{image}\n{install}\n".encode())  # v2: node_modules kept at /node_modules
+    h = hashlib.sha256(f"prep-v3\n{image}\n{install}\n".encode())  # v3: /node_modules kept, writable as in CI
     skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__"}
     for root, dirs, files in os.walk(cwd):
         rel = Path(root).relative_to(cwd)
@@ -128,10 +128,15 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
 # `npm run build` and imports work without network, while the mounted repository stays as it is.
 PREP_SRC = "/tmp/aifactory-src"
+# Scripts that call ./node_modules/... by path (not through Node's resolution) find the prepared dependencies
+# through a link the sandbox makes when the project has no node_modules of its own. The factory removes the
+# link before any diff or commit (workspace.drop_sandbox_links), so it never reaches a branch.
+NODE_LINK = ('if [ -d /node_modules ] && [ ! -e node_modules ] && [ ! -L node_modules ]; then '
+             'ln -s /node_modules node_modules 2>/dev/null || true; fi; ')
 PREP_WRAPPER = (f'set -e; rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /work/. {PREP_SRC}/; '
                 f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; '
                 f'if [ $rc -eq 0 ] && [ -d node_modules ]; then rm -rf /node_modules; mv node_modules /node_modules; '
-                f'chmod -R a+rX /node_modules; fi; cd /; rm -rf {PREP_SRC}; exit $rc')
+                f'chmod -R a+rwX /node_modules; fi; cd /; rm -rf {PREP_SRC}; exit $rc')
 
 
 async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str], None] | None = None,
@@ -210,9 +215,19 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
             "--network", str(cfg.get("network", "none")),
             "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
             "--pids-limit", "512", "--security-opt", "no-new-privileges",
-            "-v", f"{cwd}:/work", "-w", "/work/" + cfg["dir"] if cfg.get("dir") else "/work",
             "-e", "HOME=/tmp", "-e", "CI=1",
         ]
+        wd = "/work/" + cfg["dir"] if cfg.get("dir") else "/work"
+        if cfg.get("copy_in"):
+            # on a copy inside the container: the repository is mounted read-only, whatever the command
+            # writes (build outputs, stripped sources) is thrown away with the container, and file copies
+            # do not go through the host's file sharing (Docker Desktop mangles some of their modes)
+            args += ["-v", f"{cwd}:/src:ro", "-w", "/"]
+            sub = ("/" + cfg["dir"].strip("/")) if cfg.get("dir") else ""
+            cmd = f'rm -rf /tmp/w && mkdir -p /tmp/w && cp -a /src/. /tmp/w/ && cd "/tmp/w{sub}" && {NODE_LINK}{cmd}'
+        else:
+            args += ["-v", f"{cwd}:/work", "-w", wd]
+            cmd = NODE_LINK + cmd
         if cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += [image, "sh", "-c", cmd]
@@ -286,7 +301,7 @@ class Session:
                 if err:
                     return {"code": 126, "timed_out": False, "output": err}
         wd = "/work/" + workdir.strip("/") if workdir else ("/work/" + self.cfg["dir"] if self.cfg.get("dir") else "/work")
-        proc = await procs.spawn("docker", "exec", "-w", wd, self.name, "sh", "-c", cmd,
+        proc = await procs.spawn("docker", "exec", "-w", wd, self.name, "sh", "-c", NODE_LINK + cmd,
                                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         out, timed_out = await _stream(proc, timeout, on_line, None)
         if timed_out:

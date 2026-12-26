@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -79,7 +80,30 @@ async def create(run_id: str, project_path: Path, mode: str, ref: str | None = N
     return {"ws": ws, "base_commit": base, "branch": None, "source": None, "warnings": warnings}
 
 
+def drop_sandbox_links(ws: Path) -> None:
+    """Remove the node_modules -> /node_modules links the sandbox makes (sandbox.NODE_LINK), anywhere in the
+    first levels of the workspace: they point into the container and must never be committed."""
+    # glob() skips links whose target does not exist on the host, which is the case here: walk by hand
+    dirs, cands = [ws], []
+    for _ in range(3):
+        nxt = []
+        for d in dirs:
+            cands.append(d / "node_modules")
+            try:
+                nxt += [Path(e.path) for e in os.scandir(d) if e.is_dir(follow_symlinks=False) and e.name not in (".git", "node_modules")]
+            except OSError:
+                pass
+        dirs = nxt
+    for cand in cands:
+        try:
+            if cand.is_symlink() and os.readlink(cand) == "/node_modules":
+                cand.unlink()
+        except OSError:
+            pass
+
+
 async def diff(ws: Path, base: str, max_chars: int = 200000) -> dict[str, Any]:
+    drop_sandbox_links(ws)
     await git("add", "-A", cwd=ws)
     text = await git("diff", "--cached", "--no-color", base, cwd=ws)
     numstat = await git("diff", "--cached", "--numstat", base, cwd=ws)
@@ -103,6 +127,7 @@ async def diff(ws: Path, base: str, max_chars: int = 200000) -> dict[str, Any]:
 
 
 async def commit(ws: Path, message: str) -> str | None:
+    drop_sandbox_links(ws)
     await git("add", "-A", cwd=ws)
     status = (await git("status", "--porcelain", cwd=ws)).strip()
     if not status:

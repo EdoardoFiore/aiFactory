@@ -19,6 +19,7 @@ const SETTINGS: [string, string, string][] = [
   ["test_command", "Comando test", "vuoto = rilevato dall'onboarding"],
   ["lint_command", "Comando lint", ""],
   ["typecheck_command", "Comando typecheck", ""],
+  ["build_command", "Comando build (su una copia: i file che cambia non finiscono nel commit)", "es. npm run build"],
   ["preview_command", "Comando anteprima (avvia l'app)", "vuoto = da Procfile, script dev/start di package.json o Makefile"],
   ["preview_port", "Porta dell'anteprima", "es. 8000"],
 ];
@@ -161,7 +162,7 @@ export function ProjectsView(props: {
                     {(det.suggestions.components as unknown as Json[] | undefined)?.map((c) => (
                       <div key={c.name} className="small">
                         <span className="tag">componente {c.name}</span> <DetMark s={detDiff(det, settings)[`component:${c.name}`]} /> in <code>{c.dir || "."}</code>: <code>{c.image}</code>
-                        {["lint_command", "test_command", "typecheck_command"].filter((k) => c[k]).map((k) => (
+                        {["lint_command", "test_command", "typecheck_command", "build_command"].filter((k) => c[k]).map((k) => (
                           <span key={k}>
                             {" · "}
                             {k.replace("_command", "")} <code>{c[k]}</code>
@@ -419,6 +420,7 @@ const COMP_FIELDS: [string, string, string][] = [
   ["test_command", "Test", "es. cargo test --offline"],
   ["lint_command", "Lint", "es. cargo clippy --offline -- -D warnings"],
   ["typecheck_command", "Typecheck", ""],
+  ["build_command", "Build", "es. cargo build --offline"],
 ];
 
 /** Other stacks of the repository, each checked in its own image from its own directory. */

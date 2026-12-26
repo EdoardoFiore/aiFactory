@@ -7,11 +7,12 @@ from typing import Any
 
 import re
 
-SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command",
+SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command", "build_command",
                  "install_command", "notes", "components", "web_access", "web_domains", "web_blocked",
                  "preview_command", "preview_port", "pull_before_run", "ci_autofix"}
 WEB_ACCESS = ("off", "docs", "open")
-COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "network")
+COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "build_command",
+                  "network")
 NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
 DIR_RX = re.compile(r"^[A-Za-z0-9._/-]{0,200}$")
 

@@ -27,7 +27,7 @@ BUILD_RX = re.compile(
     r"package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|"
     r"composer\.(json|lock)|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?|Makefile|Dockerfile|"
     r"docker-compose\.ya?ml|compose\.ya?ml|\.gitlab-ci\.yml|tox\.ini|noxfile\.py)$|^\.github/workflows/")
-SETTING_KEYS = ("sandbox_image", "install_command", "test_command", "lint_command", "typecheck_command")
+SETTING_KEYS = ("sandbox_image", "install_command", "test_command", "lint_command", "typecheck_command", "build_command")
 
 
 def _file(rid: str) -> Path:

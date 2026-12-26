@@ -1374,6 +1374,7 @@ class Engine:
         ctx = self.ctx
         if not ctx.ws:
             return {"ok": True, "left": []}
+        workspace.drop_sandbox_links(ctx.ws)
         await workspace.git("add", "-A", cwd=ctx.ws)
         out = await workspace.git("diff", "--cached", "--check", cwd=ctx.ws, check=False)
         left = sorted({ln.split(":", 1)[0] for ln in out.splitlines() if "conflict marker" in ln})
@@ -1384,6 +1385,7 @@ class Engine:
         ctx = self.ctx
         if not ctx.ws:
             raise StepFailed("no workspace")
+        workspace.drop_sandbox_links(ctx.ws)
         await workspace.git("add", "-A", cwd=ctx.ws)
         merging = (await workspace.git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=ctx.ws, check=False)).strip()
         if not merging:
@@ -1507,7 +1509,9 @@ class Engine:
         return {"stalled": stalled, "overlap": round(overlap, 2)}
 
     async def b_run_gates(self, args: dict, sid: str) -> Any:
-        """Deterministic gates: project test/lint/typecheck in the sandbox, secret scan on the host."""
+        """Deterministic gates: project typecheck/lint/test/build in the sandbox, secret scan on the host.
+        The build runs on a copy of the workspace inside the container: build scripts may delete or rewrite
+        files (code stripping, generated sources) and that must not end up in the commit."""
         ctx = self.ctx
         if not ctx.ws:
             return {"ok": True, "results": [], "summary": "no workspace"}
@@ -1515,12 +1519,12 @@ class Engine:
         known = ctx.knowledge.json("commands.json", {}) or {}
         results = []
         plan: list[tuple[str, str, dict[str, Any]]] = []
-        for gate in ("typecheck", "lint", "test"):
+        for gate in ("typecheck", "lint", "test", "build"):
             cmd = st.get(f"{gate}_command") or known.get(gate)
             if cmd:
                 plan.append((gate, cmd, ctx.sandbox_cfg()))
         for c in ctx.components():  # each extra stack in its own image
-            for gate in ("typecheck", "lint", "test"):
+            for gate in ("typecheck", "lint", "test", "build"):
                 if c.get(f"{gate}_command"):
                     plan.append((f"{gate}[{c['name']}]", c[f"{gate}_command"], ctx.sandbox_cfg(c["name"])))
         for gate, cmd, cfg in plan:
@@ -1535,7 +1539,10 @@ class Engine:
                 if time.time() - last[0] >= 1:
                     last[0] = time.time()
                     ctx.bus.publish(ctx.run_id, "log", sid, message=f"[{gate}] {s[:300]}")
-            res = await sandbox.run(cmd, ctx.ws, cfg, timeout=int(args.get("timeout_s", 900)), on_line=line)
+            if gate.startswith("build"):
+                res = await self._on_copy(cmd, cfg, int(args.get("timeout_s", 900)), line)
+            else:
+                res = await sandbox.run(cmd, ctx.ws, cfg, timeout=int(args.get("timeout_s", 900)), on_line=line)
             results.append({"gate": gate, "cmd": cmd, "code": res["code"], "ok": res["code"] == 0,
                             "output": res["output"][-6000:]})
         if shutil.which("gitleaks"):
@@ -1557,6 +1564,10 @@ class Engine:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"gate {r['gate']}: "
                             f"{'skipped' if r.get('skipped') else 'pass' if r.get('ok') else 'FAIL'}")
         return {"ok": ok, "ran": len(ran), "results": results, "summary": summary}
+
+    async def _on_copy(self, cmd: str, cfg: dict[str, Any], timeout: int, line: Any) -> dict[str, Any]:
+        """Run a command on a throwaway copy of the workspace made inside the container (sandbox copy_in)."""
+        return await sandbox.run(cmd, self.ctx.ws, {**cfg, "copy_in": True}, timeout=timeout, on_line=line)
 
     async def b_connection_info(self, args: dict, sid: str) -> Any:
         cid = str(args.get("id", ""))

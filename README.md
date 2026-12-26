@@ -262,12 +262,17 @@ only when you approve it, exactly as planned.
 ### CI: local gates and GitHub Actions
 
 Two checks, the same commands:
-- **Locally, before the commit.** The gates of every run (`test_command`, `lint_command`,
-  `typecheck_command`) run in the Docker sandbox without network.
+- **Locally, before the commit.** The gates of every run (`typecheck_command`, `lint_command`,
+  `test_command`, `build_command`) run in the Docker sandbox without network. **Prepara sandbox** runs
+  the test and the build too.
+  - The build is the one the CI runs (deploy, publish and release steps are never taken). It can fail where
+    the other checks pass: another tsconfig, code generation, a bundler. It runs on a copy of the workspace
+    made inside the container, so whatever it deletes or rewrites never reaches the commit.
   - Detection takes them from the workflow that checks pushes to branches or pull requests, before a
     release workflow run only on tags.
   - The install runs once, with network, into a prepared image. A Node project's `node_modules` is kept
-    there at `/node_modules`, so `npx …` works offline.
+    there at `/node_modules`, so `npx …` works offline. Scripts that look for `./node_modules` by path find
+    it through a link the sandbox makes; the link is removed before every diff and commit.
   - System tools the repository's scripts require (`command -v jq`) and a CI runner has preinstalled are
     added to that image.
 - **On GitHub, after the push.** **4 Progetti → Branch** shows the CI of the default branch:

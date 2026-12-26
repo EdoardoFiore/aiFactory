@@ -86,6 +86,12 @@ export function JobCard(props: { id: string; full?: boolean; onClose?: () => voi
           ) : (
             <span className="dim">nessun comando di test</span>
           )}
+          {!x.error && x.build && (
+            <>
+              {" · "}
+              <span className={x.build.code === 0 ? "ok" : "bad"}>build {x.build.code === 0 ? "riuscita" : `fallita (exit ${x.build.code})`}</span>
+            </>
+          )}
         </div>
       ))}
       {job.kind === "detect" && job.status === "done" && (

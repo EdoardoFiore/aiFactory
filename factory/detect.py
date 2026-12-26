@@ -21,6 +21,12 @@ LINT_RX = re.compile(r"^(ruff( check)?|flake8|pylint|eslint|npx eslint|(npm|pnpm
                      r"cargo clippy|cargo fmt --check|black --check)\b")
 TYPE_RX = re.compile(r"^(mypy|pyright|tsc|npx tsc|(npm|pnpm|yarn)( run)? (typecheck|type-check)|vue-tsc)\b")
 PIP_RX = re.compile(r"^(python -m )?pip install\b")
+# a build the CI runs after its checks: it can fail where test, lint and typecheck pass (another tsconfig,
+# code generation, a bundler). Deploy, publish and release steps are never taken.
+BUILD_RX = re.compile(r"^((npm|pnpm|yarn)( run)? build(:[\w-]+)?|npx (vite|tsc -b|next|nuxt|astro|ng|webpack)( build)?\b|"
+                      r"vite build|tsc -b|node [\w./-]*build[\w.-]*\.(m?js|cjs)|cargo build|go build|make( build)?$|"
+                      r"python -m build|mvn( -\w+)* (package|verify)|\./gradlew (build|assemble))\b")
+NOT_BUILD_RX = re.compile(r"\b(deploy|publish|release|upload|push|docker push|gh release)\b")
 
 
 def _files(root: Path, depth: int = 3) -> list[Path]:
@@ -249,6 +255,10 @@ def detect(path: str | Path) -> dict[str, Any]:
         return next((s for s in steps if rx.search(s["cmd"])), None)
 
     s_test, s_lint, s_type = first(TEST_RX), first(LINT_RX), first(TYPE_RX)
+    builds = [st for st in steps if BUILD_RX.search(st["cmd"]) and not NOT_BUILD_RX.search(st["cmd"])]
+    # the build of the job that runs the tests, else the first one
+    s_build = next((b for b in builds if s_test and b["file"] == s_test["file"] and b["job"] == s_test["job"]),
+                   builds[0] if builds else None)
     sug: dict[str, str] = {}
     main = None  # the component the suggested image serves
     if s_test:
@@ -261,6 +271,9 @@ def detect(path: str | Path) -> dict[str, Any]:
     if s_type:
         sug["typecheck_command"] = _in(s_type["dir"], s_type["cmd"])
         evidence.append(f"typecheck: «{s_type['cmd']}» in {s_type['file']} (job {s_type['job']})")
+    if s_build:
+        sug["build_command"] = _in(s_build["dir"], s_build["cmd"])
+        evidence.append(f"build: «{s_build['cmd']}» in {s_build['file']} (job {s_build['job']})")
 
     lang = None
     if main:
@@ -346,7 +359,8 @@ def detect(path: str | Path) -> dict[str, Any]:
                 "no test specified" not in str(scripts["test"]):
             sug["test_command"] = "npm test"
             evidence.append("test: script «test» di package.json")
-        for key, names_ in (("lint_command", ("lint",)), ("typecheck_command", ("typecheck", "type-check"))):
+        for key, names_ in (("lint_command", ("lint",)), ("typecheck_command", ("typecheck", "type-check")),
+                            ("build_command", ("build",))):
             hit = next((n for n in names_ if isinstance(scripts, dict) and scripts.get(n)), None)
             if key not in sug and hit:
                 sug[key] = f"npm run {hit}"
@@ -425,6 +439,7 @@ def _component(c: dict[str, Any], steps: list[dict[str, Any]], root: Path, rel: 
     d = (js[0]["dir"] or "").strip("./") or (c["where"][0] if c["where"] and c["where"][0] != "." else "")
     pick = lambda r: [s["cmd"] for s in js if r.search(s["cmd"])]
     test, lint, typ = pick(TEST_RX), pick(LINT_RX), pick(TYPE_RX)
+    build = [x for x in pick(BUILD_RX) if not NOT_BUILD_RX.search(x)][:1]
     vers = js[0]["versions"]
     comp: dict[str, str] = {"name": SLUG[lang], "dir": d, "network": ""}
     first_check = next((s for s in js if any(rx.search(s["cmd"]) for rx in CHECK_RXS)), js[0])
@@ -463,6 +478,7 @@ def _component(c: dict[str, Any], steps: list[dict[str, Any]], root: Path, rel: 
     comp["test_command"] = " && ".join(dict.fromkeys(test))
     comp["lint_command"] = " && ".join(dict.fromkeys(lint))
     comp["typecheck_command"] = " && ".join(dict.fromkeys(typ))
+    comp["build_command"] = " && ".join(build)
     if not (comp["test_command"] or comp["lint_command"] or comp["typecheck_command"]):
         return None
     comp["_from"] = f"job {job} di {js[0]['file']}"
