@@ -16,6 +16,7 @@ from .db import DB
 from .events import EventBus
 from .llm import LLM
 from .pipeline import OUTPUT_STYLES, Engine, RunContext, StepFailed, load_pipeline, pipeline_uses, validate_inputs
+from .db import INTERRUPTED
 from .sandbox import EnvUnavailable
 from .skills import SkillRegistry
 
@@ -46,6 +47,7 @@ class Runner:
         self.approvals: dict[tuple[str, str], asyncio.Future] = {}
         self.listeners: list[Any] = []  # async callables(run id, status), started when a run ends
         self._after: set[asyncio.Task] = set()
+        self.stopping = False  # the server is stopping: cancelled runs are interrupted, not stopped by a human
         n = int(limits_config().get("global", {}).get("max_concurrent_runs", 2))
         self.slots = asyncio.Semaphore(max(1, n))
 
@@ -81,9 +83,11 @@ class Runner:
         if old["status"] in ("queued", "running", "waiting"):
             raise ValueError("il run è ancora in corso")
         pipeline = load_pipeline(old["pipeline"])
-        if pipeline.get("workspace") == "write":
-            raise ValueError("i run che modificano il codice non si riprendono (il lavoro sta nel loro branch): "
-                             "avvia un nuovo run")
+        if pipeline.get("workspace") == "write" and not (old["status"] == "interrupted" and old.get("branch")):
+            raise ValueError("i run che modificano il codice si riprendono solo se interrotti da un riavvio "
+                             "(il lavoro sta nel loro branch): avvia un nuovo run")
+        if old.get("resumed_by"):
+            raise ValueError(f"già ripreso dal run {old['resumed_by']}")
         def _obj(v: Any) -> dict:
             return v if isinstance(v, dict) else json.loads(v or "{}")
         old_limits = _obj(old.get("limits"))
@@ -91,6 +95,51 @@ class Runner:
         return await self.start(old["project_id"], old["pipeline"], _obj(old.get("inputs")),
                                 {**keep, **(limit_overrides or {})}, bool(old_limits.get("mock")),
                                 resume_from=rid)
+
+    async def _reattach(self, rid: str, old: dict, project: dict) -> dict[str, Any]:
+        """A resumed write run continues on the interrupted run's branch, from its last checkpoint."""
+        branch = old["branch"]
+        repo = Path(project["path"])
+        if old.get("workspace") and Path(old["workspace"]).exists():  # a crash left its worktree behind
+            from .janitor import release_workspace
+            await release_workspace(Path(old["workspace"]), str(repo), branch, "ripresa")
+        w = await workspace.attach(rid, repo, branch)
+        ck_file = DATA_DIR / "runs" / old["id"] / "checkpoint.json"
+        try:
+            ck = json.loads(ck_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            ck = None
+        note = await workspace.restore(w["ws"], ck, old["base_commit"])
+        if ck:  # the checkpoint now belongs to this run: a second interruption resumes from it too
+            await workspace.git("update-ref", workspace.CKPT_REF + rid, ck["sha"], cwd=w["ws"], check=False)
+            (DATA_DIR / "runs" / rid).mkdir(parents=True, exist_ok=True)
+            (DATA_DIR / "runs" / rid / "checkpoint.json").write_text(json.dumps(ck), encoding="utf-8")
+        await workspace.drop_checkpoint(repo, old["id"])
+        self.db.update_run(old["id"], branch=None, resumed_by=rid)
+        self.bus.publish(rid, "log", None, message=f"branch {branch} del run {old['id']}: {note}")
+        return {**w, "base_commit": old["base_commit"]}
+
+    async def resume_interrupted(self) -> list[str]:
+        """At start: runs a stop or a crash of the server cut short (last day) start again by themselves,
+        reusing their completed steps and, for write runs, their branch from the last checkpoint."""
+        import os
+        if os.environ.get("FACTORY_RESUME_ON_RESTART", "") == "0" or \
+                not limits_config().get("global", {}).get("resume_on_restart", True):
+            return []
+        since = time.time() - 24 * 3600
+        out = []
+        for r in self.db.query("SELECT id FROM runs WHERE status='interrupted' AND resumed_by IS NULL AND error=? "
+                               "AND finished_at>? ORDER BY created_at", (INTERRUPTED, since)):
+            try:
+                new = await self.resume(r["id"])
+            except Exception as e:  # noqa: BLE001 - shown on the old run, the others go on
+                self.bus.publish(r["id"], "warning", None, message=f"ripresa automatica non riuscita: {e}")
+                continue
+            if not (self.db.get_run(r["id"]) or {}).get("resumed_by"):
+                self.db.update_run(r["id"], resumed_by=new)
+            self.bus.publish(r["id"], "log", None, message=f"ripreso automaticamente dal run {new}")
+            out.append(new)
+        return out
 
     async def rerun(self, rid: str, limit_overrides: dict[str, Any] | None = None) -> str:
         """A new run of the same pipeline and inputs from scratch, on the project's current commit."""
@@ -216,7 +265,10 @@ class Runner:
                                          "completati vengono riusati senza nuove chiamate")
                     elif not ref and await workspace.is_git_repo(Path(project["path"])):
                         ref = await self._default_base(rid, project)
-                    w = await workspace.create(rid, Path(project["path"]), mode, ref or None)
+                    if old and mode == "write" and old.get("branch"):
+                        w = await self._reattach(rid, old, project)
+                    else:
+                        w = await workspace.create(rid, Path(project["path"]), mode, ref or None)
                     ctx.ws, ctx.base_commit, ctx.branch = w["ws"], w["base_commit"], w["branch"]
                     self.db.update_run(rid, workspace=str(w["ws"]), branch=w["branch"], base_commit=w["base_commit"])
                     for msg in w["warnings"]:
@@ -233,7 +285,7 @@ class Runner:
                 await self._preflight(ctx, pipeline)
                 await Engine(ctx).run()
         except asyncio.CancelledError:
-            status, error = "cancelled", "stopped by a human"
+            status, error = ("interrupted", INTERRUPTED) if self.stopping else ("cancelled", "stopped by a human")
         except BudgetExceeded as e:
             status, error = "budget_exceeded", str(e)
         except EnvUnavailable as e:
@@ -255,7 +307,11 @@ class Runner:
                 from .janitor import release_workspace
                 try:
                     sha = await asyncio.shield(release_workspace(w["ws"], w.get("source"), w.get("branch"), status))
-                    if sha:
+                    if w.get("source") and status != "interrupted":
+                        await asyncio.shield(workspace.drop_checkpoint(Path(w["source"]), rid))
+                    if status == "interrupted":
+                        pass  # the branch and its checkpoint stay for the resume, even with nothing on them yet
+                    elif sha:
                         self.bus.publish(rid, "log", None, message=f"lavoro non concluso salvato sul branch "
                                          f"{w['branch']} (commit {sha[:10]})")
                     elif w.get("source") and w.get("branch") and ctx.drop_branch:

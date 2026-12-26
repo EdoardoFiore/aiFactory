@@ -4,6 +4,7 @@ global:
   project_daily_usd: 25  # hard stop per project per day
   max_concurrent_runs: 2
   max_parallel_llm_calls: 6
+  resume_on_restart: true  # runs a stop or crash of the server cut short start again by themselves
 
 run_defaults:
   max_usd: 5             # hard stop per run

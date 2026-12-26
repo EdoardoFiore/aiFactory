@@ -428,8 +428,8 @@ supervisor's question (answer with a button or free text), proposed steps to app
 pause, resume and stop (stopping also stops its running runs; branches already made stay). On Telegram
 `/piani` lists them with the same buttons; decisions, questions and the end of a plan arrive as messages
 (reply to a question to answer it). Plans are kept in `data/plans/` and their supervisor (a job in
-Monitor → Attività) starts again with the server; a run interrupted by a restart counts as a failed step,
-and the supervisor decides whether to retry it.
+Monitor → Attività) starts again with the server; a step whose run a restart interrupted follows the run
+the server resumes (it does not count as another run of the plan).
 
 ## GitHub issues: verify, reproduce, fix
 
@@ -659,8 +659,16 @@ completed: every finished `llm`, `agent` and `builtin` step is cached under `dat
 keyed by the step definition, its scope (map item, loop round), the inputs and the commit. **↺ Riprendi
 da dove si è fermato** (Run view) starts a new run of the same pipeline on the same commit; steps whose
 key matches are marked `reused` (↺) and cost nothing, so the new budget pays only for the missing work.
-Failed steps, steps with side effects (`write`, `write_files`, `commit`) and pipelines that change code
-(`workspace: write`) always run again.
+Failed steps and steps with side effects (`write`, `write_files`, `commit`) always run again.
+
+**Restarts.** Stopping the server interrupts its runs (status `interrupted`, «server fermato durante il
+run»), and so does a crash. At the next start, after the first cleanup, runs interrupted in the last day
+start again by themselves (`global.resume_on_restart` in `config/limits.yaml`), reusing their completed
+steps: only the step in progress is done again. A run that changes code continues on its own branch:
+after each completed step the run's files are saved as a checkpoint (a commit object outside every
+branch, `refs/aifactory/checkpoint/<run>`, removed when the run ends), and the resumed run starts from
+the last one, so half-done work of the interrupted step is not kept. Other write runs (stopped by a
+human, by budget or by an error) keep their work on their branch and are not resumed: start a new run.
 
 Every finished run (Run view, under its cost) offers the ways to run it again, each explained there:
 

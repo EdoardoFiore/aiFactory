@@ -89,6 +89,7 @@ async def lifespan(app: FastAPI):
 
     async def sweep_forever() -> None:
         # first pass right away: a crash or a kill of the previous server leaves things behind
+        first = True
         while True:
             try:
                 S.janitor_report = await janitor.sweep(S.db, _active_runs, _active_jobs)
@@ -96,6 +97,13 @@ async def lifespan(app: FastAPI):
                     S.bus.publish(None, "maintenance", None, message=janitor.summary(S.janitor_report))
             except Exception as e:  # never take the server down for housekeeping
                 S.bus.publish(None, "warning", None, message=f"manutenzione: {e}")
+            if first:  # leftovers gone (worktrees of the runs cut short): those runs can start again
+                first = False
+                try:
+                    for rid in await S.runner.resume_interrupted():
+                        S.bus.publish(None, "log", None, message=f"run ripreso dopo il riavvio: {rid}")
+                except Exception as e:  # noqa: BLE001
+                    S.bus.publish(None, "warning", None, message=f"ripresa dei run interrotti: {e}")
             await asyncio.sleep(6 * 3600)
     sweeper = asyncio.create_task(sweep_forever())
     yield
@@ -103,6 +111,7 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(sweeper, return_exceptions=True)
     # stop runs and jobs, then wait for their own cleanup (containers, worktrees, wip commits)
     tasks = [t for t in S.runner.tasks.values() if not t.done()]
+    S.runner.stopping = True  # their status: interrupted, resumed at the next start
     for rid in S.runner.active():
         S.runner.cancel(rid)
     await S.plans.stop()

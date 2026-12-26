@@ -64,15 +64,18 @@ CREATE TABLE IF NOT EXISTS approvals (
 """
 
 # columns added after the first release: (table, column, definition)
+INTERRUPTED = "server fermato durante il run"  # the error of runs a stop or a crash cut short
+
 MIGRATIONS = [
     ("approvals", "kind", "TEXT NOT NULL DEFAULT 'approval'"),
     ("approvals", "payload", "TEXT"),
     ("approvals", "answer", "TEXT"),
+    ("runs", "resumed_by", "TEXT"),
 ]
 
 RUN_FIELDS = {
     "status", "cost_usd", "tokens_in", "tokens_out", "llm_calls", "workspace", "branch",
-    "base_commit", "error", "summary", "started_at", "finished_at", "limits", "project_id",
+    "base_commit", "error", "summary", "started_at", "finished_at", "limits", "project_id", "resumed_by",
 }
 STEP_FIELDS = {
     "name", "type", "status", "role", "model", "round", "output_name", "error",
@@ -184,8 +187,9 @@ class DB:
 
     def mark_interrupted(self) -> None:
         self.execute(
-            "UPDATE runs SET status='interrupted', finished_at=? WHERE status IN ('queued','running','waiting')",
-            (time.time(),),
+            "UPDATE runs SET status='interrupted', finished_at=?, error=COALESCE(error, ?) "
+            "WHERE status IN ('queued','running','waiting')",
+            (time.time(), INTERRUPTED),
         )
         self.execute("UPDATE steps SET status='interrupted' WHERE status IN ('running','waiting')")
         self.execute("UPDATE approvals SET status='expired' WHERE status='pending'")

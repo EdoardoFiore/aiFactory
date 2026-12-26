@@ -31,6 +31,7 @@ from typing import Any
 from .config import DATA_DIR, PROMPTS_DIR, limits_for, mock_enabled
 
 AUTO_PIPELINES = ("quick", "ci-fix", "sync-branch", "code-review", "issue")
+_STARTED = time.time()  # this server's start: interrupted runs are resumed soon after
 RUN_END = ("done", "failed", "cancelled", "budget_exceeded", "interrupted")
 STEP_END = ("done", "failed", "skipped", "cancelled", "rejected")
 PLAN_END = ("done", "stopped", "cancelled", "failed")
@@ -417,11 +418,26 @@ class Plans:
                 pass
 
     def _spent(self, plan: dict[str, Any]) -> float:
-        ids = [r for s in plan["steps"] for r in ([s["run_id"]] if s.get("run_id") else []) + list(s.get("previous_runs") or [])]
+        ids = [r for s in plan["steps"] for r in ([s["run_id"]] if s.get("run_id") else []) + list(s.get("previous_runs") or [])
+               + list(s.get("resumed_runs") or [])]
         runs = sum(float((self.db.get_run(r) or {}).get("cost_usd") or 0) for r in ids)
         own = float((self.db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE run_id=?",
                                  (f"plan-{plan['id']}",)) or {}).get("s") or 0)
         return round(runs + own, 4)
+
+    @staticmethod
+    def _resume_pending(run: dict) -> bool:
+        """Interrupted by a restart in the last day, and the server, started minutes ago, resumes such runs
+        once its first cleanup is done: not a failure yet. Later, a run still not resumed is one."""
+        import os
+
+        from .config import limits_config
+        from .db import INTERRUPTED
+        if os.environ.get("FACTORY_RESUME_ON_RESTART", "") == "0" or \
+                not limits_config().get("global", {}).get("resume_on_restart", True):
+            return False
+        return (run.get("error") == INTERRUPTED and not run.get("resumed_by")
+                and float(run.get("finished_at") or 0) > time.time() - 24 * 3600 and time.time() - _STARTED < 600)
 
     async def _tick(self, pid: str, job: Any) -> bool:
         """Bring the plan up to date with its runs, decide on what ended, start what is ready.
@@ -436,6 +452,15 @@ class Plans:
                 if s["status"] in ("running", "waiting") and s.get("run_id"):
                     run = self.db.get_run(s["run_id"]) or {}
                     st = run.get("status")
+                    if st == "interrupted" and run.get("resumed_by"):  # restarted by the server: follow it
+                        s.setdefault("resumed_runs", []).append(s["run_id"])
+                        s["run_id"] = run["resumed_by"]
+                        self._log(plan, "step_resumed", f"Passo «{s['title']}»: ripreso dopo il riavvio "
+                                  f"(run {s['run_id']})", step_id=s["id"], run_id=s["run_id"])
+                        changed = True
+                        continue
+                    if st == "interrupted" and self._resume_pending(run):
+                        continue  # the server resumes it in a moment
                     s["cost"] = round(float(run.get("cost_usd") or 0), 4)
                     if st in RUN_END:
                         s["status"] = "done" if st == "done" else "failed"

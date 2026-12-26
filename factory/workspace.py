@@ -136,6 +136,62 @@ async def commit(ws: Path, message: str) -> str | None:
     return (await git("rev-parse", "HEAD", cwd=ws)).strip()
 
 
+CKPT_REF = "refs/aifactory/checkpoint/"
+
+
+async def checkpoint(ws: Path, run_id: str, label: str) -> dict[str, str]:
+    """The worktree's files as they are now, saved as a commit object outside every branch (ref
+    refs/aifactory/checkpoint/<run>), through a separate index: the branch, the index and the files of the
+    run are not touched. A run interrupted by a restart resumes from its last checkpoint."""
+    import os
+    drop_sandbox_links(ws)
+    idx = DATA_DIR / "tmp" / f"ckpt-{run_id}.index"
+    idx.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+    try:
+        head = (await git("rev-parse", "HEAD", cwd=ws)).strip()
+        await git("read-tree", head, cwd=ws, env=env)
+        await git("add", "-A", cwd=ws, env=env)
+        tree = (await git("write-tree", cwd=ws, env=env)).strip()
+        sha = (await git(*GIT_ID, "commit-tree", tree, "-p", head, "-m", f"aiFactory checkpoint: {label}",
+                         cwd=ws, env=env)).strip()
+    finally:
+        idx.unlink(missing_ok=True)
+    await git("update-ref", CKPT_REF + run_id, sha, cwd=ws)
+    return {"sha": sha, "head": head, "label": label}
+
+
+async def restore(ws: Path, ckpt: dict[str, str] | None, base: str) -> str:
+    """Make a fresh worktree of a resumed run's branch hold what its last checkpoint saved: the branch back
+    to the commit it had then (a wip commit made when the server stopped is dropped: the checkpoint is the
+    clean state), the files as they were, uncommitted. Without a checkpoint, the branch goes back to the
+    run's base commit. Returns a description for the run log."""
+    if ckpt and ckpt.get("sha"):
+        await git("reset", "-q", "--hard", ckpt["head"], cwd=ws)
+        await git("read-tree", "-u", "--reset", ckpt["sha"], cwd=ws)
+        await git("reset", "-q", cwd=ws)  # files stay, index back to HEAD
+        return f"ripreso dal checkpoint dopo «{ckpt.get('label', '?')}»"
+    await git("reset", "-q", "--hard", base, cwd=ws)
+    return "nessun checkpoint: ripreso dal commit di partenza"
+
+
+async def drop_checkpoint(repo: Path, run_id: str) -> None:
+    await git("update-ref", "-d", CKPT_REF + run_id, cwd=repo, check=False)
+
+
+async def attach(run_id: str, project_path: Path, branch: str) -> dict[str, Any]:
+    """A worktree on an existing branch (a resumed run continues the interrupted run's branch)."""
+    ws = DATA_DIR / "workspaces" / run_id
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    if ws.exists():
+        raise RuntimeError(f"workspace {ws} already exists")
+    top = Path((await git("rev-parse", "--show-toplevel", cwd=project_path)).strip())
+    async with repo_lock(top):
+        await git("worktree", "prune", cwd=top, check=False)
+        await git("worktree", "add", str(ws), branch, cwd=top)
+    return {"ws": ws, "branch": branch, "source": str(top), "warnings": []}
+
+
 async def remove(ws: Path, source: str | None) -> None:
     if source:
         async with repo_lock(Path(source)):

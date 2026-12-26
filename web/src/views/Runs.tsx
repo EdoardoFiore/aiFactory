@@ -318,7 +318,15 @@ export default function RunsView(props: {
               </div>
               {run.error && <div className="bad">{run.error}</div>}
               {run.limits.resume_from && <div className="dim">ripresa del run {String(run.limits.resume_from)}</div>}
-              {!ACTIVE.has(run.status) && (
+              {run.resumed_by && (
+                <div className="ok">
+                  ripreso nel run{" "}
+                  <button className="linklike" onClick={() => onSelect(run.resumed_by!)}>
+                    {run.resumed_by}
+                  </button>
+                </div>
+              )}
+              {!ACTIVE.has(run.status) && !run.resumed_by && (
                 <div className="again">
                   <div className="again__row">
                     {RESUMABLE.has(run.status) && (

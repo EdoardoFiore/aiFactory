@@ -738,7 +738,20 @@ class Engine:
         ctx.bus.publish(ctx.run_id, "step", sid, status=status, name=name)
         if fp and status == "done":
             _cache_put(ctx.run_dir, sid, fp, value)
+        if status == "done" and ctx.branch and ctx.ws and step["type"] not in ("human", "ask"):
+            await self._checkpoint(sid)
         return value
+
+    async def _checkpoint(self, sid: str) -> None:
+        """After each completed step of a write run: its files, for a resume after a restart."""
+        ctx = self.ctx
+        try:
+            ck = await workspace.checkpoint(ctx.ws, ctx.run_id, sid)
+            f = DATA_DIR / "runs" / ctx.run_id / "checkpoint.json"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({**ck, "at": time.time()}), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001 - a run never fails for its checkpoint
+            ctx.bus.publish(ctx.run_id, "warning", sid, message=f"checkpoint non salvato: {e}")
 
     # -- handlers ----------------------------------------------------------------
     async def h_llm(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:

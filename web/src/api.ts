@@ -26,6 +26,7 @@ export interface Run {
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
+  resumed_by?: string | null;
 }
 
 export interface Step {

@@ -202,7 +202,7 @@ async def test_rerun_starts_from_scratch_and_keeps_previous_knowledge(sample_rep
 async def test_resume_refuses_code_writing_runs(sample_repo):
     db, rid, run = await run_pipeline("feature", sample_repo, {"request": "x"}, approve=False)
     _, _, runner = make_runner()
-    with pytest.raises(ValueError, match="non si riprendono"):
+    with pytest.raises(ValueError, match="si riprendono solo se interrotti"):
         await runner.resume(rid)
 
 

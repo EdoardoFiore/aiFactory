@@ -8,6 +8,7 @@ import pytest
 _DATA = tempfile.mkdtemp(prefix="factory-test-")
 os.environ["FACTORY_DATA"] = _DATA
 os.environ["FACTORY_MOCK"] = "1"
+os.environ["FACTORY_RESUME_ON_RESTART"] = "0"  # test servers start and stop all the time
 
 
 @pytest.fixture
