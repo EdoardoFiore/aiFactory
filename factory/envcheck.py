@@ -34,9 +34,25 @@ MISSING_RX = re.compile(r"(^|\s|:)([\w./-]+): (command )?not found|No such file 
                         r"executable file not found|is not recognized as", re.I | re.M)
 
 
+HOST_IN_RX = re.compile(r"(?:EAI_AGAIN|ENOTFOUND|getaddrinfo \w+|resolve host:?|lookup|Could not connect to|"
+                        r"https?://)\s*'?([a-z0-9](?:[a-z0-9-]{0,62}\.)+[a-z]{2,63})", re.I)
+
+
+def hosts_in(output: str) -> list[str]:
+    """Host names a network failure names (to suggest for the project's egress allowlist)."""
+    out: list[str] = []
+    for m in HOST_IN_RX.finditer(output[-20000:]):
+        h = m.group(1).lower()
+        if h not in out and not h.endswith((".local", ".internal", ".localhost")):
+            out.append(h)
+    return out[:10]
+
+
 def cfg_for(settings: dict[str, Any], component: str | None = None) -> dict[str, Any]:
     """The sandbox configuration of the project's main stack, or of one of its components."""
     cfg = dict(limits_config().get("sandbox", {}))
+    if settings.get("sandbox_egress"):
+        cfg["egress"] = settings["sandbox_egress"]  # hosts offline commands may reach through the egress proxy
     if component:
         c = next((x for x in settings.get("components") or [] if x.get("name") == component), None)
         if not c:
@@ -110,8 +126,10 @@ async def verify(ws: Path, settings: dict[str, Any], on_line: Callable[[str], No
             cfg = {**t["cfg"], "copy_in": True} if g == "build" else t["cfg"]
             r = await sandbox.run(cmd, ws, cfg, timeout=timeout, max_output=8000, on_line=say)
             k = kind_of(r["code"], r["output"], r.get("timed_out", False))
-            item["results"].append({"gate": g, "cmd": cmd, "ok": k == "ok", "kind": k, "code": r["code"],
-                                    "output": r["output"][-1500:]})
+            res = {"gate": g, "cmd": cmd, "ok": k == "ok", "kind": k, "code": r["code"], "output": r["output"][-1500:]}
+            if k == "network":
+                res["hosts"] = hosts_in(r["output"])
+            item["results"].append(res)
             out["ok"] = out["ok"] and k == "ok"
         out["targets"].append(item)
     return out
@@ -157,4 +175,14 @@ def summary(baseline: dict[str, Any]) -> str:
             lines.append(f"{label}: preparazione fallita")
             continue
         lines.append(f"{label}: " + ", ".join(f"{r['gate']} {'ok' if r['ok'] else r['kind']}" for r in t["results"]))
-    return "; ".join(lines) or baseline.get("error") or "nessun comando"
+    out = "; ".join(lines) or baseline.get("error") or "nessun comando"
+    hosts = suggested_hosts(baseline)
+    if hosts:
+        out += (f". Comandi che chiedono la rete: per consentire solo questi host aggiungili a «Host raggiungibili "
+                f"dalla sandbox»: {', '.join(hosts)}")
+    return out
+
+
+def suggested_hosts(baseline: dict[str, Any]) -> list[str]:
+    return list(dict.fromkeys(h for t in baseline.get("targets") or [] for r in t.get("results") or []
+                              for h in r.get("hosts") or []))

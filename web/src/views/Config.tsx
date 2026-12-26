@@ -25,6 +25,7 @@ function priceNote(e: Json): string {
 const SETTINGS: [string, string, string][] = [
   ["sandbox_image", "Immagine sandbox Docker", "es. node:22-bookworm, python:3.12-slim"],
   ["sandbox_network", "Rete sandbox", "none (default) o bridge per installare dipendenze"],
+  ["sandbox_egress", "Host raggiungibili dalla sandbox (solo questi, via proxy)", "es. fonts.googleapis.com, fonts.gstatic.com, *.example.com"],
   ["install_command", "Comando install (una volta, con rete, in un'immagine preparata)", "es. pip install -r requirements.txt"],
   ["test_command", "Comando test", "vuoto = rilevato dall'onboarding"],
   ["lint_command", "Comando lint", ""],

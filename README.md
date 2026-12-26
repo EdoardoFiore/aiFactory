@@ -598,11 +598,28 @@ worktree, so the repository is not touched.
   sources that do not exist are flagged, and the result is cached per commit. The proposal is marked
   «AI» in the panel and is never saved by itself.
 - **Install once, test offline.** The install command runs with network, as root, on a writable copy
-  of the repository (CI scripts often write files next to the code); the copy is deleted and the
-  container is committed as `aifactory-prep:<hash>`. The hash
+  of the repository at `/work` (CI scripts often write files next to the code; editable Python installs
+  record that path, where later commands find the run's worktree); the copy is deleted and the
+  container is committed as `aifactory-prep:<hash>`. An install that calls pnpm or yarn gets them from
+  corepack; one that calls uv, poetry, pdm or hatch gets them from pip (uv's environment in
+  `/opt/venv`). The hash
   covers the base image, the command and the dependency files (requirements, lockfiles,
   `package.json`, `Cargo.lock`, `go.sum`…), so the image is rebuilt only when they change. Tests,
   linters and agent commands then run from that image with `--network none`.
+- **Baseline.** «Prepara sandbox» also runs every configured command (test, lint, typecheck, build)
+  once without network on the default branch and keeps the result per project, with each failure's
+  kind: preparation, network, missing program, timeout, or a real failure. Run gates compare against
+  it: a command already failing on the base branch for the same reason is shown as such and not
+  counted, so fixers do not chase it.
+- **Broken environment: stop, do not spend.** A run that runs commands first prepares its sandbox
+  images, before any model call; if that fails the run ends at no cost («ambiente non disponibile»).
+  If the sandbox fails during a run, gates stop and agents are stopped at once instead of trying
+  workarounds.
+- **Only the hosts a command needs.** «Host raggiungibili dalla sandbox» (`sandbox_egress`) lists hosts
+  offline commands may reach, e.g. `fonts.googleapis.com` for a build that downloads fonts
+  (`*.example.com` for subdomains). Commands then run on an internal network whose only exit is a
+  small proxy that forwards to those hosts (ports 80/443) and refuses the rest; programs find it
+  through `HTTP(S)_PROXY`. The baseline suggests the hosts that network failures name.
 - **Components.** A repository with several stacks (e.g. a Python backend and a Rust daemon) gets
   one component per extra stack: name, directory, image, install, test, lint, typecheck. Gates run
   for every component (`lint[rust]`, `test[rust]`…), and agents run commands in a component's sandbox

@@ -56,6 +56,15 @@ def _ci(*jobs):
     return "\n".join(lines) + "\n"
 
 
+NET_BUILD = {  # a build that downloads a stylesheet, as web frameworks do for fonts
+    "package.json": json.dumps({"name": "net", "version": "1.0.0", "private": True, "scripts": {
+        "build": "node -e \"fetch('https://fonts.googleapis.com/css2?family=Inter').then(r => process.exit(r.ok ? 0 : 1))"
+                 ".catch(e => { console.error('fetch failed', e.cause && e.cause.code, e.cause && e.cause.hostname); "
+                 "process.exit(1) })\""}}),
+    "package-lock.json": json.dumps({"name": "net", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+                                     "packages": {"": {"name": "net", "version": "1.0.0"}}}),
+}
+
 STACKS = {
     "python-pip-ci": {
         "files": {**PY_LIB, "pyproject.toml": textwrap.dedent("""\
@@ -130,13 +139,9 @@ STACKS = {
         "gen": ("rust:1-bookworm", "cargo generate-lockfile"),
         "expect": {"test": "ok"},
     },
-    "build-needs-network": {
-        "files": {"package.json": json.dumps({"name": "net", "version": "1.0.0", "private": True,
-                                              "scripts": {"build": "node -e \"require('https').get('https://fonts.googleapis.com/css2?family=Inter', r => process.exit(0)).on('error', e => { console.error(e.message); process.exit(1) })\""}}),
-                  "package-lock.json": json.dumps({"name": "net", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
-                                                   "packages": {"": {"name": "net", "version": "1.0.0"}}})},
-        "expect": {"build": "network"},
-    },
+    "build-needs-network": {"files": NET_BUILD, "expect": {"build": "network"}},
+    "build-with-egress-allowlist": {"files": NET_BUILD, "settings": {"sandbox_egress": "fonts.googleapis.com"},
+                                    "expect": {"build": "ok"}},
     "monorepo-python-node": {
         "files": {**{f"backend/{k}": v for k, v in PY_LIB.items()},
                   "backend/pyproject.toml": ('[project]\nname = "calc"\nversion = "0.1.0"\n'
@@ -175,7 +180,7 @@ def test_stack_environment(name, tmp_path):
     spec = STACKS[name]
     repo = _make(tmp_path / name, spec)
     d = detect(repo)
-    settings = dict(d["suggestions"])
+    settings = {**d["suggestions"], **spec.get("settings", {})}
     lines: list[str] = []
     base = asyncio.run(envcheck.verify(repo, settings, lines.append, timeout=900))
     got = {g: r["kind"] for g, r in envcheck.by_gate(base).items()}

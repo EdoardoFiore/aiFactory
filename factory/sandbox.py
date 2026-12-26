@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import procs
+from . import egress, procs
 from .procs import LABELS
 
 SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK)", re.I)
@@ -129,6 +129,13 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # A node_modules the install made in the project folder is moved to /node_modules: Node resolves modules by
 # walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
 # `npm run build` and imports work without network, while the mounted repository stays as it is.
+def _egress(cfg: dict[str, Any]) -> list[str]:
+    """Hosts the project allows its offline commands to reach through the egress proxy (none: no network)."""
+    if str(cfg.get("network", "none")) != "none":
+        return []
+    return egress.hosts(cfg.get("egress"))
+
+
 class EnvUnavailable(Exception):
     """The sandbox itself cannot run commands (no Docker, no image, the install fails): no command will work,
     so the run stops here instead of spending on an agent that tries workarounds or on fixes of failures that
@@ -250,9 +257,17 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
             return {"code": 126, "timed_out": False, "output": "sandbox preparation: " + err,
                     "env_error": "sandbox preparation failed: " + err[-1500:]}
         name = f"factory-{uuid.uuid4().hex[:10]}"
+        allow = _egress(cfg)
+        net, penv = str(cfg.get("network", "none")), []
+        if allow:
+            try:
+                net, penv = await egress.acquire(allow)
+            except Exception as e:  # noqa: BLE001 - reported as an environment failure
+                msg = f"outbound proxy for {', '.join(allow[:5])}: {e}"
+                return {"code": 126, "timed_out": False, "output": msg, "env_error": msg}
         args = [
             "docker", "run", "--rm", "--name", name, *LABELS,
-            "--network", str(cfg.get("network", "none")),
+            "--network", net, *[x for e in penv for x in ("-e", e)],
             "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
             "--pids-limit", "512", "--security-opt", "no-new-privileges",
             "-e", "HOME=/tmp", "-e", "CI=1",
@@ -278,6 +293,8 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
             proc = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             out, timed_out = await _stream(proc, timeout, on_line, name)
         finally:
+            if allow:
+                await egress.release(allow)
             procs.CONTAINERS.discard(name)
             procs.IMAGES_IN_USE[image] -= 1
             if procs.IMAGES_IN_USE[image] <= 0:
@@ -306,6 +323,7 @@ class Session:
         self.cwd, self.cfg = cwd, cfg
         self.name: str | None = None
         self.image: str | None = None
+        self.egress: list[str] = []  # the allowlist whose proxy this session holds
         self._lock = asyncio.Lock()
 
     async def _start(self, on_line: Callable[[str], None] | None) -> str | None:
@@ -313,8 +331,16 @@ class Session:
         if err:
             return "sandbox preparation: " + err
         name = f"factory-s-{uuid.uuid4().hex[:10]}"
+        net, penv = str(self.cfg.get("network", "none")), []
+        allow = _egress(self.cfg)
+        if allow:
+            try:
+                net, penv = await egress.acquire(allow)
+            except Exception as e:  # noqa: BLE001
+                return f"sandbox preparation: outbound proxy for {', '.join(allow[:5])}: {e}"
+            self.egress = allow
         args = ["docker", "run", "-d", "--rm", "--name", name, *LABELS,
-                "--network", str(self.cfg.get("network", "none")),
+                "--network", net, *[x for e in penv for x in ("-e", e)],
                 "--memory", str(self.cfg.get("memory", "2g")), "--cpus", str(self.cfg.get("cpus", 2)),
                 "--pids-limit", "512", "--security-opt", "no-new-privileges",
                 "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1", *_ro_mounts(self.cfg)]
@@ -327,6 +353,9 @@ class Session:
         if timed_out or proc.returncode:
             procs.CONTAINERS.discard(name)
             await procs.docker_kill(name, remove=True)
+            if self.egress:
+                await egress.release(self.egress)
+                self.egress = []
             return f"sandbox start failed: {out.decode('utf-8', 'replace')[-300:]}"
         self.name, self.image = name, image
         procs.IMAGES_IN_USE[image] = procs.IMAGES_IN_USE.get(image, 0) + 1
@@ -357,6 +386,9 @@ class Session:
         if name:
             await procs.docker_kill(name, remove=True)
             procs.CONTAINERS.discard(name)
+        if self.egress:
+            allow, self.egress = self.egress, []
+            await egress.release(allow)
         if image:
             procs.IMAGES_IN_USE[image] = procs.IMAGES_IN_USE.get(image, 1) - 1
             if procs.IMAGES_IN_USE[image] <= 0:

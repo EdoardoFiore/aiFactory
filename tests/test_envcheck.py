@@ -95,3 +95,21 @@ def test_run_stops_before_any_model_call_when_the_sandbox_cannot_be_prepared(sam
             time.sleep(0.05)
         assert run["status"] == "failed" and run["error"].startswith("ambiente non disponibile"), run
         assert run["llm_calls"] == 0
+
+
+def test_egress_allowlist_setting_and_host_suggestions():
+    from factory import egress
+    from factory.projects import clean_settings
+    assert egress.hosts("fonts.googleapis.com, https://fonts.gstatic.com/x\n*.example.com") == \
+        ["fonts.googleapis.com", "fonts.gstatic.com", "*.example.com"]
+    assert clean_settings({"sandbox_egress": "a.example.com,b.example.org"})["sandbox_egress"] == \
+        "a.example.com\nb.example.org"
+    with pytest.raises(ValueError):
+        clean_settings({"sandbox_egress": "not a host; rm -rf /"})
+    assert envcheck.cfg_for({"sandbox_image": "x", "sandbox_egress": "a.example.com"})["egress"] == "a.example.com"
+    assert sandbox._egress({"network": "none", "egress": "a.example.com"}) == ["a.example.com"]
+    assert sandbox._egress({"network": "bridge", "egress": "a.example.com"}) == []  # already open: no proxy
+    assert envcheck.hosts_in("getaddrinfo EAI_AGAIN fonts.googleapis.com") == ["fonts.googleapis.com"]
+    base = {"targets": [{"name": "", "prepared": {"ok": True}, "results": [
+        {"gate": "build", "ok": False, "kind": "network", "hosts": ["fonts.googleapis.com"]}]}]}
+    assert "fonts.googleapis.com" in envcheck.summary(base)
