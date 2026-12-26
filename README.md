@@ -13,7 +13,7 @@ Pipelines included:
 |---|---|---|
 | `onboarding` | studies the project, writes PROJECT.md, commands, a threat model, per-role briefs and a proposed Spec Kit constitution into the knowledge folder | no |
 | `research` | in-depth research on standards and features, with a fact-check from a different provider | no |
-| `feature` | interview → Spec Kit spec → plan → critique from a different provider → requirement trace → design → cheap builder → gates → parallel reviewers → aggregator (checks the spec too) → approver → `specs/NNN-slug/` | only on branch `factory/<run>` |
+| `feature` | interview → Spec Kit spec → plan → critique from a different model → requirement trace → design → cheap builder → gates → parallel reviewers → aggregator (checks the spec too) → approver → `specs/NNN-slug/` | only on branch `factory/<run>` |
 | `new-project` | a project from nothing: interview → web research → stack options and choice → Spec Kit spec and constitution → local repository with a first commit → optional private GitHub repository → first feature as its own run | creates the repository |
 | `security-audit` | full audit with Cloudflare's `security-audit` skill: unit review, check, cross-unit, report | no |
 | `code-review` | review of an existing branch, including the skill's diff-review | no |
@@ -353,6 +353,10 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
 - The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort); the security
   review of diffs (`reviewer_security`) stays on Opus.
 - Summaries and small checks stay on Haiku 5.5: at $0.10/$0.50 it costs less than DeepSeek Flash.
+- `feature`: the plan critique (`plan_critic`) moved from Gemini 3.1 Pro to Sonnet (medium effort): on a
+  Next.js site Gemini asserted a wrong build path, which the planner had to reject. Applying the critique
+  (`plan_reviser`) runs on Sonnet too: the plan is already written, the revision accepts or rejects a few
+  points (Opus with `xl`). Spec and plan stay on Opus.
 
 Prices can depend on the prompt's size (Gemini Pro above 200K tokens, Haiku above 100K), the hour
 (DeepSeek's off-peak half price) and the date (an announced change): `prices` in `config/models.yaml`

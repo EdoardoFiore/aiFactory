@@ -26,8 +26,8 @@ out of date, and where it disagrees with the code the code wins. Cite the file y
 {% endfor %}
 {% if r.project_md %}
 
-PROJECT.md of {{ r.name }} (excerpt):
-{{ r.project_md | trunc((24000 / (related | length)) | int) }}
+PROJECT.md of {{ r.name }} (the whole file is in its knowledge directory above):
+{{ r.project_md | trunc((40000 / (related | length)) | int) }}
 {% elif r.kind != 'site' %}
 
 No knowledge: start from its README, manifests and docs, then the code.

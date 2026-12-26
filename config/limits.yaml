@@ -1,7 +1,7 @@
 global:
-  daily_usd: 20          # hard stop for all runs together, per calendar day
+  daily_usd: 35          # hard stop for all runs together, per calendar day
   monthly_usd: 300       # hard stop per calendar month
-  project_daily_usd: 10  # hard stop per project per day
+  project_daily_usd: 25  # hard stop per project per day
   max_concurrent_runs: 2
   max_parallel_llm_calls: 6
 

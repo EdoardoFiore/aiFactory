@@ -25,9 +25,14 @@ roles:
   planner_xl:
     model: anthropic/claude-fable-5-2
     fallback: [anthropic/claude-opus-5-6]
-  plan_critic:
-    model: gemini/gemini-3.1-pro-preview
-    fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-6]
+  plan_critic:          # finds gaps in a plan; Gemini 3.1 Pro gave wrong framework facts (Next.js paths)
+    model: anthropic/claude-sonnet-5-6
+    fallback: [deepseek/deepseek-v4-pro, gemini/gemini-3.1-pro-preview]
+    params: {reasoning_effort: medium}
+  plan_reviser:         # applies or rejects the critique's points: the plan itself is already written
+    model: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-opus-5-6]
+    params: {reasoning_effort: medium}
   designer:
     model: anthropic/claude-sonnet-5-6
     fallback: [anthropic/claude-opus-5-6]

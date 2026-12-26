@@ -122,7 +122,7 @@ steps:
   - id: plan_revised
     name: Piano rivisto
     type: llm
-    role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
+    role: "{{ 'planner' if inputs.xl else 'plan_reviser' }}"
     when: "a.plan_critique.verdict == 'revise'"
     skills: [spec-writing]
     prompt: feature/plan_revise.md
