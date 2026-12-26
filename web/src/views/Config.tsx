@@ -60,9 +60,9 @@ export function ProjectsView(props: {
   const applied = useRef<string | null>(null);
   // the AI detection job finished: merge its proposal into the panel (rules first, the model fills gaps)
   useEffect(() => {
-    if (!job || job.kind !== "detect" || job.status !== "done" || !job.result || applied.current === job.id) return;
+    if (!job || !["detect", "repair"].includes(job.kind) || job.status !== "done" || !job.result || applied.current === job.id) return;
     applied.current = job.id;
-    setDet((d) => (d ? withAi(d, job) : d));
+    setDet((d) => (d ? (job.kind === "repair" ? withRepair(d, job) : withAi(d, job)) : d));
     setDetAsked(true);
     setTimeout(() => document.querySelector(".detect")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   }, [job?.id, job?.status, !!det]);
@@ -307,6 +307,24 @@ export function ProjectsView(props: {
               >
                 Prepara sandbox e prova i test
               </button>
+              {job?.kind === "prepare" && job.status === "failed" && !changed && (
+                <button
+                  type="button"
+                  className="btn"
+                  title="un modello piccolo legge gli errori e propone correzioni, provate davvero nella sandbox (al massimo 3 tentativi, $0.10); niente viene salvato da solo"
+                  onClick={() =>
+                    api
+                      .repairProject(p.id)
+                      .then(() => {
+                        applied.current = null;
+                        props.notify("Riparazione avviata: la segui qui sotto", "ok");
+                      })
+                      .catch((e) => props.notify(String(e), "bad"))
+                  }
+                >
+                  Ripara ambiente con AI
+                </button>
+              )}
               <button
                 type="button"
                 className="btn"
@@ -362,6 +380,22 @@ function withAi(d: Detection, job: Job): Detection {
   const ai: DetectionAI = { model: r.model, confidence: r.confidence, cost_usd: r.cost_usd, cached: r.cached, fields,
     evidence: r.evidence || [], notes: r.notes || [] };
   return { ...d, suggestions: sug, ai };
+}
+
+/** A repair job's result: the settings it changed (tried in the sandbox) win over the rules. */
+function withRepair(d: Detection, job: Job): Detection {
+  const r = job.result as Json;
+  const s = r.suggestions || {};
+  const fields = Object.keys(s);
+  const tries = (r.attempts || []).length;
+  const notes = [
+    r.ok ? `Verificato nella sandbox dopo ${tries} ${tries === 1 ? "tentativo" : "tentativi"}: salva e prepara di nuovo per aggiornare la baseline.`
+      : "Nessuna proposta ha riparato l'ambiente: controlla gli errori nell'attività.",
+    ...(r.notes || []),
+  ];
+  const ai: DetectionAI = { model: r.model, confidence: r.confidence, cost_usd: r.cost_usd, cached: false, fields,
+    evidence: r.evidence || [], notes };
+  return { ...d, suggestions: { ...d.suggestions, ...s }, ai };
 }
 
 const CONF: Record<string, string> = { low: "bassa", medium: "media", high: "alta" };

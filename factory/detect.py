@@ -103,7 +103,8 @@ def _ci_steps(root: Path) -> list[dict[str, Any]]:
                 if not isinstance(st, dict):
                     continue
                 w = st.get("with") or {}
-                for k in ("python-version", "node-version", "go-version", "php-version", "java-version"):
+                for k in ("python-version", "node-version", "go-version", "php-version", "java-version",
+                          "python-version-file", "node-version-file", "go-version-file"):
                     if w.get(k):
                         versions[k] = str(w[k])
                 matrix = ((job.get("strategy") or {}).get("matrix") or {})
@@ -220,6 +221,53 @@ def _resolve(expr: str, versions: dict[str, Any]) -> str:
     return versions.get(f"matrix.{m.group(1)}", "") if m else expr
 
 
+NODE_LTS = {"argon": "4", "boron": "6", "carbon": "8", "dubnium": "10", "erbium": "12", "fermium": "14",
+            "gallium": "16", "hydrogen": "18", "iron": "20", "jod": "22", "krypton": "24"}
+
+
+def _version_file(rel: dict[str, Path], lang: str, vers: dict[str, Any]) -> tuple[str, str]:
+    """The runtime version the repository pins in its own files: (version, file), or ("", "").
+
+    Read when the CI gives no explicit version: `*-version-file` inputs of setup actions, then the
+    usual files (.nvmrc, .node-version, .python-version, .tool-versions, package.json engines/volta)."""
+    def read(name: str) -> str:
+        f = rel.get(name)
+        return _read(f).strip() if f else ""
+    key = {"Python": "python-version-file", "JavaScript/TypeScript": "node-version-file", "Go": "go-version-file"}.get(lang)
+    files = ([str(vers[key]).strip().lstrip("./")] if key and vers.get(key) else []) + {
+        "Python": [".python-version"], "JavaScript/TypeScript": [".nvmrc", ".node-version"], "Go": []}.get(lang, [])
+    for name in files:
+        txt = read(name).splitlines()[0].strip() if read(name) else ""
+        if name.endswith("package.json") or name.endswith("go.mod"):
+            continue
+        if lang == "JavaScript/TypeScript":
+            t = txt.lower().removeprefix("v")
+            if t.startswith("lts/"):
+                t = NODE_LTS.get(t[4:], "22")
+            m = re.match(r"(\d+)", t)
+            if m:
+                return m.group(1), name
+        elif lang == "Python":
+            m = re.match(r"(3\.\d+)", txt)
+            if m:
+                return m.group(1), name
+    tool = {"Python": "python", "JavaScript/TypeScript": "nodejs", "Go": "golang"}.get(lang)
+    m = re.search(rf"^{tool}\s+v?(\d+(?:\.\d+)?)", read(".tool-versions"), re.M) if tool else None
+    if m:
+        return m.group(1), ".tool-versions"
+    if lang == "JavaScript/TypeScript" and rel.get("package.json"):
+        try:
+            pkg = json.loads(read("package.json")) or {}
+        except ValueError:
+            pkg = {}
+        volta = str((pkg.get("volta") or {}).get("node") or "")
+        eng = str((pkg.get("engines") or {}).get("node") or "")
+        m = re.match(r"v?(\d+)", volta) or re.search(r"(?:>=|\^|~|=)?\s*v?(\d+)", eng)
+        if m:
+            return m.group(1), "package.json (volta)" if volta else "package.json (engines)"
+    return "", ""
+
+
 def _py_tests(rel: dict[str, Path]) -> bool:
     return any(Path(r).parts[0] in ("tests", "test") or re.match(r"test_\w+\.py$|\w+_test\.py$", Path(r).name)
                for r in rel)
@@ -294,17 +342,30 @@ def detect(path: str | Path) -> dict[str, Any]:
     if lang == "Python":
         v = _resolve(str(vers.get("python-version", "")), vers)
         if not v:
+            v, src = _version_file(rel, lang, vers)
+            if v:
+                evidence.append(f"versione Python da {src}")
+        if not v:
             pp = rel.get("pyproject.toml")
             m = re.search(r'requires-python\s*=\s*"[^"\d]*(3\.\d+)', _read(pp)) if pp else None
             v = m.group(1) if m else "3.12"
         sug["sandbox_image"] = f"python:{v}-slim"
         evidence.append(f"immagine: Python {v} ({'CI' if vers.get('python-version') else 'pyproject o predefinito'})")
     elif lang == "JavaScript/TypeScript":
-        v = _resolve(str(vers.get("node-version", "")), vers) or "22"
+        v = _resolve(str(vers.get("node-version", "")), vers)
+        if not v:
+            v, src = _version_file(rel, lang, vers)
+            if v:
+                evidence.append(f"versione Node da {src}")
+        v = v or "22"
         sug["sandbox_image"] = f"node:{v.split('.')[0]}-bookworm"
         evidence.append(f"immagine: Node {v}")
     elif lang == "Rust":
-        sug["sandbox_image"] = "rust:1-bookworm"
+        tc = rel.get("rust-toolchain.toml") or rel.get("rust-toolchain")
+        m = re.search(r'(?:channel\s*=\s*"|^)(1\.\d+(?:\.\d+)?)', _read(tc), re.M) if tc else None
+        sug["sandbox_image"] = f"rust:{m.group(1) if m else '1'}-bookworm"
+        if m:
+            evidence.append(f"versione Rust da {tc.name}")
     elif lang == "Go":
         v = _resolve(str(vers.get("go-version", "")), vers)
         if not v and go:

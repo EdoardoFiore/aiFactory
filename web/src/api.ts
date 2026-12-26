@@ -651,6 +651,7 @@ export const api = {
   detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),
   detectAi: (pid: string) => req<Job>("POST", `/api/projects/${pid}/detect/ai`),
   prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
+  repairProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/repair`),
   clone: (source: string, name?: string, branch?: string) => req<Job>("POST", "/api/github/clone", { source, name, branch }),
   job: (id: string) => req<Job>("GET", `/api/jobs/${id}`),
   jobs: (q: { project_id?: string; active?: boolean; limit?: number } = {}) =>

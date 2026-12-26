@@ -611,6 +611,18 @@ worktree, so the repository is not touched.
   kind: preparation, network, missing program, timeout, or a real failure. Run gates compare against
   it: a command already failing on the base branch for the same reason is shown as such and not
   counted, so fixers do not chase it.
+- **Repair.** When the preparation fails (an install error, a program the checks call that is not in the
+  image), «Ripara ambiente con AI» asks a small model (role `detector`) for corrected settings and tries
+  each proposal for real in the sandbox: at most 3 attempts and $0.10. It fixes the environment only,
+  never failing tests; the settings that worked fill the form, marked as proposed by AI, and are not
+  saved by themselves.
+- **Git inside the sandbox.** The repository's git directory is mounted read-only at its host path, so
+  `git status`, `git diff` and `git log` work in commands; nothing can be committed or checked out from
+  inside. Its config is replaced by a copy with only the `core` and `extensions` sections: remotes,
+  credentials and extra headers never reach a command.
+- **Pinned versions.** Without an explicit version in the CI, the image follows the repository's own
+  pins: `.nvmrc`, `.node-version`, `.python-version`, `.tool-versions`, `package.json` engines/volta,
+  `rust-toolchain.toml`, and the `*-version-file` inputs of setup actions.
 - **Broken environment: stop, do not spend.** A run that runs commands first prepares its sandbox
   images, before any model call; if that fails the run ends at no cost («ambiente non disponibile»).
   If the sandbox fails during a run, gates stop and agents are stopped at once instead of trying

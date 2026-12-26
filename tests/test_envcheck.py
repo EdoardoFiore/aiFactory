@@ -113,3 +113,75 @@ def test_egress_allowlist_setting_and_host_suggestions():
     base = {"targets": [{"name": "", "prepared": {"ok": True}, "results": [
         {"gate": "build", "ok": False, "kind": "network", "hosts": ["fonts.googleapis.com"]}]}]}
     assert "fonts.googleapis.com" in envcheck.summary(base)
+
+
+def test_detect_reads_pinned_runtime_versions(tmp_path):
+    import json
+    from factory.detect import detect
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "node --test"}}))
+    (tmp_path / ".nvmrc").write_text("v20.11.1\n")
+    assert detect(tmp_path)["suggestions"]["sandbox_image"] == "node:20-bookworm"
+    (tmp_path / ".nvmrc").write_text("lts/hydrogen\n")
+    assert detect(tmp_path)["suggestions"]["sandbox_image"] == "node:18-bookworm"
+    (tmp_path / ".nvmrc").unlink()
+    (tmp_path / "package.json").write_text(json.dumps({"engines": {"node": ">=24"}, "scripts": {"test": "x"}}))
+    assert detect(tmp_path)["suggestions"]["sandbox_image"] == "node:24-bookworm"
+    py = tmp_path / "py"
+    py.mkdir()
+    (py / "requirements.txt").write_text("pytest\n")
+    (py / ".python-version").write_text("3.11.9\n")
+    assert detect(py)["suggestions"]["sandbox_image"] == "python:3.11-slim"
+    rs = tmp_path / "rs"
+    rs.mkdir()
+    (rs / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
+    (rs / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.79.0"\n')
+    assert detect(rs)["suggestions"]["sandbox_image"] == "rust:1.79.0-bookworm"
+
+
+def test_git_dir_mounted_read_only_without_remotes_or_credentials(tmp_path):
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run("git init -q -b main && git config remote.origin.url https://u:SECRET@example.com/x.git && "
+                   "git config http.extraheader 'AUTHORIZATION: x' && echo a > a && git add -A && "
+                   "git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm i && "
+                   "git worktree add -q --detach ../wt", shell=True, cwd=repo, check=True)
+    args = sandbox._git_mounts(tmp_path / "wt")
+    common = (repo / ".git").resolve()
+    assert f"{common}:{common}:ro" in args
+    cfg = next(a.split(":")[0] for a in args if a.endswith(f"{common / 'config'}:ro"))
+    text = open(cfg).read()
+    assert "SECRET" not in text and "extraheader" not in text and "[core]" in text
+    assert sandbox._git_mounts(repo) == []  # a plain repository (not a worktree) is mounted as it is
+
+
+def test_repair_tries_each_proposal_in_the_sandbox(sample_repo, monkeypatch):
+    from factory import detect_ai, llm
+    from factory.db import DB
+    from factory.config import DATA_DIR
+    broken = {"targets": [{"name": "", "prepared": {"ok": False, "error": "E: Unable to locate package libfoo"},
+                           "results": []}]}
+    proposals = iter([{"install_command": "apt-get install -y libfoo-dev"},
+                      {"sandbox_image": "python:3.12-bookworm", "install_command": "apt-get install -y libfoo-dev"}])
+
+    async def fake_json(self, role, messages, schema, **kw):
+        p = next(proposals)
+        obj = {k: "" for k in ("sandbox_image", "install_command", "test_command", "lint_command", "typecheck_command")}
+        obj.update(p, components=[], evidence=[{"field": "install_command", "file": "README.md", "why": "x"}],
+                   confidence="medium", notes=[])
+        return obj, type("R", (), {"model": "mock/haiku"})()
+    tried = []
+
+    async def fake_verify(ws, settings, on_line=None, timeout=1500, gates=envcheck.GATES):
+        tried.append(dict(settings))
+        ok = settings.get("sandbox_image") == "python:3.12-bookworm"
+        return {"targets": [{"name": "", "prepared": {"ok": ok, "error": "" if ok else "still broken"},
+                             "results": [{"gate": "test", "cmd": "pytest", "ok": True, "kind": "ok", "output": ""}] if ok else []}]}
+    monkeypatch.setattr(llm.LLM, "call_json", fake_json)
+    monkeypatch.setattr(envcheck, "verify", fake_verify)
+    job = type("J", (), {"step": lambda self, m: None, "log": lambda self, m: None})()
+    proj = {"id": "rep1", "name": "r", "path": str(sample_repo), "settings": {"sandbox_image": "python:3.12-slim",
+                                                                              "test_command": "pytest"}}
+    out = asyncio.run(detect_ai.repair(DB(DATA_DIR / "factory.db"), proj, broken, sample_repo, job))
+    assert out["ok"] and len(tried) == 2 and len(out["attempts"]) == 2
+    assert out["suggestions"] == {"sandbox_image": "python:3.12-bookworm", "install_command": "apt-get install -y libfoo-dev"}

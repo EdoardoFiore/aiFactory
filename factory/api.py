@@ -346,6 +346,45 @@ async def project_prepare(pid: str) -> dict:
     return S.jobs.start("prepare", f"Prepara sandbox · {proj['name']}", work, project_id=pid)
 
 
+@app.post("/api/projects/{pid}/repair")
+async def project_repair(pid: str) -> dict:
+    """The baseline shows a broken environment: a small model proposes fixes, each tried in the sandbox
+    (at most 3 attempts, $0.10). A tracked job; the working settings are its result, never saved by itself."""
+    from . import detect_ai, envcheck, sandbox
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    base = envcheck.load_baseline(pid)
+    if not base:
+        raise HTTPException(400, "prima prepara la sandbox: la riparazione parte dai suoi errori")
+    if not detect_ai.env_failures(base):
+        raise HTTPException(400, "la preparazione non ha errori d'ambiente da riparare")
+    if not sandbox.docker_available():
+        raise HTTPException(409, "docker non trovato su questo computer")
+    if S.jobs.list(5, pid, active=True):
+        raise HTTPException(409, "c'è già un'attività in corso per questo progetto (vedi Monitor → Attività)")
+    if not C.mock_enabled():
+        keys = C.provider_keys()
+        rc = C.role_config(detect_ai.ROLE)
+        if not any(keys.get(C.route_model(m).split("/")[0]) for m in [rc["model"], *(rc.get("fallback") or [])]):
+            raise HTTPException(400, "nessuna chiave API per il modello della riparazione: aggiungila in "
+                                     "Impostazioni → Chiavi API")
+
+    async def work(job: Any) -> dict:
+        from . import workspace
+        w = await workspace.create(f"repair-{job.id}", Path(proj["path"]), "read")
+        try:
+            out = await detect_ai.repair(S.db, proj, base, w["ws"], job)
+        finally:
+            await workspace.remove(w["ws"], w["source"])
+        job.step(("riparato" if out["ok"] else "non riparato") + f" · ${out.get('cost_usd', 0):.4f}")
+        if out["ok"] and out.get("baseline"):
+            out.pop("baseline")
+        return out
+
+    return S.jobs.start("repair", f"Ripara ambiente · {proj['name']}", work, project_id=pid)
+
+
 KIND_IT = {"prepare": "preparazione non riuscita", "network": "richiede la rete", "missing": "programma mancante",
            "timeout": "tempo scaduto", "fail": "fallito"}
 

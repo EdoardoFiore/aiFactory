@@ -79,7 +79,7 @@ SPECS: dict[str, tuple[str, dict]] = {
                                {"path": {"type": "string"}, "old_text": {"type": "string"},
                                 "new_text": {"type": "string"}}, ["path", "old_text", "new_text"])),
     "run_command": ("exec", _fn("run_command", "Run a shell command in the sandbox at the repository root "
-                                "(no network). Use it for tests, linters and builds. If the project has components "
+                                "(no network; git works read-only: status, diff, log). Use it for tests, linters and builds. If the project has components "
                                 "(other stacks, e.g. a Rust daemon), pass `component` to run in that component's "
                                 "image, from its directory; leave it empty for the main one.",
                                 {"command": {"type": "string"}, "component": {"type": "string"},

@@ -98,7 +98,7 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
     written: set[str] = set()
     env_error: list[str] = []
 
-    @tool("run_command", "Run a shell command in the project's sandbox at the repository root (no network). "
+    @tool("run_command", "Run a shell command in the project's sandbox at the repository root (no network; git works read-only: status, diff, log). "
           "Use it for tests, linters and builds. `component`: run in that component's image and directory.",
           {"command": str, "component": str})
     async def run_command(args: dict[str, Any]) -> dict[str, Any]:

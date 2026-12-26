@@ -238,6 +238,54 @@ def _ro_mounts(cfg: dict[str, Any]) -> list[str]:
     return out
 
 
+GIT_KEEP = ("core", "extensions")  # config sections git needs to read the repository; the rest stays out
+
+
+def _git_mounts(cwd: Path) -> list[str]:
+    """A run's worktree has a `.git` file pointing to the repository's git directory on the host, which the
+    container cannot see: git commands failed. That directory is mounted read-only at the same path, so
+    `git status`, `git diff` and `git log` work, while nothing can be committed or checked out from inside
+    (the factory commits the run's work). Its config is replaced by a copy with only the sections git needs
+    to read objects: remotes, credentials and extra headers never reach a command."""
+    f = cwd / ".git"
+    if not f.is_file():
+        return []
+    m = re.match(r"gitdir:\s*(.+)", f.read_text(errors="replace").strip())
+    if not m:
+        return []
+    wt = Path(m.group(1).strip())
+    if not wt.is_absolute():
+        wt = (cwd / wt).resolve()
+    try:
+        common = (wt / (wt / "commondir").read_text().strip()).resolve() if (wt / "commondir").is_file() else wt
+    except OSError:
+        return []
+    if not (common / "objects").is_dir():
+        return []
+    import hashlib
+
+    from .config import DATA_DIR
+    safe = DATA_DIR / "sandbox-git" / (hashlib.sha256(str(common).encode()).hexdigest()[:16] + ".config")
+    lines, keep = [], False
+    try:
+        for ln in (common / "config").read_text(errors="replace").splitlines():
+            h = re.match(r"\s*\[\s*([A-Za-z0-9.-]+)", ln)
+            if h:
+                keep = h.group(1).lower() in GIT_KEEP
+            if keep and not re.search(r"(?i)hooksPath|sshCommand|askpass|fsmonitor|editor|pager", ln):
+                lines.append(ln)
+    except OSError:
+        lines = ["[core]", "\trepositoryformatversion = 0"]
+    safe.parent.mkdir(parents=True, exist_ok=True)
+    safe.write_text("\n".join(lines) + "\n")
+    out = ["-v", f"{common}:{common}:ro", "-v", f"{safe}:{common / 'config'}:ro",
+           "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*",
+           "-e", "GIT_OPTIONAL_LOCKS=0"]
+    if wt != common and not str(wt).startswith(str(common) + "/"):
+        out[0:0] = ["-v", f"{wt}:{wt}:ro"]
+    return out
+
+
 async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
               max_output: int = 20000, on_line: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Run an agent- or repo-defined command inside the sandbox."""
@@ -283,7 +331,7 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
         else:
             args += ["-v", f"{cwd}:/work", "-w", wd]
             cmd = NODE_LINK + cmd
-        args += _ro_mounts(cfg)
+        args += _ro_mounts(cfg) + _git_mounts(cwd)
         if cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += [image, "sh", "-c", cmd]
@@ -343,7 +391,8 @@ class Session:
                 "--network", net, *[x for e in penv for x in ("-e", e)],
                 "--memory", str(self.cfg.get("memory", "2g")), "--cpus", str(self.cfg.get("cpus", 2)),
                 "--pids-limit", "512", "--security-opt", "no-new-privileges",
-                "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1", *_ro_mounts(self.cfg)]
+                "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1", *_ro_mounts(self.cfg),
+                *_git_mounts(self.cwd)]
         if self.cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait; done"]

@@ -10,7 +10,7 @@ const STATUS: Record<string, [string, string]> = {
   interrupted: ["!", "interrotta dal riavvio del server"],
 };
 
-export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox", detect: "rilevazione AI", preview: "anteprima", pr: "pull request" };
+export const KIND_LABEL: Record<string, string> = { clone: "clone", prepare: "sandbox", repair: "riparazione AI", detect: "rilevazione AI", preview: "anteprima", pr: "pull request" };
 
 export function JobStatus({ s }: { s: string }) {
   const [g, l] = STATUS[s] || ["?", s];
