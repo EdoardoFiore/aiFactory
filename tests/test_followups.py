@@ -79,6 +79,10 @@ async def test_pull_request_from_the_run_branch(sample_repo, monkeypatch):
     assert not info["available"] and "remote GitHub" in info["reason"]
     subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/sample.git"], cwd=sample_repo, check=True)
     monkeypatch.setenv("GITHUB_TOKEN", "t0k")
+
+    async def no_pr(o, r, b):  # pr_info looks for a PR opened elsewhere: never the real GitHub in tests
+        return None
+    monkeypatch.setattr(GH, "find_pr", no_pr)
     adir = C.DATA_DIR / "runs" / rid / "artifacts"
     adir.mkdir(parents=True, exist_ok=True)
     (adir / "approve.json").write_text('{"pr_title": "Add CSV export", "pr_body": "What and why."}')
@@ -114,6 +118,32 @@ async def test_pull_request_from_the_run_branch(sample_repo, monkeypatch):
     # the token never lands in the repository's config
     cfg = (sample_repo / ".git" / "config").read_text()
     assert "t0k" not in cfg
+
+
+async def test_pr_opened_or_branch_merged_elsewhere_is_seen(sample_repo, monkeypatch):
+    """A PR opened outside the run's buttons, or a branch merged by hand, take away «Apri PR»."""
+    db, jobs, fu, rid = _setup(sample_repo, "fu-ext", {"app/z.py": "Z = 1\n"})
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/sample.git"], cwd=sample_repo, check=True)
+    monkeypatch.setenv("GITHUB_TOKEN", "t0k")
+    found = {"pr": None}
+
+    async def find_pr(o, r, b):
+        return found["pr"]
+    monkeypatch.setattr(GH, "find_pr", find_pr)
+    assert (await fu.pr_info(rid))["available"]
+    found["pr"] = {"number": 9, "url": "https://github.com/acme/sample/pull/9", "state": "open", "draft": False,
+                   "merged": False}
+    assert (await fu.pr_info(rid))["available"]  # looked up at most once a minute
+    fu._pr_checked.clear()
+    info = await fu.pr_info(rid)
+    assert not info["available"] and info["pr"]["number"] == 9 and F.load(rid)["pr"]["number"] == 9
+
+    db2, jobs2, fu2, rid2 = _setup(sample_repo, "fu-merged", {"app/w.py": "W = 1\n"})
+    subprocess.run([*GIT, "merge", "-q", "--ff-only", f"factory/{rid2}"], cwd=sample_repo, check=True)
+    info = await fu2.pr_info(rid2)
+    assert not info["available"] and info["merged_into"] == "main" and "già unito" in info["reason"]
+    subprocess.run(["git", "branch", "-q", "-D", f"factory/{rid2}"], cwd=sample_repo, check=True)
+    assert "non c'è più" in (await fu2.pr_info(rid2))["reason"]
 
 
 async def test_simulated_runs_open_no_pr(sample_repo):

@@ -194,9 +194,14 @@ async def test_after_run_buttons_on_the_final_message(tg):
     opened = []
 
     class FakeFollowups:
+        _pr_checked: dict = {}
+        pr = {"available": True, "commits": 2, "branch": "factory/rfu1", "pr": None, "title": "T", "body": "B"}
+
         async def state(self, rid):
-            return {"pr": {"available": True, "commits": 2, "branch": "factory/rfu1", "pr": None},
-                    "detect": {"suggestions": {"test_command": "npm test"}, "applied": False}}
+            return {"pr": self.pr, "detect": {"suggestions": {"test_command": "npm test"}, "applied": False}}
+
+        async def pr_info(self, rid):
+            return self.pr
 
         def open_pr(self, rid, draft=False):
             opened.append(rid)
@@ -212,11 +217,70 @@ async def test_after_run_buttons_on_the_final_message(tg):
     ed = [x for x in sent if x[0] == "editMessageText" and x[1]["message_id"] == 555][-1][1]
     assert "pronta per una PR" in ed["text"] and "npm test" in ed["text"]
     datas = [b["callback_data"] for row in ed["reply_markup"]["inline_keyboard"] for b in row]
-    assert datas == ["fu:pr:rfu1", "fu:det:rfu1", "fu:detp:rfu1"]
+    assert datas == ["fu:pr:rfu1", "fu:prd:rfu1", "fu:ml:rfu1", "fu:mlp:rfu1", "fu:body:rfu1", "fu:del:rfu1",
+                     "fu:det:rfu1", "fu:detp:rfu1"]
     for d in ("fu:pr:rfu1", "fu:detp:rfu1"):
         await m._handle("T", {"callback_query": {"id": "c", "data": d, "message": {"chat": {"id": 42}},
                                                  "from": {"username": "me"}}})
     assert opened == ["rfu1", ("apply", True)]
+
+    # the PR was opened elsewhere (Progetti → Branch, GitHub): the old button only refreshes the message
+    m.followups.pr = {"available": False, "reason": "PR già aperta", "pr": {"number": 7, "url": "https://x/7", "state": "open"}}
+    await m._handle("T", {"callback_query": {"id": "c3", "data": "fu:pr:rfu1", "message": {"chat": {"id": 42}},
+                                             "from": {"username": "me"}}})
+    await asyncio.gather(*list(m._tasks), return_exceptions=True)
+    assert opened == ["rfu1", ("apply", True)]
+    ans = [x for x in sent if x[0] == "answerCallbackQuery"][-1][1]
+    assert ans["text"] == "PR già aperta"
+    ed = [x for x in sent if x[0] == "editMessageText" and x[1]["message_id"] == 555][-1][1]
+    datas = [b["callback_data"] for row in ed["reply_markup"]["inline_keyboard"] for b in row]
+    assert "PR <a" in ed["text"] and "aperta" in ed["text"] and "fu:pr:rfu1" not in datas and "fu:mpr:rfu1" in datas
+
+
+async def test_git_operation_from_the_run_message_asks_first(tg, monkeypatch):
+    db, runner, m, sent = tg
+    from factory import gitops
+    db.add_project("pg1", "p", "/nonexistent", {})
+    db.insert_run("rgo1", "pg1", "feature", {"request": "x"}, {})
+    db.execute("UPDATE runs SET branch='factory/rgo1' WHERE id='rgo1'")
+    started = []
+
+    async def fake_plan(db_, proj, op, args):
+        return {"op": op, "title": "Unisci in locale", "steps": ["avanza main fino a factory/rgo1"],
+                "warnings": ["unisce senza pull request"], "blocked": None, "args": {**args, "ff": True}}
+
+    def fake_start(jobs, db_, proj, op, args, title, origin=""):
+        started.append((op, args, origin))
+        return {"id": "job123456"}
+    monkeypatch.setattr(gitops, "plan", fake_plan)
+    monkeypatch.setattr(gitops, "start_job", fake_start)
+
+    class F:
+        _pr_checked: dict = {}
+        jobs = None
+
+        async def pr_info(self, rid):
+            return {"available": True}
+    m.followups = F()
+    await m._handle("T", {"callback_query": {"id": "c", "data": "fu:mlp:rgo1", "message": {"chat": {"id": 42}},
+                                             "from": {"username": "me"}}})
+    ask = [x for x in sent if x[0] == "sendMessage"][-1][1]
+    assert "avanza main" in ask["text"] and "⚠" in ask["text"] and not started  # nothing done before the confirmation
+    yes = ask["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    await m._handle("T", {"callback_query": {"id": "c2", "data": yes, "message": {"chat": {"id": 42}, "message_id": 9},
+                                             "from": {"username": "me"}}})
+    assert started == [("merge_local", {"branch": "factory/rgo1", "push": True, "ff": True}, " (Telegram me)")]
+    await m._handle("T", {"callback_query": {"id": "c3", "data": yes, "message": {"chat": {"id": 42}, "message_id": 9},
+                                             "from": {"username": "me"}}})
+    assert len(started) == 1  # a confirmation counts once
+
+
+async def test_help_lists_every_command(tg):
+    db, runner, m, sent = tg
+    await m._handle("T", {"message": {"text": "/help", "chat": {"id": 42}, "from": {"username": "me"}}})
+    text = [x for x in sent if x[0] == "sendMessage"][-1][1]["text"]
+    for c, _, _ in N.COMMANDS:
+        assert f"/{c}" in text
 
 
 async def test_voice_message_is_transcribed_then_handled_as_text(tg, monkeypatch):

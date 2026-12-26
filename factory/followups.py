@@ -83,6 +83,7 @@ class Followups:
         self.prepare = prepare  # async (project_id) -> job: the Projects page's "Prepara sandbox"
         self.previews: Any = None  # factory.preview.Previews
         self._tasks: set[asyncio.Task] = set()
+        self._pr_checked: dict[str, float] = {}  # run → last look at GitHub for its PR
 
     # -- after every run ----------------------------------------------------------------
     async def after_run(self, rid: str, status: str) -> None:
@@ -169,12 +170,28 @@ class Followups:
         if _simulated(run):
             return {**out, "reason": "run simulato: il codice è finto, niente PR"}
         repo = Path(project["path"])
-        ahead = (await W.git("rev-list", "--count", f"{run['base_commit']}..{run['branch']}", cwd=repo,
+        branch = run["branch"]
+        origin = (await W.git("remote", "get-url", "origin", cwd=repo, check=False)).strip()
+        gh = GH.parse_remote(origin)
+        if gh and GH.token():
+            # a PR opened elsewhere (Progetti → Branch, the assistant, GitHub itself), or one whose state changed
+            saved = await self._sync_pr(rid, saved, gh, branch)
+            out["pr"] = saved.get("pr")
+        if not (await W.git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo, check=False)).strip():
+            return {**out, "reason": "il branch non c'è più (unito o eliminato)"}
+        ahead = (await W.git("rev-list", "--count", f"{run['base_commit']}..{branch}", cwd=repo,
                              check=False)).strip()
         if not ahead or ahead == "0":
             return {**out, "reason": "nessun commit sul branch"}
-        origin = (await W.git("remote", "get-url", "origin", cwd=repo, check=False)).strip()
-        gh = GH.parse_remote(origin)
+        from .branches import default_branch
+        default = await default_branch(repo)
+        try:  # exit 0: every commit of the branch is in the default branch already (merged outside the run)
+            await W.git("merge-base", "--is-ancestor", branch, default, cwd=repo)
+            merged = True
+        except RuntimeError:
+            merged = False
+        if merged:
+            return {**out, "reason": f"già unito in {default}", "merged_into": default}
         if not gh:
             return {**out, "reason": "il repository non ha un remote GitHub (origin)"}
         if not GH.token():
@@ -192,6 +209,24 @@ class Followups:
         return {**out, "available": not saved.get("pr"), "owner": gh[0], "repo": gh[1], "branch": run["branch"],
                 "commits": int(ahead), "title": title, "body": body,
                 "reason": "PR già aperta" if saved.get("pr") else None}
+
+    async def _sync_pr(self, rid: str, saved: dict[str, Any], gh: tuple[str, str], branch: str) -> dict[str, Any]:
+        """The run's PR as GitHub has it, looked up at most once a minute per run."""
+        import time
+        now = time.time()
+        if now - self._pr_checked.get(rid, 0) < 60:
+            return saved
+        self._pr_checked[rid] = now
+        try:
+            found = await GH.find_pr(gh[0], gh[1], branch)
+        except Exception:  # offline or rate limited: keep what is known
+            return saved
+        old = saved.get("pr") or {}
+        if found and (found.get("number") != old.get("number") or found.get("state") != old.get("state")
+                      or found.get("merged") != old.get("merged")):
+            saved = _save(rid, {"pr": {**old, **found}})
+            self.bus.publish(rid, "followup", None, what="pr_state", number=found["number"], state=found["state"])
+        return saved
 
     def open_pr(self, rid: str, draft: bool = False) -> dict[str, Any]:
         """Start a job that pushes the branch and opens the PR. Raises ValueError when it cannot."""

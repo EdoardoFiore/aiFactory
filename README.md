@@ -150,7 +150,16 @@ pipeline, project, inputs and maximum spend, and the card is edited with the out
 (Impostazioni → Messaggistica), or any time with `/digest`. Optionally a model summary goes on top
 (role `digest`, Haiku, about $0.001, capped by `digest.max_usd`; once with `/digest ai`).
 
-`/project NAME` and `/model NAME` choose the project and model of the chat's conversation.
+`/help` lists the commands; the same list is the chat's «/» menu. `/project NAME` and `/model NAME`
+choose the project and model of the chat's conversation.
+
+**After a run with commits**, its Telegram message has the panel's options: «Apri PR», «PR in bozza»,
+«Unisci in locale», «Unisci e pubblica», «Descrizione» (the PR text), «Scarta il branch», «Anteprima»;
+with a PR open, «Unisci la PR». Git operations first show their plan (steps and warnings) and run only
+after «✅ Conferma» (one use, valid 15 minutes). The buttons follow the branch's state wherever it
+changed: a PR opened from Progetti → Branch, the assistant or GitHub itself (looked up at most once a
+minute), a branch merged or deleted by hand. A stale button only refreshes the message. `/after RUN`
+sends the message again at the bottom of the chat.
 **Voice messages** (off by default, Impostazioni → Messaggistica) are transcribed by the `transcriber`
 role (`openai/gpt-4o-mini-transcribe`, about $0.003 a minute, Groq Whisper as fallback; the Claude API
 takes no audio), echoed back so you see what was understood, then handled like typed text. The audio

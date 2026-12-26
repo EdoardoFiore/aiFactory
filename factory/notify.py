@@ -43,21 +43,29 @@ CARD_EDIT_GAP = 4.0      # seconds between two edits of a run's live message
 PANEL_ACTIVE_S = 90      # the panel counts as in use this long after its last heartbeat
 FINAL = ("done", "failed", "budget_exceeded", "cancelled", "interrupted")
 
+COMMANDS = [  # (command, description for Telegram's "/" menu, usage shown by /help)
+    ("help", "comandi disponibili", "/help"),
+    ("status", "run attivi e spesa di oggi", "/status"),
+    ("runs", "ultimi run", "/runs"),
+    ("pending", "decisioni e domande in attesa", "/pending"),
+    ("approve", "approva un run in attesa", "/approve &lt;run&gt; [nota]"),
+    ("reject", "rifiuta un run in attesa", "/reject &lt;run&gt; [nota]"),
+    ("stop", "ferma un run", "/stop &lt;run&gt;"),
+    ("after", "cosa fare dopo un run: PR, unione, anteprima", "/after &lt;run&gt;"),
+    ("digest", "riepilogo delle ultime 24 ore", "/digest [ai|base]"),
+    ("new", "nuova conversazione con l'assistente", "/new"),
+    ("project", "progetto della conversazione", "/project [nome]"),
+    ("model", "modello che risponde", "/model [nome]"),
+]
 HELP = (
-    "<b>aiFactory</b>\n"
-    "/status: run attivi e spesa di oggi\n"
-    "/runs: ultimi run\n"
-    "/pending: decisioni e domande in attesa\n"
-    "/approve &lt;run&gt; [nota]: approva\n"
-    "/reject &lt;run&gt; [nota]: rifiuta\n"
-    "/stop &lt;run&gt;: ferma un run\n"
-    "/digest [ai|base]: riepilogo delle ultime 24 ore (ai = con sintesi del modello)\n"
-    "/new: nuova conversazione con l'assistente\n"
-    "/project [nome]: progetto della conversazione · /model [nome]: modello che risponde\n"
-    "Scrivi liberamente per parlare con l'assistente (stato dei lavori, verifiche, avvio di ricerche e "
-    "progettazioni: ogni azione chiede conferma).\n"
-    "&lt;run&gt; può essere la parte finale dell'id, es. 9aaa\n"
-    "Alle domande degli agenti rispondi con i pulsanti o rispondendo al messaggio."
+    "<b>aiFactory: comandi</b>\n"
+    + "\n".join(f"{usage}: {desc}" for _, desc, usage in COMMANDS)
+    + "\n\n&lt;run&gt; può essere la parte finale dell'id, es. 9aaa.\n"
+    "Scrivi liberamente per parlare con l'assistente (stato dei lavori, verifiche, operazioni git, avvio di "
+    "ricerche e progettazioni: ogni azione chiede conferma). Alle domande degli agenti rispondi con i pulsanti "
+    "o rispondendo al messaggio.\n"
+    "Dopo un run con commit, il suo messaggio ha i pulsanti per PR, unione nel principale, anteprima e scarto "
+    "del branch: spariscono quando la cosa è già fatta, anche dal pannello o da GitHub."
 )
 
 
@@ -117,6 +125,7 @@ class Messenger:
         self.assistant: Any = None
         self.followups: Any = None
         self._finals: dict[str, tuple[int, int, str]] = {}  # run → (primary chat, final message, text)
+        self._git_pending: dict[str, dict[str, Any]] = {}  # key → a git operation waiting for its confirmation
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
         self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
         self._digest_task: asyncio.Task | None = None
@@ -206,7 +215,18 @@ class Messenger:
                     self._spawn(self._close_questions(e["run_id"], e["step_id"], st, e["data"].get("via")))
                 if e.get("run_id") and kind in ("run", "step", "approval", "questions"):
                     self._spawn(self._card_event(e["run_id"], kind, st))
-                if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied", "preview"):
+                if kind == "job" and e["data"].get("job_kind") in ("git", "pr") and \
+                        e["data"].get("status") in ("done", "failed") and e["data"].get("project_id"):
+                    # a merge, PR or deletion from the panel or the assistant: the run messages of that
+                    # project lose the buttons that no longer apply
+                    for rid in list(self._finals):
+                        r = self.db.get_run(rid)
+                        if r and r.get("project_id") == e["data"]["project_id"]:
+                            if self.followups:
+                                self.followups._pr_checked.pop(rid, None)
+                            self._spawn(self._followup_card(rid))
+                if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied", "preview",
+                                                                                      "pr_state"):
                     self._spawn(self._followup_card(e["run_id"]))
                 if kind == "followup" and e["data"].get("what") == "pr_failed":
                     self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
@@ -463,7 +483,7 @@ class Messenger:
         self._card_lock.pop(rid, None)
 
     # -- Telegram: after a run (PR, detected commands) ---------------------------------
-    async def _followup_card(self, rid: str) -> None:
+    async def _followup_card(self, rid: str, force: bool = False) -> None:
         """Buttons on the run's final message: open a PR, apply commands detected on its branch.
         Edited in place as things change; a new message only if the final one is not known."""
         token = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -472,16 +492,38 @@ class Messenger:
             return
         if prefs["notify"]["skip_mock"] and self._is_mock_run(rid):
             return
-        await asyncio.sleep(0.5)  # let the run's final message go first
+        if not force:
+            await asyncio.sleep(0.5)  # let the run's final message go first
         async with self._card_lock.setdefault(f"fu:{rid}", asyncio.Lock()):
             st = await self.followups.state(rid)
             pr, det = st["pr"], st.get("detect") or {}
-            lines, row = [], []
-            if pr.get("pr"):
-                lines.append(f'🔀 PR <a href="{html.escape(pr["pr"]["url"])}">#{pr["pr"]["number"]}</a> aperta')
+            lines, rows = [], []
+            row: list[dict] = []
+            known = pr.get("pr") or {}
+            if known:
+                link = f'<a href="{html.escape(known.get("url") or "")}">#{known.get("number")}</a>'
+                if known.get("merged"):
+                    lines.append(f"🔀 PR {link} unita")
+                elif known.get("state") == "closed":
+                    lines.append(f"🔀 PR {link} chiusa senza merge")
+                else:
+                    lines.append(f"🔀 PR {link} aperta" + (" (bozza)" if known.get("draft") else ""))
+                    rows.append([{"text": "✅ Unisci la PR", "callback_data": f"fu:mpr:{rid}"},
+                                 {"text": "🔄 Aggiorna", "callback_data": f"fu:ref:{rid}"}])
             elif pr.get("available"):
                 lines.append(f"🔀 {pr['commits']} commit su <code>{html.escape(pr['branch'])}</code>: pronta per una PR")
-                row.append({"text": "🔀 Apri PR", "callback_data": f"fu:pr:{rid}"})
+                rows.append([{"text": "🔀 Apri PR", "callback_data": f"fu:pr:{rid}"},
+                             {"text": "📝 PR in bozza", "callback_data": f"fu:prd:{rid}"}])
+                rows.append([{"text": "⤵ Unisci in locale", "callback_data": f"fu:ml:{rid}"},
+                             {"text": "⤵ Unisci e pubblica", "callback_data": f"fu:mlp:{rid}"}])
+                rows.append([{"text": "📄 Descrizione", "callback_data": f"fu:body:{rid}"},
+                             {"text": "🗑 Scarta il branch", "callback_data": f"fu:del:{rid}"}])
+            elif pr.get("merged_into"):
+                lines.append(f"✓ Branch già unito in <code>{html.escape(pr['merged_into'])}</code>")
+            ci = st.get("ci") or {}
+            if ci.get("state") in ("success", "failure"):
+                lines.append(("✓ CI passata" if ci["state"] == "success" else "✕ CI fallita") +
+                             f" su <code>{html.escape(str(ci.get('branch') or ''))}</code>")
             sug = det.get("suggestions") or {}
             if sug and not det.get("applied"):
                 lines.append("⚙ Comandi rilevati dal branch: " + ", ".join(
@@ -499,18 +541,20 @@ class Messenger:
                 lines.append(f"▶ Anteprima non riuscita: {html.escape(str(prev.get('error'))[:200])}")
             if plan.get("available") and prev.get("status") != "ready":
                 row.append({"text": "▶ Anteprima", "callback_data": f"fu:prev:{rid}"})
-            if not lines and not row:
+            if row:
+                rows.append(row[:1])
+                if row[1:]:
+                    rows.append(row[1:])
+            if not lines and not rows:
                 return
             extra = "\n\n" + "\n".join(lines)
-            if not lines:
-                lines.append("Dopo il run:")
-            markup = {"inline_keyboard": [row[:1], row[1:]] if len(row) > 2 else [row]} if row else {"inline_keyboard": []}
+            markup = {"inline_keyboard": rows}
             final = self._finals.get(rid)
             if final:
                 chat_id, mid, text = final
                 await self._tg(token, "editMessageText", chat_id=chat_id, message_id=mid, parse_mode="HTML",
                                text=(text + extra)[:4000], disable_web_page_preview=True, reply_markup=markup)
-            elif row:
+            elif rows or force:
                 label, _ = self._run_label(rid)
                 chat_id = prefs["telegram"]["chats"][0]["id"]
                 text = f"<b>Dopo il run</b> {html.escape(label)}"
@@ -547,14 +591,31 @@ class Messenger:
             text = f"✕ CI ancora fallita su <code>{br}</code>: tentativi automatici esauriti, serve una tua decisione."
         await self._reply(token, chats[0]["id"], text)
 
-    async def _followup_callback(self, data: str) -> str:
+    async def _followup_callback(self, token: str, chat_id: int, data: str) -> str:
         _, what, rid = (data.split(":", 2) + ["", ""])[:3]
-        if not self.followups or not self.db.get_run(rid):
+        run = self.db.get_run(rid)
+        if not self.followups or not run:
             return "Run non trovato"
         try:
-            if what == "pr":
-                self.followups.open_pr(rid)
-                return "PR in preparazione…"
+            if what == "ref":
+                self.followups._pr_checked.pop(rid, None)
+                self._spawn(self._followup_card(rid, force=True))
+                return "Stato aggiornato"
+            if what in ("pr", "prd", "ml", "mlp", "del", "body"):
+                info = await self.followups.pr_info(rid)
+                if not info.get("available"):
+                    # the button is stale (PR opened or branch merged elsewhere): show the current state
+                    self._spawn(self._followup_card(rid, force=True))
+                    return (info.get("reason") or "non più disponibile")[:180]
+                if what == "body":
+                    await self._reply(token, chat_id, f"<b>{html.escape(info['title'])}</b>\n\n"
+                                      + html.escape(info.get("body") or "")[:3500])
+                    return "Descrizione inviata"
+                if what in ("pr", "prd"):
+                    self.followups.open_pr(rid, draft=what == "prd")
+                    return "PR in preparazione…" + (" (bozza)" if what == "prd" else "")
+            if what in ("ml", "mlp", "del", "mpr"):
+                return await self._git_ask(token, chat_id, rid, run, what)
             if what == "prev":
                 await self.followups.start_preview(rid)
                 return "Anteprima in avvio: il link arriva qui"
@@ -564,6 +625,58 @@ class Messenger:
         except (ValueError, RuntimeError) as e:
             return str(e)[:180]
         return "?"
+
+    async def _git_ask(self, token: str, chat_id: int, rid: str, run: dict, what: str) -> str:
+        """A git operation on the run's branch: the plan first (what it will do, warnings), then a confirmation."""
+        from . import gitops
+        proj = self.db.get_project(run.get("project_id") or "")
+        if not proj:
+            return "Progetto non trovato"
+        if what == "mpr":
+            from .followups import load as followup_state
+            known = followup_state(rid).get("pr") or {}
+            op, args = "merge_pr", {"number": known.get("number"), "branch": run["branch"]}
+        elif what == "del":
+            op, args = "delete_branch", {"branch": run["branch"], "remote": True}
+        else:
+            op, args = "merge_local", {"branch": run["branch"], "push": what == "mlp"}
+        plan = await gitops.plan(self.db, proj, op, args)
+        if plan.get("blocked"):
+            await self._reply(token, chat_id, f"⛔ {html.escape(plan['title'])}: {html.escape(plan['blocked'])}")
+            return "Non si può fare ora"
+        key = secrets.token_hex(4)
+        self._git_pending[key] = {"rid": rid, "project_id": proj["id"], "op": op, "args": plan["args"],
+                                  "title": plan["title"], "until": time.time() + 900}
+        for k in [k for k, v in self._git_pending.items() if v["until"] < time.time()]:
+            self._git_pending.pop(k, None)
+        text = (f"<b>{html.escape(plan['title'])}</b> · {html.escape(proj['name'])}\n"
+                + "\n".join(f"• {html.escape(x)}" for x in plan["steps"])
+                + "".join(f"\n⚠ {html.escape(w)}" for w in plan["warnings"]))
+        await self._reply(token, chat_id, text, {"inline_keyboard": [[
+            {"text": "✅ Conferma", "callback_data": f"gk:{key}:y"}, {"text": "✖ Annulla", "callback_data": f"gk:{key}:n"}]]})
+        return "Controlla e conferma"
+
+    async def _git_confirm(self, token: str, chat_id: int, message_id: int | None, data: str, who: str) -> str:
+        from . import gitops
+        _, key, yes = (data.split(":", 2) + ["", ""])[:3]
+        p = self._git_pending.pop(key, None)
+        if not p or p["until"] < time.time():
+            return "Richiesta scaduta: ripeti dal messaggio del run"
+        proj = self.db.get_project(p["project_id"])
+        if yes != "y" or not proj:
+            note = "✖ annullato"
+        else:
+            try:
+                job = gitops.start_job(self.followups.jobs, self.db, proj, p["op"], p["args"], p["title"],
+                                       origin=f" (Telegram {who})")
+                note = f"▶ avviato (attività {job['id'][-6:]}): l'esito arriva nel messaggio del run"
+            except (ValueError, RuntimeError) as e:
+                note = f"⚠ {e}"
+        if message_id:
+            await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+                           reply_markup={"inline_keyboard": []})
+        await self._reply(token, chat_id, html.escape(note))
+        return note[:180]
 
     # -- Telegram: interview questions -------------------------------------------------
     def _asking_for(self, rid: str, sid: str) -> Asking | None:
@@ -939,6 +1052,8 @@ class Messenger:
         me = await self._tg(token, "getMe")
         if me.get("ok"):
             self.tg_username = me["result"].get("username")
+            # the "/" menu of the chat: the same list as /help
+            await self._tg(token, "setMyCommands", commands=[{"command": c, "description": d} for c, d, _ in COMMANDS])
         else:
             self.tg_error = me.get("description") or "token non valido"
         offset: int | None = None
@@ -976,7 +1091,10 @@ class Messenger:
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
             if chat_id is not None and self._authorized(chat_id) and data.startswith("fu:"):
-                answer = await self._followup_callback(data)
+                answer = await self._followup_callback(token, chat_id, data)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("gk:"):
+                who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
+                answer = await self._git_confirm(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("as:"):
                 answer = await self._asst_callback(token, data)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
@@ -1111,6 +1229,15 @@ class Messenger:
         elif cmd == "/digest":
             want = rest.lower() in ("ai", "sintesi") or bool((AS.load_prefs()["telegram"].get("digest") or {}).get("summary"))
             await self._reply(token, chat_id, await self._digest_full(want and rest.lower() != "base"))
+        elif cmd == "/after":
+            rid = self._find_run(rest)
+            if not rid:
+                await self._reply(token, chat_id, "Run non trovato. Usa /runs e poi /after con la parte finale dell'id.")
+                return
+            self._finals.pop(rid, None)  # a new message at the bottom of the chat
+            await self._followup_card(rid, force=True)
+            if rid not in self._finals:
+                await self._reply(token, chat_id, "Per questo run non c'è niente da fare: nessun commit sul suo branch.")
         elif cmd == "/stop":
             rid = self._find_run(rest)
             ok = bool(rid) and self.runner.cancel(rid)
