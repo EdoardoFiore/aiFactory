@@ -41,6 +41,8 @@ agent_defaults:
   max_http_output_chars: 12000       # response body shown to the model per third-party API call
   command_timeout_s: 300
   context_soft_limit_chars: 400000   # older tool outputs are elided past this size
+  prompt_budget_tokens: 40000       # a step's prompt size: `trunc` limits are a floor, room up to this goes to
+                                    # the inputs they cut (per step: context_tokens; per role in models.yaml)
 
 loops:
   max_rounds: 3

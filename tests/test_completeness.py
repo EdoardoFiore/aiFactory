@@ -56,7 +56,7 @@ def test_prompt_cuts_are_reported():
     class Ctx:
         run_id = "t"
         bus = _Bus()
-    step = {"prompt_text": "{{ big | trunc(10) }} {{ small | trunc(100) }}"}
+    step = {"prompt_text": "{{ big | trunc(10) }} {{ small | trunc(100) }}", "context_tokens": 3}  # no room
     text = user_prompt(step, {"big": "x" * 50, "small": "ok"}, Ctx, "s1")
     assert "40 chars truncated" in text
     (kind, sid, data), = Ctx.bus.events
@@ -241,3 +241,25 @@ async def test_skimmed_key_files_are_read_in_full(sample_repo):
     assert all(len(g["text"]) <= 60000 + 200 for g in mine)
     steps = {s["step_id"]: s["status"] for s in db.list_steps(rid)}
     assert any(k.startswith("deep_reads[") and v == "done" for k, v in steps.items())
+
+
+def test_prompt_budget_lifts_cuts_when_there_is_room():
+    from factory.templating import budgeted, fit, render, track_cuts
+    tpl = "A: {{ a | trunc(10) }}\nB: {{ b | trunc(10) }}\nC: {{ c | trunc(100) }}"
+    vals = {"a": "x" * 50, "b": "y" * 15, "c": "short"}
+    with track_cuts() as cuts:
+        with budgeted() as held:
+            text = render(tpl, vals)
+        out, extra = fit(text, held, 10_000)
+    assert "x" * 50 in out and "y" * 15 in out and not cuts and extra == 45
+    with track_cuts() as cuts:  # a tight budget: the limits still hold, the room left goes by limit share
+        with budgeted() as held:
+            text = render(tpl, vals)
+        out, extra = fit(text, held, len("A: \nB: \nC: short") + 30)
+    assert out.count("x") >= 10 and out.count("y") >= 10 and len(cuts) >= 1
+    with track_cuts() as cuts:  # no room at all: exactly the old limits
+        with budgeted() as held:
+            text = render(tpl, vals)
+        out, extra = fit(text, held, 0)
+    assert extra == 0 and [c[0] for c in cuts] == [10, 10]
+    assert render(tpl, vals).count("x") == 10  # outside a budgeted render nothing changes

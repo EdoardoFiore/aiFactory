@@ -289,3 +289,29 @@ async def test_quick_change_commits_on_its_branch(sample_repo):
 def test_quick_uses_web_and_sandbox():
     u = {p["name"]: p["uses"] for p in list_pipelines()}["quick"]
     assert u["writes_code"] is True and u["web"] == "optional" and u["sandbox"] is True
+
+
+def test_every_pipeline_passes_the_static_checks():
+    from factory.pipelint import check_all
+    bad = {n: ps for n, ps in check_all().items() if ps}
+    assert not bad, bad
+
+
+def test_static_checks_catch_what_would_fail_mid_run():
+    from factory.pipelint import problems
+    d = {"inputs": [{"name": "request"}], "steps": [
+        {"id": "a", "type": "llm", "role": "nope", "prompt": "missing/file.md", "when": "inputs.reqest and"},
+        {"id": "b", "type": "builtin", "fn": "no_such_fn", "continue_on_eror": True},
+        {"id": "c", "type": "agent", "role": "builder", "prompt_text": "{{ inputs.request }}", "schema": "nope.json"},
+        {"id": "d", "type": "map", "items": "=[1]", "vars": {"marker": "=== LITERAL ==="},
+         "step": {"id": "e", "type": "human", "scope": "sometimes", "message": "ok"}},
+        {"id": "f", "type": "llm", "role": "builder", "prompt_text": "x", "vars": {"m": "=== not literal ==="}},
+    ]}
+    msgs = {(p["level"], p["message"].split(" (")[0].split(":")[0]) for p in problems(d, "t")}
+    text = " | ".join(p["message"] for p in problems(d, "t"))
+    for bit in ("role «nope»", "prompts/missing/file.md does not exist", "when", "builtin fn «no_such_fn»",
+                "unknown key «continue_on_eror»", "schema file prompts/nope.json", "scope must be",
+                "vars.m", "inputs.reqest"):
+        assert bit in text, (bit, text)
+    assert "marker" not in text  # a map's vars are literal
+    assert msgs

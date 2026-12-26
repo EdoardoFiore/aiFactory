@@ -24,7 +24,7 @@ from .db import DB
 from .events import EventBus
 from .llm import LLM, parse_json, schema_instruction, validate
 from .skills import SkillRegistry
-from .templating import evaluate, render, render_file, render_value, track_cuts
+from .templating import budgeted, evaluate, fit, render, render_file, render_value, track_cuts
 
 if TYPE_CHECKING:
     from .runner import Runner
@@ -64,7 +64,12 @@ def list_pipelines() -> list[dict[str, Any]]:
         except Exception as e:  # surface broken files in the UI
             out.append({"name": p.stem, "title": p.stem, "error": str(e)})
             continue
+        from .pipelint import problems
+        probs = problems(d, p.stem)
+        errs = [x for x in probs if x["level"] == "error"]
         out.append({"name": p.stem, "title": d.get("title", p.stem), "description": d.get("description", ""),
+                    "problems": probs,
+                    **({"error": "; ".join(f"{x['where']}: {x['message']}" for x in errs[:3])} if errs else {}),
                     "category": d.get("category") or "", "use_when": " ".join(str(d.get("use_when") or "").split()),
                     "produces": " ".join(str(d.get("produces") or "").split()),
                     "inputs": d.get("inputs", []), "workspace": d.get("workspace", "read"),
@@ -207,6 +212,10 @@ def load_pipeline(name: str) -> dict[str, Any]:
     d = load_yaml(path)
     d.setdefault("name", name)
     _check_steps(d.get("steps", []), name)
+    from .pipelint import problems
+    errors = [p for p in problems(d, name) if p["level"] == "error"]
+    if errors:  # before any run spends on it
+        raise ValueError(f"pipeline {name} is not valid: " + "; ".join(f"{p['where']}: {p['message']}" for p in errors[:5]))
     return d
 
 
@@ -568,10 +577,33 @@ def output_style(ctx: RunContext, step: dict, tc: dict) -> str:
     return s if s in OUTPUT_STYLES else "terse"
 
 
+CHARS_PER_TOKEN = 4  # rough, for sizing prompts in characters
+
+
+def prompt_budget(step: dict, ctx: "RunContext | None") -> int:
+    """The prompt size a step may reach, in characters: the step's `context_tokens`, else its role's, else
+    agent_defaults.prompt_budget_tokens in limits.yaml (default 40000 tokens)."""
+    tokens = step.get("context_tokens")
+    if not tokens and ctx is not None:
+        try:
+            tokens = role_config(_role(step, ctx.tctx({})) or "").get("context_tokens")
+        except Exception:  # noqa: BLE001 - unknown or templated role: the default applies
+            tokens = None
+    if not tokens:
+        tokens = (limits_config().get("agent_defaults") or {}).get("prompt_budget_tokens", 40000)
+    return int(tokens) * CHARS_PER_TOKEN
+
+
 def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None) -> str:
     """Render the step's prompt. Any `trunc` that cuts input is reported as a run warning."""
+    budget = prompt_budget(step, ctx)
     with track_cuts() as cuts:
-        text = render_file(step["prompt"], tc) if step.get("prompt") else render(step.get("prompt_text", ""), tc)
+        with budgeted() as held:
+            text = render_file(step["prompt"], tc) if step.get("prompt") else render(step.get("prompt_text", ""), tc)
+        text, extra = fit(text, held, budget)
+    if extra and ctx is not None:
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"prompt: {extra} characters kept beyond the trunc limits "
+                        f"(budget {budget // CHARS_PER_TOKEN} tokens)")
     if cuts and ctx is not None:
         lost = sum(c[1] for c in cuts)
         ctx.bus.publish(ctx.run_id, "warning", sid,

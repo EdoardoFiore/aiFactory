@@ -51,14 +51,65 @@ def track_cuts():
         _CUTS.reset(tok)
 
 
-def f_trunc(v: Any, n: int = 20000) -> str:
-    s = "" if isinstance(v, Undefined) or v is None else str(v)
-    if len(s) <= n:
-        return s
+# Inside `budgeted`, `trunc` does not cut while rendering: it leaves a placeholder and the whole text, and the
+# rendered prompt is then fitted to a size budget (fit). Its limit becomes a floor, not a ceiling.
+_HELD: contextvars.ContextVar[list[tuple[str, int]] | None] = contextvars.ContextVar("trunc_held", default=None)
+_MARK = "\x00TRUNC{}\x00"
+_MARK_RX = re.compile("\x00TRUNC(\\d+)\x00")
+
+
+@contextlib.contextmanager
+def budgeted():
+    held: list[tuple[str, int]] = []
+    tok = _HELD.set(held)
+    try:
+        yield held
+    finally:
+        _HELD.reset(tok)
+
+
+def _cut(s: str, n: int) -> str:
     cuts = _CUTS.get()
     if cuts is not None:
         cuts.append((n, len(s) - n))
     return s[:n] + f"\n… [{len(s) - n} chars truncated]"
+
+
+def f_trunc(v: Any, n: int = 20000) -> str:
+    s = "" if isinstance(v, Undefined) or v is None else str(v)
+    if len(s) <= n:
+        return s
+    held = _HELD.get()
+    if held is not None:
+        held.append((s, int(n)))
+        return _MARK.format(len(held) - 1)
+    return _cut(s, n)
+
+
+def fit(text: str, held: list[tuple[str, int]], budget: int) -> tuple[str, int]:
+    """Replace the placeholders of a budgeted render so the prompt stays within `budget` characters.
+
+    Every held text gets at least its own trunc limit (as before); the room the rest of the prompt leaves
+    goes to the texts that were cut, in proportion to their limits, never more than their length. Returns
+    the prompt and how many characters were kept beyond the trunc limits."""
+    if not held:
+        return text, 0
+    fixed = len(_MARK_RX.sub("", text))
+    caps = [min(len(s), n) for s, n in held]
+    room = budget - fixed - sum(caps)
+    want = [i for i, (s, _) in enumerate(held) if len(s) > caps[i]]
+    while room > 0 and want:
+        weight = sum(held[i][1] for i in want)
+        give = {i: max(1, room * held[i][1] // weight) for i in want}
+        for i in want:
+            extra = min(give[i], len(held[i][0]) - caps[i], room)
+            caps[i] += extra
+            room -= extra
+        want = [i for i in want if len(held[i][0]) > caps[i]]
+    extra = sum(c - min(len(s), n) for c, (s, n) in zip(caps, held))
+    out = _MARK_RX.sub(lambda m: (lambda s, c: s if len(s) <= c else _cut(s, c))(held[int(m.group(1))][0],
+                                                                             caps[int(m.group(1))]), text)
+    return out, extra
 
 
 def f_stem(v: Any) -> str:

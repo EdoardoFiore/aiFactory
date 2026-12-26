@@ -57,7 +57,7 @@ steps:
             when: "a.sec_packet.code == 0"
             no_brief: true
             system_text: "You are a read-only security reviewer following a review packet."
-            vars: {packet: "{{ run_dir }}/sec/review-packet.md", marker: "=== CHANGE DATA ===",
+            vars: {packet: "{{ run_dir }}/sec/review-packet.md", marker: "='=== CHANGE DATA ==='",
                    search: "=inputs.web and web_ok"}
             tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
             read_roots: ["{{ run_dir }}/sec"]

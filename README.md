@@ -713,9 +713,15 @@ No step keeps half a result, and no input is cut silently:
   maximum fails the step (`OutputTruncated`) instead of being saved. Each retry is a run warning.
 - **Context.** Before each call the prompt is measured: a model whose context cannot hold it is skipped
   for the next fallback, and if none can, the step fails (`PromptTooLarge`) rather than sending part of it.
-- **Input.** Onboarding passes its evidence (module summaries, docs, PROJECT.md) whole. Where a prompt
-  still uses `trunc` (previews such as test logs), every cut is reported as a run warning with the
-  number of characters left out.
+- **Input.** Onboarding passes its evidence (module summaries, docs, PROJECT.md) whole. A prompt's
+  `trunc` limits are a floor, not a ceiling: the step has a size budget (`context_tokens` on the step or
+  its role, else `agent_defaults.prompt_budget_tokens`, 40000), the prompt is rendered whole, and the
+  room the rest of it leaves goes to the inputs `trunc` would cut, in proportion to their limits. Only
+  what still does not fit is cut, and every cut is a run warning with the characters left out.
+- **Checked before running.** A pipeline is checked when it loads: prompt and schema files exist (schemas
+  are valid JSON), roles are defined in `config/models.yaml`, builtins exist, expressions parse, every
+  `inputs.x` it uses is declared, step keys are known (a typo such as `continue_on_eror` is flagged).
+  Errors stop it from starting and show in the pipeline list; warnings are shown only.
 - **Repair, once.** A reply a model could not make valid in two tries (JSON that does not match the
   step's schema) goes once to a stronger model (`repair` in `config/models.yaml`: Haiku, DeepSeek and
   Gemini Flash → Sonnet; Sonnet and Gemini Pro → Opus) with the task, the broken reply and the error, only
