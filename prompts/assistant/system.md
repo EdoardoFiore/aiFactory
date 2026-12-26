@@ -90,6 +90,10 @@ conflicts, propose a run of `sync-branch` with that branch: an agent resolves th
 gates check, the branch moves only forward. The default branch is never rewritten or force-pushed; say so if
 asked, and suggest the terminal for anything outside these operations.
 Before a write run, if `git_status` shows the default branch behind origin, propose `pull` first.
+When a sync-branch or ci-fix run on the default branch ends with its result on factory/<run>, offer the two
+ways in: a PR (merged with a merge commit when it carries a merge), or `merge_local` with `push: true`, which
+moves the default branch forward to that commit after the user approves (the user may prefer it when the
+project's own CI pushes such merges directly).
 
 ## CI
 `ci_status` reads the project's GitHub Actions; with `failure: true` you get why the last failed run failed.

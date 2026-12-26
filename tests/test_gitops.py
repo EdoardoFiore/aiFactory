@@ -208,3 +208,17 @@ async def test_sync_branch_on_the_default_branch_keeps_it_for_a_pr(env, monkeypa
     assert len(sh(repo, "rev-list", "--parents", "-1", br).split()) == 3  # a merge commit, for a PR
     report = (C.DATA_DIR / "runs" / rid / "REPORT.md").read_text()
     assert "merge commit" in report
+
+
+
+async def test_merge_local_fast_forwards_a_branch_that_contains_main(env):
+    db, p, repo, other = env
+    sh(repo, "checkout", "-q", "-b", "factory/m1")
+    commit(repo, "x.py", "x\n", "work")
+    sh(repo, "checkout", "-q", "main")
+    pl = await GO.plan(db, p, "merge_local", {"branch": "factory/m1", "push": True})
+    assert pl["args"]["ff"] and "fast-forward" in pl["steps"][0] and "push" in pl["steps"][-1]
+    r = await GO.execute(db, p, "merge_local", {"branch": "factory/m1", "push": True})
+    assert sh(repo, "rev-parse", "main") == sh(repo, "rev-parse", "factory/m1") and r["pushed"]
+    assert sh(other, "ls-remote", "origin", "main").split()[0] == sh(repo, "rev-parse", "main")
+    assert (repo / "x.py").exists()  # main checked out: the working copy moved too

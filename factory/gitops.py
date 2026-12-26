@@ -203,8 +203,10 @@ async def plan(db: Any, project: dict[str, Any], op: str, args: dict[str, Any]) 
                     steps.append(f"push di {b} su origin")
         elif op == "merge_local":
             st = await status(project)
-            steps = [f"git merge --no-ff {b} in {default}" + (" (nella tua copia, dove è attivo)" if st["current"] == default
-                                                             else " (in una copia di lavoro temporanea)")]
+            where = " (nella tua copia, dove è attivo)" if st["current"] == default else ""
+            a["ff"] = (await _rc(repo, "merge-base", "--is-ancestor", default, b))[0] == 0
+            steps = [f"avanza {default} fino a {b} (fast-forward: nessun commit nuovo, {ahead} commit){where}"
+                     if a["ff"] else f"git merge --no-ff {b} in {default}" + (where or " (in una copia di lavoro temporanea)")]
             warn.append("unisce senza pull request: niente revisione su GitHub. Preferisci «Apri PR» se lavori con altri")
             if st["current"] == default and st["dirty"]:
                 blocked = f"{st['dirty']} file modificati nella tua copia di {default}: committali o mettili da parte prima"
@@ -592,7 +594,17 @@ async def _merge_local(repo: Path, url: str, env: dict[str, str] | None, default
     b = a["branch"]
     co = await _checked_out(repo)
     msg = f"Merge branch '{b}' into {default}"
-    if default in co:
+    if a.get("ff") and (await _rc(repo, "merge-base", "--is-ancestor", default, b))[0] == 0:
+        # the branch already contains the default branch (e.g. a merge made by sync-branch): just move forward
+        if default in co:
+            code, out = await _rc(Path(co[default]), "merge", "--ff-only", b)
+            if code:
+                raise GitOpError("avanzamento fermato da git (modifiche locali sugli stessi file?): " + out[-300:])
+        else:
+            async with W.repo_lock(repo):
+                await _g(repo, "update-ref", f"refs/heads/{default}", (await _g(repo, "rev-parse", b)).strip(),
+                         (await _g(repo, "rev-parse", default)).strip(), check=True)
+    elif default in co:
         ws = Path(co[default])
         if (await _g(ws, "status", "--porcelain", "--untracked-files=no")).strip():
             raise GitOpError(f"file modificati nella copia di {default}: committali o mettili da parte prima")
@@ -627,9 +639,10 @@ def start_job(jobs: Any, db: Any, proj: dict[str, Any], op: str, args: dict[str,
         try:
             res = await execute(db, proj, op, args, log=job.log)
             pushed = (op in ("publish", "pr") or res.get("pushed")) and (args.get("branch") or res.get("branch"))
-            if pushed and op != "merge_local":
+            if pushed:
                 from .ci import after_push
-                if await after_push(proj, str(args.get("branch") or res.get("branch"))):
+                target = res.get("into") if op == "merge_local" else str(args.get("branch") or res.get("branch"))
+                if await after_push(proj, target):
                     job.log("controllo della CI su GitHub avviato")
             return res
         except GitOpError as e:
