@@ -699,6 +699,16 @@ async def plan_answer(pid: str, body: PlanAnswerIn) -> dict:
         raise HTTPException(409, str(e))
 
 
+@app.post("/api/plans/{pid}/steps/{sid}/retry")
+async def plan_step_retry(pid: str, sid: str) -> dict:
+    try:
+        return await S.plans.retry_step(pid, sid, " dal pannello")
+    except KeyError:
+        raise HTTPException(404, "piano non trovato")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.post("/api/plans/{pid}/steps/{sid}")
 async def plan_step(pid: str, sid: str, body: PlanStepIn) -> dict:
     try:

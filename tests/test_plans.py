@@ -217,4 +217,22 @@ async def test_telegram_shows_plans_and_its_buttons_act(env, tg, monkeypatch):  
     assert plans.get(plan["id"])["status"] == "cancelled"
 
 
+async def test_a_finished_step_can_be_run_again(env):
+    db, bus, runner, jobs, plans, pid = env
+    plan = plans.create(_spec(pid), "test")
+    p = await _until(plans, plan["id"], lambda p: p["steps"][0]["status"] == "done")
+    await plans.control(plan["id"], "pause", " test")
+    first = p["steps"][0]["run_id"]
+    p = await _until(plans, plan["id"], lambda p: p["steps"][1]["status"] in ("pending", "running", "done"))
+    if p["steps"][1]["status"] == "running":
+        await _until(plans, plan["id"], lambda p: p["steps"][1]["status"] == "done")
+    p = await plans.retry_step(plan["id"], "a", " test")
+    assert p["steps"][0]["status"] == "pending" and p["steps"][0]["previous_runs"] == [first]
+    assert p["steps"][1]["status"] == "pending"  # what came after waits for the new run
+    await plans.control(plan["id"], "resume", " test")
+    p = await _until(plans, plan["id"], lambda p: p["status"] in PL.PLAN_END)
+    assert p["status"] == "done" and p["steps"][0]["run_id"] != first
+    assert p["spent"] >= db.get_run(first)["cost_usd"]  # the first run still counts
+
+
 from tests.test_telegram import tg  # noqa: E402,F401 - fixture

@@ -207,6 +207,20 @@ function PlanDetail(props: {
                   {s.note ? ` · ${s.note}` : ""}
                   {s.why ? ` · ${s.why}` : ""}
                 </div>
+                {live && ["done", "failed", "skipped", "cancelled"].includes(s.status) && (
+                  <div className="form-row">
+                    <button
+                      className="btn btn--small"
+                      title="Un nuovo run dello stesso passo (es. dopo aver sistemato la sandbox); i passi dopo aspettano il nuovo run"
+                      onClick={() => {
+                        if (window.confirm(`Rifare «${s.title}» con un nuovo run? I passi che ne dipendono ripartono dopo.`))
+                          act(api.planRetry(p.id, s.id), "Passo da rifare");
+                      }}
+                    >
+                      ↻ Riprova
+                    </button>
+                  </div>
+                )}
                 {s.status === "proposed" && (
                   <div className="form-row">
                     <button className="btn btn--small btn--ok" onClick={() => act(api.planStep(p.id, s.id, true), "Passo approvato")}>

@@ -288,6 +288,45 @@ class Plans:
         self._poke(pid)
         return plan
 
+    async def retry_step(self, pid: str, step_id: str, who: str = "") -> dict[str, Any]:
+        """Run a finished step again (a new run of the same pipeline and inputs), e.g. after fixing the
+        sandbox or the project settings: the steps after it wait for the new run."""
+        async with self._lock(pid):
+            plan = load(pid)
+            if plan["status"] in PLAN_END:
+                raise ValueError("il piano è già concluso")
+            s = next((x for x in plan["steps"] if x["id"] == step_id), None)
+            if not s or s["status"] not in ("done", "failed", "skipped", "cancelled"):
+                raise ValueError("si può riprovare solo un passo concluso")
+            later = self._after(plan, step_id)
+            if any(x["status"] in ("running", "waiting") for x in plan["steps"] if x["id"] in later):
+                raise ValueError("un passo che dipende da questo è in corso: fermalo prima")
+            if s.get("run_id"):
+                s.setdefault("previous_runs", []).append(s["run_id"])
+            s.update(status="pending", run_id=None, cost=0.0, note="", started_at=None, finished_at=None)
+            for x in plan["steps"]:
+                if x["id"] in later and x["status"] in ("skipped", "done", "failed"):
+                    if x.get("run_id"):
+                        x.setdefault("previous_runs", []).append(x["run_id"])
+                    x.update(status="pending", run_id=None, cost=0.0, note="")
+            self._log(plan, "retry", f"Passo «{s['title']}» da rifare{who}" +
+                      (f" (e {len(later)} passi dopo)" if later else ""), step_id=step_id)
+            save(plan)
+        self._publish(plan, "step")
+        self._poke(pid)
+        return plan
+
+    @staticmethod
+    def _after(plan: dict[str, Any], sid: str) -> set[str]:
+        out, grew = set(), True
+        while grew:
+            grew = False
+            for x in plan["steps"]:
+                if x["id"] not in out and (set(x["depends_on"]) & (out | {sid})):
+                    out.add(x["id"])
+                    grew = True
+        return out
+
     # -- supervision ----------------------------------------------------------------------------------
     def start(self) -> None:
         """At server start: resume the plans, and listen for failed CI on their branches."""
@@ -378,7 +417,8 @@ class Plans:
                 pass
 
     def _spent(self, plan: dict[str, Any]) -> float:
-        runs = sum(float((self.db.get_run(s["run_id"]) or {}).get("cost_usd") or 0) for s in plan["steps"] if s.get("run_id"))
+        ids = [r for s in plan["steps"] for r in ([s["run_id"]] if s.get("run_id") else []) + list(s.get("previous_runs") or [])]
+        runs = sum(float((self.db.get_run(r) or {}).get("cost_usd") or 0) for r in ids)
         own = float((self.db.one("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE run_id=?",
                                  (f"plan-{plan['id']}",)) or {}).get("s") or 0)
         return round(runs + own, 4)
@@ -488,7 +528,7 @@ class Plans:
         return started
 
     def _limit_reached(self, plan: dict[str, Any]) -> str | None:
-        runs = sum(1 for s in plan["steps"] if s.get("run_id"))
+        runs = sum((1 if s.get("run_id") else 0) + len(s.get("previous_runs") or []) for s in plan["steps"])
         if plan["spent"] >= plan["max_usd"] - 0.05:
             return f"spesa massima raggiunta (${plan['spent']:.2f} di ${plan['max_usd']:.2f})"
         if runs >= plan["max_runs"]:

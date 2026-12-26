@@ -561,6 +561,7 @@ export const api = {
   plan: (id: string) => req<Plan>("GET", `/api/plans/${id}`),
   planControl: (id: string, action: "pause" | "resume" | "stop") => req<Plan>("POST", `/api/plans/${id}/control`, { action }),
   planAnswer: (id: string, text: string) => req<Plan>("POST", `/api/plans/${id}/answer`, { text }),
+  planRetry: (id: string, step: string) => req<Plan>("POST", `/api/plans/${id}/steps/${step}/retry`),
   planStep: (id: string, step: string, approve: boolean) => req<Plan>("POST", `/api/plans/${id}/steps/${step}`, { approve }),
   followups: (id: string) => req<Followups>("GET", `/api/runs/${id}/followups`),
   openPr: (id: string, draft: boolean) => req<Job>("POST", `/api/runs/${id}/pr`, { draft }),
