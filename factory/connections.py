@@ -448,6 +448,8 @@ def redact(text: str, secret_values: list[str], pii: bool) -> str:
     for v in secret_values:
         text = text.replace(v, "[secret]")
     text = JWT_RX.sub("[token]", text)
+    from .secretscan import mask
+    text = mask(text)  # credentials the service sent back that are not the connection's own
     if pii:
         text = EMAIL_RX.sub(lambda m: "user@" + m.group(0).rsplit("@", 1)[1] if "@" in m.group(0) else "[email]",
                             text)

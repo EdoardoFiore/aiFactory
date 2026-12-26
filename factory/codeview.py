@@ -40,7 +40,8 @@ def _path(p: str | None) -> str:
 
 
 def mask(text: str) -> str:
-    return SECRET_LINE.sub(lambda m: m.group(0)[:6] + "…[masked]", text)
+    from .secretscan import mask as scan_mask
+    return SECRET_LINE.sub(lambda m: m.group(0)[:6] + "…[masked]", scan_mask(text))
 
 
 async def tree(repo: Path, path: str = "", ref: str | None = None, limit: int = 400) -> dict[str, Any]:

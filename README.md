@@ -30,7 +30,7 @@ cd web && npm install && npm run build && cd ..
 ```
 
 Requirements: git, Node 20+ (the skill scripts), Docker (sandbox for agent commands and gates),
-and optionally `gitleaks`, `osv-scanner`, `semgrep` and `rg`.
+and optionally `gitleaks` (a second secret check after the built-in one), `osv-scanner`, `semgrep` and `rg`.
 
 ## Trying it at no cost
 
@@ -274,6 +274,14 @@ Two checks, the same commands:
 - **Locally, before the commit.** The gates of every run (`typecheck_command`, `lint_command`,
   `test_command`, `build_command`) run in the Docker sandbox without network. **Prepara sandbox** runs
   the test and the build too.
+  - **Secrets**, built in (`factory/secretscan.py`): the lines a run adds are checked for credentials
+    (tokens of known services, JWT, bearer tokens, private key blocks, URLs with a password, values
+    given to names like `*_TOKEN`, `password`, `apiKey` that mix letters and digits). A finding fails
+    the gate with file, line and kind, never the value; placeholders (`your-token-here`, `${API_TOKEN}`,
+    `…EXAMPLE`), public and foreign keys, regexes and, in tests, generic fixtures are not findings.
+    The same rules mask what the model sees of code, CI logs and connection answers. `gitleaks`, when
+    installed, runs as well. The rules are adapted from reverse-api-engineer (MIT, see
+    THIRD_PARTY_NOTICES.md).
   - The build is the one the CI runs (deploy, publish and release steps are never taken). It can fail where
     the other checks pass: another tsconfig, code generation, a bundler. It runs on a copy of the workspace
     made inside the container, so whatever it deletes or rewrites never reaches the commit.

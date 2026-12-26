@@ -150,10 +150,11 @@ async def commit_state(project: dict[str, Any], sha: str) -> dict[str, Any]:
 
 def _clean(text: str) -> list[str]:
     from .codeview import SECRET_LINE
+    from .secretscan import match_line
     out = []
     for ln in text.splitlines():
         ln = ANSI_RX.sub("", TS_RX.sub("", ln)).rstrip()
-        if SECRET_LINE.search(ln):
+        if SECRET_LINE.search(ln) or match_line(ln):
             ln = "[riga nascosta: sembra contenere una credenziale]"
         out.append(ln[:400])
     return out

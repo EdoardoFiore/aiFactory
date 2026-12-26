@@ -1545,10 +1545,25 @@ class Engine:
                 res = await sandbox.run(cmd, ctx.ws, cfg, timeout=int(args.get("timeout_s", 900)), on_line=line)
             results.append({"gate": gate, "cmd": cmd, "code": res["code"], "ok": res["code"] == 0,
                             "output": res["output"][-6000:]})
+        if ctx.base_commit and not args.get("no_secret_scan"):
+            # built in: every run has a secret check, gitleaks or not. Only the lines the run adds.
+            from . import secretscan
+            workspace.drop_sandbox_links(ctx.ws)
+            await workspace.git("add", "-A", cwd=ctx.ws)
+            added = await workspace.git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff", ctx.base_commit,
+                                        cwd=ctx.ws, check=False)
+            found = secretscan.scan_diff(added)
+            text = "\n".join(f.text() for f in found[:40]) + (f"\n(+{len(found) - 40} more)" if len(found) > 40 else "")
+            if found:
+                text += ("\n\nRemove the credential: read it from an environment variable or the project's secret "
+                         "store. In tests and examples use an obvious placeholder (e.g. «your-token-here», "
+                         "«example», «${API_TOKEN}»).")
+            results.append({"gate": "secrets", "cmd": "built-in secret scan (added lines)", "code": 1 if found else 0,
+                            "ok": not found, "output": text or "no credentials in the added lines"})
         if shutil.which("gitleaks"):
             res = await sandbox.host_run("gitleaks detect --no-git --source . --redact --no-banner --exit-code 1",
                                          ctx.ws, timeout=300)
-            results.append({"gate": "secrets", "cmd": "gitleaks", "code": res["code"], "ok": res["code"] == 0,
+            results.append({"gate": "secrets[gitleaks]", "cmd": "gitleaks", "code": res["code"], "ok": res["code"] == 0,
                             "output": res["output"][-4000:]})
         if shutil.which("semgrep") and args.get("semgrep"):
             res = await sandbox.host_run("semgrep scan --config auto --metrics off --error --quiet", ctx.ws,
