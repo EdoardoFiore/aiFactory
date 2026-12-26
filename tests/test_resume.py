@@ -77,3 +77,37 @@ def test_a_stop_interrupts_runs_and_the_next_start_resumes_them(sample_repo, mon
         assert "reused" in steps.values(), steps
         c.post(f"/api/runs/{new['id']}/cancel")
         _wait(c, new["id"], ("cancelled", "failed", "done"))
+
+
+def _pending(c, rid):
+    return [a for a in c.get(f"/api/runs/{rid}").json().get("approvals", []) if a.get("status") == "pending"]
+
+
+def test_outcomes_and_the_internal_approval_policy(sample_repo):
+    from factory.api import app
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        p = c.post("/api/projects", json={"name": "outcomes", "path": str(sample_repo)}).json()
+        req = {"project_id": p["id"], "pipeline": "feature", "allow_extra_branch": True,
+               "inputs": {"request": "aggiungi un endpoint di salute", "approve_plan": True, "max_rounds": 1, "web": False,
+                          "interview": False}}
+        # a human says no at the plan: outcome rejected
+        rid = c.post("/api/runs", json=req).json()["id"]
+        assert _wait(c, rid, ("waiting", "failed", "done"))["status"] == "waiting"
+        pend = _pending(c, rid)
+        assert [a["step_id"] for a in pend] == ["plan_approval"], pend
+        assert c.post(f"/api/runs/{rid}/decide", json={"step_id": "plan_approval", "decision": "reject",
+                                                       "note": "no"}).status_code == 200
+        run = _wait(c, rid, ("failed", "done"))
+        assert run["status"] == "failed" and run["outcome"] == "rejected", run
+        # the same run with intermediate decisions delegated: the plan approval does not wait
+        rid2 = c.post("/api/runs", json={**req, "limits": {"approval_policy": "internal"}}).json()["id"]
+        run2 = _wait(c, rid2, ("waiting", "failed", "done"))
+        steps = {s["step_id"]: s["status"] for s in c.get(f"/api/runs/{rid2}").json()["steps"]}
+        assert steps.get("plan_approval") == "done", steps
+        if run2["status"] == "waiting":  # only a final review may still ask
+            c.post(f"/api/runs/{rid2}/cancel")
+            _wait(c, rid2, ("cancelled",))
+        else:
+            assert run2["outcome"] in ("changed", "no_change", "rejected"), run2
+        bad = c.post("/api/runs", json={**req, "limits": {"approval_policy": "everything"}})
+        assert bad.status_code == 400

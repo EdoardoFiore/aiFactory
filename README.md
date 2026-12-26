@@ -427,7 +427,13 @@ it once (in the panel or on Telegram), and the factory carries it out:
 supervisor's question (answer with a button or free text), proposed steps to approve, the log, and
 pause, resume and stop (stopping also stops its running runs; branches already made stay). On Telegram
 `/piani` lists them with the same buttons; decisions, questions and the end of a plan arrive as messages
-(reply to a question to answer it). Plans are kept in `data/plans/` and their supervisor (a job in
+(reply to a question to answer it). **Decisioni intermedie** (`approval_policy`): by default every
+decision inside the plan's runs waits for you; with «le prende il piano» (`internal`) human steps marked
+`scope: internal` in their pipeline (a run's plan approval, an issue's fix approval) approve themselves,
+logged in the run, while final reviews still ask. Each run ends with an **outcome** the supervisor,
+the panel and Telegram use: `done` (a report), `changed` (commits on its branch), `no_change`,
+`rejected` (you said no), `blocked_env` (the sandbox could not run commands), `budget`, `failed`,
+`cancelled`, `interrupted`; a pipeline may state its own with an `outcome:` expression. Plans are kept in `data/plans/` and their supervisor (a job in
 Monitor → Attività) starts again with the server; a step whose run a restart interrupted follows the run
 the server resumes (it does not count as another run of the plan).
 

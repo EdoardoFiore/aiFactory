@@ -13,6 +13,7 @@ description: >
 workspace: write
 ref_input: base
 result: report
+outcome: "='rejected' if (a.human_review and a.human_review.decision and a.human_review.decision != 'approve') else ''"
 inputs:
   - {name: request, type: text, required: true, label: "Cosa sviluppare"}
   - {name: xl, type: bool, default: false, label: "Feature grande (planner Fable)"}
@@ -138,6 +139,7 @@ steps:
   - id: plan_approval
     name: Approvazione piano
     type: human
+    scope: internal      # an intermediate decision: a run's approval_policy may take it
     auto_approve_if: "not inputs.approve_plan"
     message: |
       Piano per: {{ inputs.request }}

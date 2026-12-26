@@ -15,7 +15,8 @@ from .config import DATA_DIR, limits_config, limits_for, mock_enabled
 from .db import DB
 from .events import EventBus
 from .llm import LLM
-from .pipeline import OUTPUT_STYLES, Engine, RunContext, StepFailed, load_pipeline, pipeline_uses, validate_inputs
+from .pipeline import (OUTPUT_STYLES, Engine, Rejected, RunContext, StepFailed, load_pipeline, pipeline_uses,
+                       validate_inputs)
 from .db import INTERRUPTED
 from .sandbox import EnvUnavailable
 from .skills import SkillRegistry
@@ -31,7 +32,16 @@ def new_run_id() -> str:
 
 
 RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches",
-                  "max_http_calls", "output_style")
+                  "max_http_calls", "output_style", "approval_policy")
+APPROVAL_POLICIES = ("ask", "internal")  # internal: human steps marked `scope: internal` approve themselves
+
+
+def _caused_by(e: BaseException | None, kind: type) -> bool:
+    while e is not None:
+        if isinstance(e, kind):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
 
 
 class BranchLimit(ValueError):
@@ -95,6 +105,15 @@ class Runner:
         return await self.start(old["project_id"], old["pipeline"], _obj(old.get("inputs")),
                                 {**keep, **(limit_overrides or {})}, bool(old_limits.get("mock")),
                                 resume_from=rid)
+
+    async def _ahead(self, rid: str, project: dict | None) -> int:
+        """Commits the run's branch has over its base (0 when the branch was dropped: nothing to keep)."""
+        run = self.db.get_run(rid) or {}
+        if not project or not run.get("branch") or not run.get("base_commit"):
+            return 0
+        out = await workspace.git("rev-list", "--count", f"{run['base_commit']}..{run['branch']}",
+                                  cwd=Path(project["path"]), check=False)
+        return int(out.strip() or 0) if out.strip().isdigit() else 0
 
     async def _reattach(self, rid: str, old: dict, project: dict) -> dict[str, Any]:
         """A resumed write run continues on the interrupted run's branch, from its last checkpoint."""
@@ -176,6 +195,8 @@ class Runner:
         overrides = {k: v for k, v in (limit_overrides or {}).items() if k != "mock"}
         if overrides.get("output_style") not in (None, "", *OUTPUT_STYLES):
             raise ValueError(f"output_style must be one of {', '.join(OUTPUT_STYLES)}")
+        if overrides.get("approval_policy") not in (None, "", *APPROVAL_POLICIES):
+            raise ValueError(f"approval_policy must be one of {', '.join(APPROVAL_POLICIES)}")
         limits = limits_for(pipeline_name, {**(pipeline.get("limits") or {}), **overrides})
         if simulate:
             limits["mock"] = True  # this run only: no provider calls, simulated cost
@@ -247,7 +268,7 @@ class Runner:
         old = self.db.get_run(limits["resume_from"]) if limits.get("resume_from") else None
         if old:
             ctx.resume_dir = DATA_DIR / "runs" / old["id"]
-        status, error = "done", None
+        status, error, outcome = "done", None, "done"
         w: dict[str, Any] | None = None
         try:
             async with self.slots:
@@ -286,15 +307,17 @@ class Runner:
                 await Engine(ctx).run()
         except asyncio.CancelledError:
             status, error = ("interrupted", INTERRUPTED) if self.stopping else ("cancelled", "stopped by a human")
+            outcome = status
         except BudgetExceeded as e:
-            status, error = "budget_exceeded", str(e)
+            status, error, outcome = "budget_exceeded", str(e), "budget"
         except EnvUnavailable as e:
-            status, error = "failed", f"ambiente non disponibile: {e}"
+            status, error, outcome = "failed", f"ambiente non disponibile: {e}", "blocked_env"
             self.bus.publish(rid, "env_unavailable", None, message=str(e)[-1500:])
         except StepFailed as e:
             status, error = "failed", str(e)
+            outcome = "rejected" if _caused_by(e, Rejected) else "failed"
         except Exception as e:  # unexpected engine error
-            status, error = "failed", f"{type(e).__name__}: {e}"
+            status, error, outcome = "failed", f"{type(e).__name__}: {e}", "failed"
         finally:
             if ctx.related:
                 try:
@@ -339,9 +362,14 @@ class Runner:
             result_name = pipeline.get("result")
             summary = {"result": result_name, "artifacts": sorted(ctx.artifacts.keys()),
                        "spent": round(ctx.budget.spent, 5), "web": dict(ctx.web_used)}
+            if status == "done" and pipeline.get("workspace") == "write":
+                outcome = "changed" if await self._ahead(rid, project) else "no_change"
+            if status == "done" and ctx.outcome:
+                outcome = ctx.outcome
             self.db.update_run(rid, status=status, error=error, finished_at=time.time(),
-                               summary=json.dumps(summary))
-            self.bus.publish(rid, "run", None, status=status, error=error, spent=round(ctx.budget.spent, 5))
+                               summary=json.dumps(summary), outcome=outcome)
+            self.bus.publish(rid, "run", None, status=status, error=error, outcome=outcome,
+                             spent=round(ctx.budget.spent, 5))
             self.tasks.pop(rid, None)
             for fn in self.listeners:  # follow-ups (PR, detected commands): never part of the run itself
                 t = asyncio.get_running_loop().create_task(self._listen(fn, rid, status))

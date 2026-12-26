@@ -130,6 +130,9 @@ function PlanDetail(props: {
         <span>
           passi aggiunti {p.added} / {p.max_added}
         </span>
+        <span title="decisioni intermedie dentro i run (es. approvare il piano di un run); le revisioni finali le chiedono sempre a te">
+          {p.approval_policy === "internal" ? "decisioni intermedie: il piano" : "decisioni: tu"}
+        </span>
         {live && <span>scade tra {hoursLeft.toFixed(1)} h</span>}
       </div>
       {live && (

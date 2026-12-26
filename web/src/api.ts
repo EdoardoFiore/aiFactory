@@ -27,6 +27,7 @@ export interface Run {
   started_at: number | null;
   finished_at: number | null;
   resumed_by?: string | null;
+  outcome?: string | null;
 }
 
 export interface Step {
@@ -552,6 +553,7 @@ export interface Plan {
   deadline: number;
   created_at: number;
   simulate: boolean;
+  approval_policy?: string;
   supervised: boolean;
   question: { text: string; options: string[]; step_id?: string } | null;
   log: { at: number; kind: string; text: string; step_id?: string; run_id?: string }[];

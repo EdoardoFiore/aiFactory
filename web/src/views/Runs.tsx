@@ -10,6 +10,13 @@ import { AfterRun } from "../components/AfterRun";
 import { Questions } from "../components/Questions";
 
 const ACTIVE = new Set(["queued", "running", "waiting"]);
+/** How a run ended, beyond its status (set by the server when the run ends). */
+const OUTCOME: Record<string, [string, string]> = {
+  changed: ["con modifiche sul branch", "ok"],
+  no_change: ["senza modifiche", "dim"],
+  rejected: ["rifiutato da te", "warn"],
+  blocked_env: ["ambiente non disponibile", "bad"],
+};
 const RESUMABLE = new Set(["failed", "cancelled", "budget_exceeded", "interrupted"]);
 
 function depth(id: string): number {
@@ -297,7 +304,8 @@ export default function RunsView(props: {
         right={
           run && (
             <span>
-              <Status s={run.status} label /> <span className="dim">{duration(run.started_at, run.finished_at)}</span>
+              <Status s={run.status} label /> {run.outcome && OUTCOME[run.outcome] && <span className={OUTCOME[run.outcome][1]}>· {OUTCOME[run.outcome][0]} </span>}
+              <span className="dim">{duration(run.started_at, run.finished_at)}</span>
             </span>
           )
         }

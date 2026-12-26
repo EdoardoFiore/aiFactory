@@ -71,11 +71,13 @@ MIGRATIONS = [
     ("approvals", "payload", "TEXT"),
     ("approvals", "answer", "TEXT"),
     ("runs", "resumed_by", "TEXT"),
+    ("runs", "outcome", "TEXT"),  # done | changed | no_change | rejected | blocked_env | budget | failed | ...
 ]
 
 RUN_FIELDS = {
     "status", "cost_usd", "tokens_in", "tokens_out", "llm_calls", "workspace", "branch",
     "base_commit", "error", "summary", "started_at", "finished_at", "limits", "project_id", "resumed_by",
+    "outcome",
 }
 STEP_FIELDS = {
     "name", "type", "status", "role", "model", "round", "output_name", "error",

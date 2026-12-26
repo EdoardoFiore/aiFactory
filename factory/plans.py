@@ -159,12 +159,16 @@ class Plans:
         max_usd = float(spec.get("max_usd") or round(sum(caps) * 1.3 + 1, 2))
         max_runs = int(spec.get("max_runs") or len(steps) + 3)
         hours = float(spec.get("max_hours") or 24)
+        policy = str(spec.get("approval_policy") or "ask")
+        if policy not in ("ask", "internal"):
+            raise ValueError("approval_policy: ask (ogni decisione la chiede a te) o internal (le decisioni "
+                             "intermedie, come l'approvazione del piano di un run, le prende il piano)")
         if not 0 < max_usd <= 500 or not len(steps) <= max_runs <= 60 or not 0 < hours <= 24 * 14:
             raise ValueError("limiti fuori misura: max_usd 0-500, max_runs da numero di passi a 60, max_hours fino a 336")
         return {"title": str(spec.get("title") or "Piano di lavoro")[:200], "goal": str(spec.get("goal") or "")[:4000],
                 "project_id": default["id"] if default else None, "steps": steps, "max_usd": max_usd,
                 "max_runs": max_runs, "max_hours": hours, "max_added": int(spec.get("max_added") or 3),
-                "simulate": bool(spec.get("simulate"))}
+                "simulate": bool(spec.get("simulate")), "approval_policy": policy}
 
     @staticmethod
     def _check_deps(steps: list[dict[str, Any]]) -> None:
@@ -536,7 +540,8 @@ class Plans:
             remaining = plan["max_usd"] - plan["spent"]
             cap = min(s["max_usd"] or float(limits_for(s["pipeline"]).get("max_usd") or remaining), remaining)
             try:
-                rid = await self.runner.start(s["project_id"], s["pipeline"], inputs, {"max_usd": round(cap, 2)},
+                lim = {"max_usd": round(cap, 2), "approval_policy": plan.get("approval_policy") or "ask"}
+                rid = await self.runner.start(s["project_id"], s["pipeline"], inputs, lim,
                                               plan.get("simulate", False), allow_extra_branch=True)
             except Exception as e:  # noqa: BLE001 - a step that cannot start is a failed step: the supervisor decides
                 s["status"], s["note"], s["finished_at"] = "failed", f"non avviato: {e}"[:500], time.time()
@@ -604,7 +609,10 @@ class Plans:
             run = self.db.get_run(s["run_id"]) or {}
             report = DATA_DIR / "runs" / s["run_id"] / "REPORT.md"
             fu = followup_state(s["run_id"])
-            lines += ["", f"## The step that just ended: {s['id']} ({run.get('status')})",
+            lines += ["", f"## The step that just ended: {s['id']} ({run.get('status')}, outcome "
+                      f"{run.get('outcome') or '-'}: done = a report, changed = commits on its branch, no_change = "
+                      "finished without changes, rejected = the user said no, blocked_env = the sandbox could "
+                      "not run commands (retrying will not help until the environment is fixed), budget, failed)",
                       f"Branch: {run.get('branch') or '-'}; commits: {fu.get('commits') or 0}; PR: "
                       f"{(fu.get('pr') or {}).get('url') or 'none'}; CI: {(fu.get('ci') or {}).get('state') or 'n/a'}",
                       f"Error: {run.get('error') or 'none'}", "",

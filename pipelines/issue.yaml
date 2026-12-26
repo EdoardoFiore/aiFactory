@@ -68,6 +68,7 @@ steps:
   - id: fix_approval
     name: Approvazione della correzione
     type: human
+    scope: internal      # an intermediate decision: a run's approval_policy may take it
     when: "inputs.fix and a.check.reproduced"
     auto_approve_if: "not inputs.approve_fix"
     on_reject: continue

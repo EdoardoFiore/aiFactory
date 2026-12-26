@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from . import appsettings as AS
+from .db import INTERRUPTED
 from .budget import start_of_day
 from .config import limits_config
 
@@ -273,10 +274,16 @@ class Messenger:
             if st == "running" and ev.get("started") and run and not run.get("finished_at") \
                     and abs((run.get("started_at") or 0) - e["ts"]) < 5:
                 return Note(f"▶ Avviato: {label}", run_id=rid, telegram=not live)
+            oc = d.get("outcome") or (run or {}).get("outcome")
             if st == "done" and ev.get("done"):
-                return Note(f"✅ Completato: {label}", [spent], run_id=rid, telegram=not live)
+                head = {"no_change": "✅ Completato senza modifiche", "rejected": "✋ Rifiutato da te",
+                        "changed": "✅ Completato con modifiche"}.get(oc, "✅ Completato")
+                return Note(f"{head}: {label}", [spent], run_id=rid, telegram=not live)
+            if st == "interrupted" and d.get("error") == INTERRUPTED:
+                return None  # a restart: the run starts again by itself, its end is the one to report
             if st in ("failed", "budget_exceeded", "interrupted") and ev.get("failed"):
-                why = "budget superato" if st == "budget_exceeded" else "fallito"
+                why = ("budget superato" if st == "budget_exceeded" else "ambiente non disponibile"
+                       if oc == "blocked_env" else "rifiutato" if oc == "rejected" else "fallito")
                 return Note(f"❌ {why.capitalize()}: {label}", [spent],
                             detail=(d.get("error") or "")[:800] if details else "", run_id=rid, telegram=not live)
             if st == "cancelled" and ev.get("cancelled"):

@@ -65,6 +65,7 @@ steps:
   - id: plan_approval
     name: Approvazione verifiche
     type: human
+    scope: internal      # an intermediate decision: a run's approval_policy may take it
     auto_approve_if: "not inputs.approve_plan"
     message: |
       Esplorazione di {{ a.conn.name }} ({{ a.conn.env }}) per: {{ inputs.goal }}

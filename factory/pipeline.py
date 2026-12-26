@@ -44,6 +44,16 @@ class StepFailed(Exception):
     pass
 
 
+# How a run ended, for plans, follow-ups and messages: done (a report), changed (commits on its branch),
+# no_change, rejected (a human said no), blocked_env (the sandbox could not run), budget, failed,
+# cancelled, interrupted. A pipeline may name its own (`outcome:` expression) among the first four.
+OUTCOMES = ("done", "changed", "no_change", "rejected")
+
+
+class Rejected(StepFailed):
+    """A human said no: the run ends with outcome `rejected`."""
+
+
 # -- pipeline files -----------------------------------------------------------------
 
 def list_pipelines() -> list[dict[str, Any]]:
@@ -357,6 +367,7 @@ class RunContext:
     art_prefix: str = ""             # nested pipelines: "<step>/" prefix of their artifact names
     stack: tuple[str, ...] = ()      # names of the pipelines being run, outermost first
     resume_dir: Path | None = None   # run dir of the interrupted run this one resumes (its step cache)
+    outcome: str | None = None       # set by the pipeline's `outcome` expression when it ends
     drop_branch: bool = False        # the run's branch is redundant at the end (its work moved to another)
     related: list[Any] = field(default_factory=list)  # related.Related: other projects, repos, sites, read-only
 
@@ -665,6 +676,12 @@ class Engine:
 
     async def run(self) -> None:
         await self.run_steps(self.ctx.pipeline.get("steps", []), {}, "")
+        expr = self.ctx.pipeline.get("outcome")  # the pipeline's own reading of how it ended, e.g. rejected
+        if expr:
+            v = str(evaluate(expr, self.ctx.tctx({})) or "").strip()
+            if v and v not in OUTCOMES:
+                raise StepFailed(f"pipeline outcome {v!r} is not one of {', '.join(OUTCOMES)}")
+            self.ctx.outcome = v or None
 
     async def run_steps(self, steps: list[dict], scope: dict, prefix: str) -> None:
         for s in steps:
@@ -964,11 +981,17 @@ class Engine:
         ctx = self.ctx
         if step.get("auto_approve_if") and _truthy(evaluate(step["auto_approve_if"], tc)):
             return {"decision": "approve", "auto": True}
+        if step.get("scope") == "internal" and ctx.limits.get("approval_policy") == "internal":
+            # the run was started with intermediate decisions delegated (e.g. by a work plan the user approved);
+            # final reviews and anything with effects outside the run still ask
+            ctx.bus.publish(ctx.run_id, "log", sid, message="approvato dalla policy del run (decisioni intermedie "
+                            "delegate)")
+            return {"decision": "approve", "auto": True, "policy": "internal"}
         message = render(step.get("message", "Approve to continue."), tc)
         ctx.db.upsert_step(ctx.run_id, sid, status="waiting")
         decision = await ctx.runner.ask_human(ctx.run_id, sid, message)
         if decision.get("decision") != "approve" and step.get("on_reject", "fail") == "fail":
-            raise StepFailed(f"rejected by a human: {decision.get('note') or 'no note'}")
+            raise Rejected(f"rejected by a human: {decision.get('note') or 'no note'}")
         return decision
 
     async def h_ask(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:

@@ -148,10 +148,14 @@ SPECS = [
         "project (name or id, default project_id), inputs, depends_on: [ids], max_usd?}. An input may refer to an "
         "earlier step it depends on: \"{{ steps.<id>.run_id }}\" or \"{{ steps.<id>.branch }}\" (e.g. quick with "
         "previous: \"{{ steps.s1.run_id }}\" builds on that step's branch). max_usd: the plan's total spending cap "
-        "(default: the steps' caps plus a margin); max_runs; max_hours (default 24). Ends your turn.",
+        "(default: the steps' caps plus a margin); max_runs; max_hours (default 24). approval_policy: ask (default: "
+        "every decision inside the runs, such as approving a run's plan, waits for the user) or internal (the plan "
+        "takes the intermediate ones; final reviews still ask): propose internal only when the user asked for less "
+        "interruption. Ends your turn.",
         {"title": {"type": "string"}, "explanation": {"type": "string"}, "goal": {"type": "string"},
          "project_id": {"type": "string"}, "steps_json": {"type": "string"}, "max_usd": {"type": "number"},
-         "max_runs": {"type": "integer"}, "max_hours": {"type": "number"}, "simulate": {"type": "boolean"}},
+         "max_runs": {"type": "integer"}, "max_hours": {"type": "number"}, "simulate": {"type": "boolean"},
+         "approval_policy": {"type": "string", "enum": ["ask", "internal"]}},
         ["title", "explanation", "goal", "steps_json"]),
     _fn("work_plans", "Work plans (active first, then recent): status, spend against cap, each step with its run and "
         "status, the supervisor's pending question and the last log lines. plan_id for one plan in full.",
@@ -559,7 +563,8 @@ class Assistant:
             steps = json.loads(a.get("steps_json") or "[]") if isinstance(a.get("steps_json"), str) else a.get("steps_json")
             return {"title": a.get("title", ""), "goal": a.get("goal", ""), "project_id": a.get("project_id") or None,
                     "steps": steps, "max_usd": a.get("max_usd"), "max_runs": a.get("max_runs"),
-                    "max_hours": a.get("max_hours"), "simulate": bool(a.get("simulate"))}
+                    "max_hours": a.get("max_hours"), "simulate": bool(a.get("simulate")),
+                    "approval_policy": a.get("approval_policy") or "ask"}
         if kind == "git_op":
             return {"project_id": a.get("project_id", ""), "op": a.get("op", ""),
                     "args": _loads(a.get("args_json"), "args_json")}

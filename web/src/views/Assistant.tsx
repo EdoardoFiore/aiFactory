@@ -495,6 +495,13 @@ function Proposal(props: {
                 <span>Ore al massimo</span>
                 <input type="number" value={p.max_hours ?? ""} onChange={(e) => set({ max_hours: Number(e.target.value) })} />
               </label>
+              <label className="field">
+                <span>Decisioni intermedie</span>
+                <select value={p.approval_policy || "ask"} onChange={(e) => set({ approval_policy: e.target.value })}>
+                  <option value="ask">chiedile a me</option>
+                  <option value="internal">le prende il piano (es. approvare il piano di un run)</option>
+                </select>
+              </label>
             </div>
             <div className="small dim">
               Approvi una volta: ogni passo parte quando i precedenti sono finiti; dopo ognuno un modello decide se andare avanti,
