@@ -129,6 +129,12 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # A node_modules the install made in the project folder is moved to /node_modules: Node resolves modules by
 # walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
 # `npm run build` and imports work without network, while the mounted repository stays as it is.
+class EnvUnavailable(Exception):
+    """The sandbox itself cannot run commands (no Docker, no image, the install fails): no command will work,
+    so the run stops here instead of spending on an agent that tries workarounds or on fixes of failures that
+    are not the code's."""
+
+
 # The install runs on a copy of the repository at /work (the repository itself is mounted read-only at /src):
 # what it records about the source (Python editable installs, workspace links) points to /work, where every
 # later command finds the run's worktree.
@@ -232,14 +238,17 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
     if mode == "docker":
         image = cfg.get("image")
         if not image:
-            return {"code": 127, "timed_out": False, "output":
-                    "sandbox not configured: set a sandbox image in the project settings "
-                    "(or sandbox.default_image in config/limits.yaml)"}
+            msg = ("sandbox not configured: set a sandbox image in the project settings "
+                   "(or sandbox.default_image in config/limits.yaml)")
+            return {"code": 127, "timed_out": False, "output": msg, "env_error": msg}
         if not docker_available():
-            return {"code": 127, "timed_out": False, "output": "docker not found on this machine"}
+            return {"code": 127, "timed_out": False, "output": "docker not found on this machine",
+                    "env_error": "docker not found on this machine"}
         image, err = await prepared_image(cwd, cfg, on_line, announce_ready=False)
         if err:
-            return {"code": 126, "timed_out": False, "output": "sandbox preparation: " + err}
+            # env_error: the environment itself is broken, not the command: callers stop instead of retrying
+            return {"code": 126, "timed_out": False, "output": "sandbox preparation: " + err,
+                    "env_error": "sandbox preparation failed: " + err[-1500:]}
         name = f"factory-{uuid.uuid4().hex[:10]}"
         args = [
             "docker", "run", "--rm", "--name", name, *LABELS,
@@ -331,7 +340,7 @@ class Session:
             if not self.name:
                 err = await self._start(on_line)
                 if err:
-                    return {"code": 126, "timed_out": False, "output": err}
+                    return {"code": 126, "timed_out": False, "output": err, "env_error": err[-1500:]}
         wd = "/work/" + workdir.strip("/") if workdir else ("/work/" + self.cfg["dir"] if self.cfg.get("dir") else "/work")
         proc = await procs.spawn("docker", "exec", "-w", wd, self.name, "sh", "-c", NODE_LINK + cmd,
                                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)

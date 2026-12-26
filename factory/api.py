@@ -304,8 +304,9 @@ def project_detect(pid: str) -> dict:
 
 @app.post("/api/projects/{pid}/prepare")
 async def project_prepare(pid: str) -> dict:
-    """Build the sandbox image with the project's dependencies now (otherwise the first run does it)."""
-    from . import sandbox
+    """Prepare the sandbox images and run every configured command once without network: the project's
+    baseline (what works before any run), shown here and used by the runs' gates."""
+    from . import envcheck, sandbox
     proj = S.db.get_project(pid)
     if not proj:
         raise HTTPException(404, "no such project")
@@ -314,16 +315,6 @@ async def project_prepare(pid: str) -> dict:
         raise HTTPException(400, "imposta prima l'immagine sandbox")
     if not sandbox.docker_available():
         raise HTTPException(409, "docker non trovato su questo computer")
-    base = C.limits_config().get("sandbox") or {}
-    targets = []  # (label, cfg, test command, build command)
-    if st.get("sandbox_image"):
-        targets.append(("principale", {**base, "image": st["sandbox_image"], "install": st.get("install_command") or "",
-                                        "network": st.get("sandbox_network") or "none"}, st.get("test_command"),
-                        st.get("build_command")))
-    for c in st.get("components") or []:
-        targets.append((c["name"], {**base, "image": c["image"], "install": c.get("install_command") or "",
-                                     "dir": c.get("dir", ""), "network": c.get("network") or "none"},
-                        c.get("test_command"), c.get("build_command")))
     if S.jobs.list(5, pid, active=True):
         raise HTTPException(409, "c'è già un'attività in corso per questo progetto (vedi Monitor → Attività)")
 
@@ -331,42 +322,38 @@ async def project_prepare(pid: str) -> dict:
         from . import workspace
         w = None
         try:
-            # a detached worktree: the repository itself is never written (caches, build output)
+            # a detached worktree of the default branch: the repository itself is never written
             job.step("copia di lavoro separata del repository")
             w = await workspace.create(f"prepare-{job.id}", Path(proj["path"]), "read")
-            res: dict[str, Any] = {"targets": []}
-            for label, cfg, test, build in targets:
-                job.step(f"{label}: immagine {cfg['image']} con le dipendenze (solo la prima volta o se cambiano)")
-                img, err = await sandbox.prepared_image(w["ws"], cfg, job.log)
-                item: dict[str, Any] = {"name": label, "image": img, "error": err}
-                if not err and test:
-                    job.step(f"{label}: test senza rete — {test}")
-                    r = await sandbox.run(test, w["ws"], cfg, timeout=1500, max_output=3000, on_line=job.log)
-                    item["test"] = {"code": r["code"], "tail": r["output"][-1500:]}
-                    outcome = "superati" if r["code"] == 0 else f"falliti (exit {r['code']})"
-                    job.step(f"{label}: test {outcome}")
-                if not err and build:
-                    # on a copy inside the container, as in the runs: the build may rewrite files
-                    job.step(f"{label}: build senza rete — {build}")
-                    r = await sandbox.run(build, w["ws"], {**cfg, "copy_in": True}, timeout=1500, max_output=3000,
-                                          on_line=job.log)
-                    item["build"] = {"code": r["code"], "tail": r["output"][-1500:]}
-                    job.step(f"{label}: build " + ("riuscita" if r["code"] == 0 else f"fallita (exit {r['code']})"))
-                if err:
-                    job.step(f"{label}: preparazione non riuscita")
-                res["targets"].append(item)
-            bad = [x for x in res["targets"] if x["error"] or (x.get("test") or {}).get("code")
-                   or (x.get("build") or {}).get("code")]
-            if bad:
-                res["_failed"] = "; ".join(f"{x['name']}: " + ("preparazione non riuscita" if x["error"] else
-                                                                "test falliti" if (x.get("test") or {}).get("code")
-                                                                else "build fallita") for x in bad)
+
+            def say(m: str) -> None:
+                (job.step if m.startswith("▸ ") else job.log)(m.removeprefix("▸ "))
+            base = await envcheck.verify(w["ws"], st, say)
+            base = envcheck.save_baseline(pid, base, w["base_commit"])
+            job.step("baseline: " + envcheck.summary(base))
+            res: dict[str, Any] = {"baseline": base}
+            bad = [(t["name"] or "principale", r) for t in base.get("targets", []) for r in t["results"] if not r["ok"]]
+            bad += [(t["name"] or "principale", {"gate": "preparazione", "kind": "prepare"})
+                    for t in base.get("targets", []) if not t["prepared"]["ok"] and not t["results"]]
+            if bad or base.get("error"):
+                res["_failed"] = base.get("error") or "; ".join(f"{n}: {r['gate']} {KIND_IT.get(r['kind'], r['kind'])}"
+                                                               for n, r in bad)
             return res
         finally:
             if w:
                 await workspace.remove(w["ws"], w["source"])
 
     return S.jobs.start("prepare", f"Prepara sandbox · {proj['name']}", work, project_id=pid)
+
+
+KIND_IT = {"prepare": "preparazione non riuscita", "network": "richiede la rete", "missing": "programma mancante",
+           "timeout": "tempo scaduto", "fail": "fallito"}
+
+
+@app.get("/api/projects/{pid}/baseline")
+def project_baseline(pid: str) -> dict:
+    from . import envcheck
+    return envcheck.load_baseline(pid) or {}
 
 
 def _active_runs() -> set[str]:

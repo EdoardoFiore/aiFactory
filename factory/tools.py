@@ -49,6 +49,7 @@ class ToolContext:
     http: Any = None       # connections.HttpGate: third-party API calls with injected credentials
     session: Any = None    # sandbox.Session: one container kept for the step (run_command without component)
     web_ask: Callable[[str], Any] | None = None  # server-side web (factory.webserver) for steps with the repository
+    env_error: str | None = None  # set when the sandbox itself failed: the agent loop stops after this turn
 
 
 def _fn(name: str, desc: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -308,6 +309,11 @@ def t_edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str) -> st
     return f"edited {rel}"
 
 
+ENV_UNAVAILABLE = ("ENVIRONMENT UNAVAILABLE: the sandbox cannot run commands ({}). This is not a problem in the "
+                   "code and no command will work in this step: do not try workarounds. End your turn now with a "
+                   "one-line note.")
+
+
 async def t_run_command(ctx: ToolContext, command: str, timeout_s: int | None = None,
                         component: str | None = None) -> str:
     if ctx.ws is None:
@@ -323,6 +329,9 @@ async def t_run_command(ctx: ToolContext, command: str, timeout_s: int | None = 
         res = await ctx.session.run(command, timeout=timeout, max_output=ctx.max_output)
     else:
         res = await sandbox.run(command, ctx.ws, cfg, timeout=timeout, max_output=ctx.max_output)
+    if res.get("env_error"):
+        ctx.env_error = res["env_error"]
+        raise ToolError(ENV_UNAVAILABLE.format(res["env_error"][-300:]))
     status = "timed out" if res["timed_out"] else f"exit code {res['code']}"
     return f"[{status}]\n{res['output']}"
 

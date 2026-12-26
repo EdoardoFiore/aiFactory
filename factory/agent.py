@@ -104,6 +104,9 @@ async def run_agent(ctx: "RunContext", *, role: str, system: str, user: str, tct
             return tc, out, err
 
         results = await asyncio.gather(*(one(tc) for tc in res.tool_calls))
+        if tctx.env_error:  # no further model call: nothing the agent does can work
+            from .sandbox import EnvUnavailable
+            raise EnvUnavailable(tctx.env_error)
         for tc, out, err in results:
             tool_count += 1
             messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["name"], "content": out})

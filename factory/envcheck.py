@@ -15,13 +15,14 @@ Each failure gets a kind, from the command's exit code and output only (no model
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from . import sandbox
-from .config import limits_config
+from .config import DATA_DIR, limits_config
 
 GATES = ("typecheck", "lint", "test", "build")
 NET_RX = re.compile(r"\b(EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ENETUNREACH|ETIMEDOUT)\b|"  # error codes: case matters
@@ -117,12 +118,35 @@ async def verify(ws: Path, settings: dict[str, Any], on_line: Callable[[str], No
 
 
 def by_gate(baseline: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """Baseline results keyed like the gates of a run: 'test', 'build[web]'..."""
+    """Baseline results keyed like the gates of a run: 'test', 'build[web]'..., each with the commit checked."""
     res: dict[str, dict[str, Any]] = {}
     for t in (baseline or {}).get("targets") or []:
         for r in t.get("results") or []:
-            res[r["gate"] + (f"[{t['name']}]" if t.get("name") else "")] = r
+            res[r["gate"] + (f"[{t['name']}]" if t.get("name") else "")] = {**r, "commit": baseline.get("commit")}
     return res
+
+
+def _path(pid: str) -> Path:
+    return DATA_DIR / "baselines" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', pid)}.json"
+
+
+def save_baseline(pid: str, baseline: dict[str, Any], commit: str | None) -> dict[str, Any]:
+    b = {**baseline, "commit": commit}
+    p = _path(pid)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(b, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+    return b
+
+
+def load_baseline(pid: str | None) -> dict[str, Any] | None:
+    if not pid:
+        return None
+    try:
+        return json.loads(_path(pid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def summary(baseline: dict[str, Any]) -> str:

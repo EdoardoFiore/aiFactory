@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import connections as CN
-from . import repomap, sandbox, workspace
+from . import envcheck, repomap, sandbox, workspace
 from . import tools as T
 from .agent import run_agent
 from .budget import BudgetExceeded, RunBudget
@@ -718,6 +718,11 @@ class Engine:
         except (BudgetExceeded, asyncio.CancelledError):
             ctx.db.upsert_step(ctx.run_id, sid, status="cancelled", finished_at=time.time())
             ctx.bus.publish(ctx.run_id, "step", sid, status="cancelled", name=name)
+            raise
+        except sandbox.EnvUnavailable as e:  # not the step's fault and not skippable: the run stops
+            ctx.db.upsert_step(ctx.run_id, sid, status="failed", error=f"ambiente non disponibile: {e}"[:2000],
+                               finished_at=time.time())
+            ctx.bus.publish(ctx.run_id, "step", sid, status="failed", name=name, error=f"ambiente non disponibile: {e}"[:2000])
             raise
         except Exception as e:
             err = f"{type(e).__name__}: {e}"
@@ -1542,6 +1547,7 @@ class Engine:
         st = (ctx.project or {}).get("settings", {})
         known = ctx.knowledge.json("commands.json", {}) or {}
         results = []
+        base_gates = envcheck.by_gate(envcheck.load_baseline(ctx.project_id)) if ctx.project_id else {}
         plan: list[tuple[str, str, dict[str, Any]]] = []
         for gate in ("typecheck", "lint", "test", "build"):
             cmd = st.get(f"{gate}_command") or known.get(gate)
@@ -1567,8 +1573,22 @@ class Engine:
                 res = await self._on_copy(cmd, cfg, int(args.get("timeout_s", 900)), line)
             else:
                 res = await sandbox.run(cmd, ctx.ws, cfg, timeout=int(args.get("timeout_s", 900)), on_line=line)
-            results.append({"gate": gate, "cmd": cmd, "code": res["code"], "ok": res["code"] == 0,
-                            "output": res["output"][-6000:]})
+            if res.get("env_error"):
+                raise sandbox.EnvUnavailable(f"gate {gate}: {res['env_error']}")
+            item = {"gate": gate, "cmd": cmd, "code": res["code"], "ok": res["code"] == 0,
+                    "output": res["output"][-6000:]}
+            if not item["ok"]:
+                item["kind"] = envcheck.kind_of(res["code"], res["output"], res.get("timed_out", False))
+                pre = base_gates.get(gate)
+                # failing on the base branch too, for the same reason: the environment or the code as it was
+                # before this run, not this run's change. Reported, not counted, and not for fixers to chase.
+                if pre and not pre.get("ok") and pre.get("cmd") == cmd and (
+                        pre.get("kind") == item["kind"] == "network" or pre.get("kind") == item["kind"] == "missing"
+                        or (pre.get("commit") and pre.get("commit") == ctx.base_commit)):
+                    item["preexisting"] = True
+                    item["output"] = (f"(already failing on the base branch, {pre.get('kind')}: not caused by this "
+                                      "run; do not try to fix it here)\n") + item["output"]
+            results.append(item)
         if ctx.base_commit and not args.get("no_secret_scan"):
             # built in: every run has a secret check, gitleaks or not. Only the lines the run adds.
             from . import secretscan
@@ -1595,13 +1615,15 @@ class Engine:
             results.append({"gate": "semgrep", "cmd": "semgrep", "code": res["code"], "ok": res["code"] == 0,
                             "output": res["output"][-6000:]})
         ran = [r for r in results if not r.get("skipped")]
-        ok = all(r.get("ok") for r in ran)
-        summary = "\n".join(
-            f"- {r['gate']}: {'skipped' if r.get('skipped') else 'pass' if r.get('ok') else 'FAIL'} ({r['cmd']})"
-            for r in results) or "- no gates configured (set commands in project settings or run onboarding)"
+        ok = all(r.get("ok") or r.get("preexisting") for r in ran)
+
+        def word(r: dict) -> str:
+            return ("skipped" if r.get("skipped") else "pass" if r.get("ok") else
+                    f"FAIL already on base branch ({r.get('kind')})" if r.get("preexisting") else "FAIL")
+        summary = "\n".join(f"- {r['gate']}: {word(r)} ({r['cmd']})" for r in results) or \
+            "- no gates configured (set commands in project settings or run onboarding)"
         for r in results:
-            ctx.bus.publish(ctx.run_id, "log", sid, message=f"gate {r['gate']}: "
-                            f"{'skipped' if r.get('skipped') else 'pass' if r.get('ok') else 'FAIL'}")
+            ctx.bus.publish(ctx.run_id, "log", sid, message=f"gate {r['gate']}: {word(r)}")
         return {"ok": ok, "ran": len(ran), "results": results, "summary": summary}
 
     async def _on_copy(self, cmd: str, cfg: dict[str, Any], timeout: int, line: Any) -> dict[str, Any]:

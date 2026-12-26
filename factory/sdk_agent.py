@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from . import sandbox
+from .sandbox import EnvUnavailable
+from .tools import ENV_UNAVAILABLE
 from . import webserver
 from .config import limits_config, role_config
 
@@ -94,6 +96,7 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
                                   ToolUseBlock, create_sdk_mcp_server, query, tool)
     ws: Path = ctx.ws
     written: set[str] = set()
+    env_error: list[str] = []
 
     @tool("run_command", "Run a shell command in the project's sandbox at the repository root (no network). "
           "Use it for tests, linters and builds. `component`: run in that component's image and directory.",
@@ -108,6 +111,11 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
             res = await sandbox.run(cmd, ws, sandboxes[comp], timeout=600, max_output=max_output)
         else:
             res = await session.run(cmd, timeout=600, max_output=max_output)
+        if res.get("env_error"):
+            env_error.append(res["env_error"])
+            ctx.bus.publish(ctx.run_id, "warning", step_id, message=f"ambiente non disponibile: {res['env_error'][-300:]}")
+            return {"content": [{"type": "text", "text": ENV_UNAVAILABLE.format(res["env_error"][-300:])}],
+                    "is_error": True}
         status = "timed out" if res["timed_out"] else f"exit code {res['code']}"
         ctx.bus.publish(ctx.run_id, "log", step_id, message=status, output=res["output"][-2000:])
         return {"content": [{"type": "text", "text": f"[{status}]\n{res['output']}"}]}
@@ -126,6 +134,9 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
     async def pre_tool(inp: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
         name = inp.get("tool_name", "")
         args = inp.get("tool_input") or {}
+        if env_error:  # the sandbox is gone: every further tool call is refused, so the agent ends its turn
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": ENV_UNAVAILABLE.format(env_error[0][-300:])}}
         if name.startswith("mcp__factory__"):
             return {}
         if name not in BUILTIN:
@@ -189,6 +200,8 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
                     cached_in=cached, cost=round(cost, 6), seconds=round((getattr(result, "duration_ms", 0) or 0) / 1000, 2),
                     tool_calls=[], run_cost=round(ctx.budget.spent, 5), engine="claude-agent-sdk",
                     turns=getattr(result, "num_turns", None))
+    if env_error:
+        raise EnvUnavailable(env_error[0])
     final = (getattr(result, "result", None) or (texts[-1] if texts else "")).strip()
     sub = getattr(result, "subtype", "") or ""
     stopped = {"error_max_turns": "maximum turns reached", "error_max_budget_usd": "run budget reached"}.get(sub)

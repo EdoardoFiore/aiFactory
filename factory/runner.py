@@ -15,7 +15,8 @@ from .config import DATA_DIR, limits_config, limits_for, mock_enabled
 from .db import DB
 from .events import EventBus
 from .llm import LLM
-from .pipeline import OUTPUT_STYLES, Engine, RunContext, StepFailed, load_pipeline, validate_inputs
+from .pipeline import OUTPUT_STYLES, Engine, RunContext, StepFailed, load_pipeline, pipeline_uses, validate_inputs
+from .sandbox import EnvUnavailable
 from .skills import SkillRegistry
 
 
@@ -162,6 +163,27 @@ class Runner:
                 self.bus.publish(rid, "warning", None, message=note)
         return default
 
+    async def _preflight(self, ctx: RunContext, pipeline: dict) -> None:
+        """Before any model call: the sandbox images of a pipeline that runs commands are prepared (cached,
+        so usually instant). A failure stops the run here, at no cost, rather than after an agent has worked."""
+        from . import sandbox
+        if not ctx.ws or not pipeline_uses(pipeline).get("sandbox"):
+            return
+        st = (ctx.project or {}).get("settings", {})
+        names = [None] + [c["name"] for c in st.get("components") or [] if c.get("name")]
+        for name in names:
+            cfg = ctx.sandbox_cfg(name)
+            if cfg.get("mode", "docker") != "docker" or not cfg.get("image"):
+                continue
+            if not sandbox.docker_available():
+                raise EnvUnavailable("docker not found on this machine")
+            label = name or "principale"
+            self.bus.publish(ctx.run_id, "log", None, message=f"controllo ambiente: {label} ({cfg['image']})")
+            _, err = await sandbox.prepared_image(
+                ctx.ws, cfg, lambda m: self.bus.publish(ctx.run_id, "log", None, message=m[:300]), announce_ready=False)
+            if err:
+                raise EnvUnavailable(f"{label}: preparazione della sandbox non riuscita: {err[-1500:]}")
+
     async def _execute(self, rid: str, project: dict | None, pipeline: dict, inputs: dict, limits: dict) -> None:
         from . import related
         run_dir = DATA_DIR / "runs" / rid
@@ -208,11 +230,15 @@ class Runner:
                         log=lambda m: self.bus.publish(rid, "log", None, message=m),
                         warn=lambda m: self.bus.publish(rid, "warning", None, message=m),
                         mock=bool(limits.get("mock")) or mock_enabled())
+                await self._preflight(ctx, pipeline)
                 await Engine(ctx).run()
         except asyncio.CancelledError:
             status, error = "cancelled", "stopped by a human"
         except BudgetExceeded as e:
             status, error = "budget_exceeded", str(e)
+        except EnvUnavailable as e:
+            status, error = "failed", f"ambiente non disponibile: {e}"
+            self.bus.publish(rid, "env_unavailable", None, message=str(e)[-1500:])
         except StepFailed as e:
             status, error = "failed", str(e)
         except Exception as e:  # unexpected engine error
