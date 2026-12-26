@@ -15,9 +15,12 @@ from .repomap import SKIP_PARTS, tracked_files
 AGENT_NAMES = {"claude.md", "agents.md", "gemini.md", "conventions.md", "copilot-instructions.md",
                ".cursorrules", ".windsurfrules", ".clinerules"}
 AGENT_DIRS = (".cursor/rules/", ".clinerules/", ".windsurf/rules/", ".github/instructions/")
-# Human docs worth reading in full: architecture, design, decisions, contribution rules.
-KEY_RX = re.compile(r"(^|/)(architecture|design|overview|contributing|development|hacking|adr|decisions?)"
-                    r"([-_./]|$)", re.I)
+# Human docs worth reading in full: architecture, design, decisions, contribution rules, and how the system
+# is set up and run (setup, installation, configuration, deployment, operations): what an agent needs to
+# build, configure or change it safely, and what PROJECT.md otherwise lists as "not read".
+KEY_RX = re.compile(r"(^|/)(architecture|design|overview|contributing|development|hacking|adr|decisions?"
+                    r"|setup|install(ation|ing)?|getting[-_]started|quick[-_]?start|configur(e|ation|ing)"
+                    r"|deploy(ment|ing)?|operations|ops|runbooks?)([-_./]|$)", re.I)
 DOC_EXT = {".md", ".mdx", ".rst", ".txt", ".adoc", ".mdc"}
 MAX_AGENT_CHARS = 120_000
 MAX_KEY_CHARS = 240_000

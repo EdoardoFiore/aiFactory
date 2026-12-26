@@ -214,11 +214,14 @@ def test_project_docs_finds_agent_files(sample_repo):
     (sample_repo / "docs").mkdir()
     (sample_repo / "docs" / "architecture.md").write_text("# Architecture\nOne process.\n")
     (sample_repo / "docs" / "howto.md").write_text("# How to deploy\n...\n")
+    (sample_repo / "SETUP.md").write_text("# Setup\nSet DATA_DIR before starting.\n")
+    (sample_repo / "CHANGELOG.md").write_text("# Changes\n")
     subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
     d = projdocs.collect(sample_repo, [{"path": "app", "id": "m1"}])
     assert [x["path"] for x in d["agent_files"]] == ["CLAUDE.md", "app/AGENTS.md"]
-    assert {x["path"] for x in d["key_docs"]} == {"README.md", "docs/architecture.md"}
-    assert "docs/howto.md" in {x["path"] for x in d["index"]}
+    # setup/configuration docs are read in full like architecture; a changelog is only indexed
+    assert {x["path"] for x in d["key_docs"]} == {"README.md", "docs/architecture.md", "SETUP.md"}
+    assert {"docs/howto.md", "CHANGELOG.md"} <= {x["path"] for x in d["index"]}
     assert d["by_module"]["app"] == ["app/AGENTS.md"]
     assert "Never use f-strings" in d["text"]
 

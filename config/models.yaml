@@ -66,9 +66,12 @@ roles:
     # repeated prefixes for hours on its own, so the PROJECT.md revision reuses the evidence block.
     model: deepseek/deepseek-v4-pro
     fallback: [anthropic/claude-sonnet-5-6]
-  cross_checker:        # checks the synthesizer's work: keep it on another model family than the synthesizer
-    model: gemini/gemini-3.1-pro-preview
-    fallback: [anthropic/claude-sonnet-5-6]
+  cross_checker:        # checks the synthesizer's work: keep it on another model family than the synthesizer.
+    # Measured on 2026-12-26 with 7 errors planted in a real PROJECT.md against the same evidence: Haiku 5.5
+    # found 7/7 in three runs ($0.009 each), Sonnet 5.6 7/7 ($0.18), Gemini 3.8 Flash 6/7 ($0.09 at 2027
+    # prices), Gemini 3.1 Pro 3/7 ($0.13).
+    model: anthropic/claude-haiku-5-5
+    fallback: [gemini/gemini-3.8-flash, gemini/gemini-3.1-pro-preview]
   researcher:
     model: anthropic/claude-sonnet-5-6
   interviewer:          # ask steps: finds what is unclear and asks the human, round by round

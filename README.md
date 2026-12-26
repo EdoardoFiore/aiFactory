@@ -346,7 +346,10 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
   a third of Sonnet's price and half that off-peak, with Sonnet as fallback. DeepSeek caches repeated
   prefixes for hours on its own, so the PROJECT.md revision re-reads the evidence at the cached price
   (Anthropic's 5-minute cache had expired by then).
-- `cross_checker` stays on Gemini: the check is made by another model family than the synthesis.
+- `cross_checker` runs on **Haiku 5.5**, another model family than the synthesis. With 7 errors planted in
+  a real PROJECT.md it found all 7 in three runs at under a cent each; Gemini 3.1 Pro found 3, Gemini 3.8
+  Flash 6 (its fallback). It also reads the owner's setup, installation, configuration, deployment and
+  operations docs in full, like architecture docs.
 - The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort); the security
   review of diffs (`reviewer_security`) stays on Opus.
 - Summaries and small checks stay on Haiku 5.5: at $0.10/$0.50 it costs less than DeepSeek Flash.
