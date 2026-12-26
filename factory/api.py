@@ -593,7 +593,7 @@ async def run_followups(rid: str) -> dict:
 
 
 @app.post("/api/runs/{rid}/pr")
-def run_open_pr(rid: str, body: PrIn) -> dict:
+async def run_open_pr(rid: str, body: PrIn) -> dict:
     try:
         return S.followups.open_pr(rid, body.draft)
     except ValueError as e:
@@ -713,12 +713,12 @@ async def rerun_run(rid: str, body: ResumeIn) -> dict:
 
 
 @app.post("/api/runs/{rid}/cancel")
-def cancel(rid: str) -> dict:
+async def cancel(rid: str) -> dict:
     return {"ok": S.runner.cancel(rid)}
 
 
 @app.post("/api/runs/{rid}/decide")
-def decide(rid: str, body: DecisionIn) -> dict:
+async def decide(rid: str, body: DecisionIn) -> dict:
     if body.decision not in ("approve", "reject"):
         raise HTTPException(400, "decision must be approve or reject")
     if not S.runner.decide(rid, body.step_id, body.decision, body.note):
@@ -727,7 +727,7 @@ def decide(rid: str, body: DecisionIn) -> dict:
 
 
 @app.post("/api/runs/{rid}/answer")
-def answer(rid: str, body: AnswerIn) -> dict:
+async def answer(rid: str, body: AnswerIn) -> dict:
     if not S.runner.answer(rid, body.step_id, body.answers, body.stop, body.note):
         raise HTTPException(409, "no pending questions for this step")
     return {"ok": True}

@@ -99,6 +99,7 @@ class Jobs:
     # -- lifecycle ----------------------------------------------------------------------
     def start(self, kind: str, title: str, work: Callable[[Job], Awaitable[Any]],
               project_id: str | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()  # before the row exists: a job that cannot start leaves nothing behind
         jid = secrets.token_hex(5)
         row = {"id": jid, "kind": kind, "title": title[:200], "project_id": project_id, "status": "running",
                "step": None, "log": [], "result": None, "error": None, "started": time.time(), "finished": None,
@@ -109,7 +110,7 @@ class Jobs:
                          row["meta"]))
         job = Job(self, row)
         self._publish(row)
-        self.tasks[jid] = asyncio.get_running_loop().create_task(self._run(job, work))
+        self.tasks[jid] = loop.create_task(self._run(job, work))
         return self.get(jid) or row
 
     async def _run(self, job: Job, work: Callable[[Job], Awaitable[Any]]) -> None:

@@ -121,3 +121,25 @@ async def test_simulated_runs_open_no_pr(sample_repo):
     db.update_run(rid, limits='{"mock": true}')
     info = await fu.pr_info(rid)
     assert not info["available"] and "simulato" in info["reason"]
+
+
+def test_open_pr_from_the_panel_starts_a_job(sample_repo):
+    """The endpoint runs on the event loop: a job starts (it used to fail with «no running event loop»
+    and leave a job stuck as running, so a retry answered «PR già in preparazione»)."""
+    import time
+    from fastapi.testclient import TestClient
+    from factory.api import S, app
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        pid = c.post("/api/projects", json={"name": "prj", "path": str(sample_repo)}).json()["id"]
+        S.db.insert_run("rpr1", pid, "quick", {}, {})
+        S.db.update_run("rpr1", status="done", branch="factory/rpr1")
+        r = c.post("/api/runs/rpr1/pr", json={"draft": False})
+        assert r.status_code == 200, r.text
+        job = r.json()
+        for _ in range(100):
+            j = c.get(f"/api/jobs/{job['id']}").json()
+            if j["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert j["status"] == "failed"  # no GitHub remote here: it fails, and says why, instead of hanging
+        assert c.post("/api/runs/rpr1/pr", json={"draft": False}).status_code == 200  # no ghost blocks a retry
