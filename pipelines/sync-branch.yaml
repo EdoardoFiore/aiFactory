@@ -15,7 +15,7 @@ updates_branch: true
 ref_input: branch
 result: report
 inputs:
-  - {name: branch, type: text, required: true, label: "Branch da aggiornare (es. factory/<run>)"}
+  - {name: branch, type: text, required: true, label: "Branch da aggiornare (es. factory/<run>; il principale: il risultato resta su factory/<run> per la PR)"}
   - {name: source_url, type: text, label: "Da un altro repository (URL https, es. l'originale di un fork; vuoto = il principale)"}
   - {name: source_ref, type: text, label: "Branch o tag della sorgente (anche v2.* = la versione più alta)"}
   - {name: push, type: bool, default: true, label: "Pubblica su origin il branch aggiornato (se c'è già)"}
@@ -74,7 +74,7 @@ steps:
     name: Aggiorna il branch
     type: builtin
     fn: advance_branch
-    when: "a.finish.sha"
+    when: "a.finish.sha and inputs.branch != a.merge.default_branch"
     args:
       branch: "{{ inputs.branch }}"
       push: "=inputs.push"
@@ -86,6 +86,7 @@ steps:
       # Aggiornamento di `{{ inputs.branch }}` con `{{ a.merge.default }}`
 
       {% if a.merge.behind == 0 %}Niente da fare: `{{ inputs.branch }}` contiene già tutto `{{ a.merge.default }}`.
+      {% elif a.finish.sha and inputs.branch == a.merge.default_branch %}Fatto sul branch `{{ branch }}` (commit di merge `{{ a.finish.sha[:10] }}`, {{ a.merge.behind }} commit portati dentro): `{{ inputs.branch }}` non cambia da solo. Apri la PR e uniscila con **merge commit**, non squash: lo squash perde il legame con la storia unita e il prossimo merge della stessa sorgente tornerebbe in conflitto.
       {% elif a.advance.to %}Fatto: `{{ inputs.branch }}` ora è `{{ a.advance.to }}` ({{ a.merge.behind }} commit di `{{ a.merge.default }}` portati dentro){% if a.advance.pushed %}, pubblicato su origin{% endif %}.
       {% else %}Non concluso: `{{ inputs.branch }}` non è cambiato. {% if not a.check.ok %}Restano marcatori di conflitto in: {{ a.check.left | join(', ') }}.{% elif not a.gates.ok %}I gate non passano dopo la risoluzione.{% elif a.resolve.status != 'done' %}L'agente si è fermato: {{ a.resolve.reason }}{% endif %}
       {% endif %}

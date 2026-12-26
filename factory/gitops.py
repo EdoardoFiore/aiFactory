@@ -305,12 +305,22 @@ async def _pr_for(repo: Path, a: dict[str, Any]) -> dict[str, Any]:
                 break
             await asyncio.sleep(1.5)
         rr = await c.get(f"{G.API}/repos/{owner}/{name}", headers=G._headers())
+        rc = await c.get(f"{G.API}/repos/{owner}/{name}/pulls/{int(number)}/commits", headers=G._headers(),
+                         params={"per_page": 100})
     repo_j = rr.json() if rr.status_code == 200 else {}
     allowed = [m for m, k in (("squash", "allow_squash_merge"), ("merge", "allow_merge_commit"),
                               ("rebase", "allow_rebase_merge")) if repo_j.get(k, True)]
-    method = a.get("method") if a.get("method") in allowed else (allowed[0] if allowed else "merge")
+    # a PR that carries merge commits (e.g. another repository merged in) must keep them: squash or rebase
+    # would drop the link to the merged history, and the next merge of that source would conflict again
+    merges = rc.status_code == 200 and any(len(x.get("parents") or []) > 1 for x in rc.json())
+    pref = (["merge"] if merges else []) + allowed
+    method = a.get("method") if a.get("method") in allowed else next((m for m in pref if m in allowed), "merge")
     info: dict[str, Any] = {"number": j["number"], "head": j["head"]["ref"], "base": j["base"]["ref"],
                             "method": method, "warnings": [], "blocked": None}
+    if merges and method != "merge":
+        info["warnings"].append(f"la PR contiene commit di merge: con «{method}» si perde il legame con la storia "
+                                "unita e il prossimo merge di quella sorgente tornerà in conflitto; usa «merge commit»"
+                                + ("" if "merge" in allowed else " (va abilitato nelle impostazioni del repository)"))
     state = j.get("mergeable_state")
     if j.get("merged"):
         info["blocked"] = "la PR è già unita"

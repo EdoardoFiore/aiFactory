@@ -179,3 +179,32 @@ async def test_assistant_git_card_shows_the_plan_and_runs_as_planned(env):
     assert ends and card["kind"] == "git_op" and any("fast-forward" in s for s in card["payload"]["steps"])
     res = await a._execute("git_op", card["payload"])
     assert res["updated"] and (repo / "b.py").exists()
+
+
+async def test_sync_branch_on_the_default_branch_keeps_it_for_a_pr(env, monkeypatch):
+    db, p, repo, other = env
+    sh(repo, "checkout", "-q", "-b", "upstream")
+    commit(repo, "up.py", "u\n", "upstream release")
+    sh(repo, "checkout", "-q", "main")
+    commit(repo, "mine.py", "m\n", "fork work")
+    before = sh(repo, "rev-parse", "main")
+    up = sh(repo, "rev-parse", "upstream")
+
+    async def fake_source(r, url, ref):  # stands for the upstream repository: no network in tests
+        return {"ref": "v9.9.9", "sha": up, "local": "refs/heads/upstream"}
+    monkeypatch.setattr(GO, "fetch_source", fake_source)
+    from factory.events import EventBus
+    from factory.runner import Runner
+    from factory.skills import SkillRegistry
+    runner = Runner(db, EventBus(db), SkillRegistry())
+    rid = await runner.start("gp", "sync-branch", {"branch": "main", "source_url": "https://github.com/up/app.git",
+                                                   "source_ref": "v9.*"}, simulate=True)
+    await runner.tasks[rid]
+    run = db.get_run(rid)
+    assert run["status"] == "done", run["error"]
+    assert sh(repo, "rev-parse", "main") == before  # the default branch never moves by itself
+    br = run["branch"]
+    assert br == f"factory/{rid}" and "up.py" in sh(repo, "ls-tree", "--name-only", br)
+    assert len(sh(repo, "rev-list", "--parents", "-1", br).split()) == 3  # a merge commit, for a PR
+    report = (C.DATA_DIR / "runs" / rid / "REPORT.md").read_text()
+    assert "merge commit" in report

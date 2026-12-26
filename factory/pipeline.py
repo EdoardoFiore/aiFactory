@@ -1360,12 +1360,14 @@ class Engine:
             ctx.bus.publish(ctx.run_id, "log", sid, message=f"sorgente {label}: {src['sha'][:10]}")
         behind = int((await workspace.git("rev-list", "--count", f"HEAD..{source}", cwd=ctx.ws)).strip() or 0)
         if not behind:
-            return {"default": label, "behind": 0, "clean": True, "conflicts": [], "head": head}
+            return {"default": label, "behind": 0, "clean": True, "conflicts": [], "head": head,
+                    "default_branch": default}
         await workspace.git(*workspace.GIT_ID, "merge", "--no-ff", "--no-commit", source, cwd=ctx.ws, check=False)
         conflicts = [f for f in (await workspace.git("diff", "--name-only", "--diff-filter=U", cwd=ctx.ws)).splitlines() if f]
         ctx.bus.publish(ctx.run_id, "log", sid, message=f"merge di {label} ({behind} commit): "
                         + (f"{len(conflicts)} file in conflitto" if conflicts else "nessun conflitto"))
-        return {"default": label, "behind": behind, "clean": not conflicts, "conflicts": conflicts, "head": head}
+        return {"default": label, "behind": behind, "clean": not conflicts, "conflicts": conflicts, "head": head,
+                "default_branch": default}
 
     async def b_conflict_check(self, args: dict, sid: str) -> Any:
         """No conflict markers left in the files that conflicted (nor anywhere in the change)."""
@@ -1400,6 +1402,9 @@ class Engine:
         if not ctx.ws or not ctx.project or not target or target.startswith("-") or not BRANCH_RX.match(target):
             raise StepFailed("branch da aggiornare non valido")
         repo = Path(ctx.project["path"])
+        from .branches import default_branch
+        if target == await default_branch(repo):  # the default branch changes only through a PR (or a git op)
+            return {"branch": target, "skipped": True, "kept_on": ctx.branch}
         new = (await workspace.git("rev-parse", "HEAD", cwd=ctx.ws)).strip()
         old = (await workspace.git("rev-parse", "--verify", "--quiet", f"refs/heads/{target}", cwd=repo,
                                    check=False)).strip()
