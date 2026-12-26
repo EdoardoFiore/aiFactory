@@ -49,8 +49,10 @@ def wants_sdk(model: str) -> bool:
     return available() and (model.startswith("anthropic/") or model.startswith("claude"))
 
 
-def guard(ws: Path, protect: list[str], tool: str, args: dict[str, Any]) -> str | None:
-    """Why a built-in tool call is refused, or None. Paths must stay in the worktree."""
+def guard(ws: Path, protect: list[str], tool: str, args: dict[str, Any],
+          read_roots: list[Path] | None = None) -> str | None:
+    """Why a built-in tool call is refused, or None. Paths must stay in the worktree; reads may also go to the
+    read roots (knowledge, related projects, repositories and sites), never writes."""
     root = ws.resolve()
     for k in PATH_KEYS:
         v = args.get(k)
@@ -59,7 +61,12 @@ def guard(ws: Path, protect: list[str], tool: str, args: dict[str, Any]) -> str 
         p = Path(str(v))
         full = (p if p.is_absolute() else root / p).resolve()
         if not full.is_relative_to(root):
-            return f"{v}: outside the repository"
+            if tool not in ("Edit", "Write") and any(full.is_relative_to(r.resolve()) for r in read_roots or []):
+                if ".git" in full.parts:
+                    return f"{v}: git internals are not accessible"
+                continue
+            return f"{v}: outside the repository" + (" (other directories are read-only)"
+                                                      if tool in ("Edit", "Write") and read_roots else "")
         rel = full.relative_to(root).as_posix()
         if rel == ".git" or rel.startswith(".git/"):
             return f"{v}: git internals are not accessible"
@@ -82,7 +89,7 @@ def _env(cfg_dir: Path) -> dict[str, str]:
 
 async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, model: str, max_turns: int,
               web: bool, session: "sandbox.Session", sandboxes: dict[str, dict[str, Any]],
-              protect: list[str], max_output: int = 20000) -> dict[str, Any]:
+              protect: list[str], max_output: int = 20000, read_roots: list[Path] | None = None) -> dict[str, Any]:
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage, TextBlock,
                                   ToolUseBlock, create_sdk_mcp_server, query, tool)
     ws: Path = ctx.ws
@@ -124,7 +131,7 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
         if name not in BUILTIN:
             why = f"{name} is not available here"
         else:
-            why = guard(ws, protect, name, args)
+            why = guard(ws, protect, name, args, read_roots)
         if why:
             ctx.bus.publish(ctx.run_id, "warning", step_id, message=f"refused {name}: {why}")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -144,7 +151,7 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
         tools=list(BUILTIN), allowed_tools=[*BUILTIN, *names],
         disallowed_tools=["Bash", "WebFetch", "WebSearch", "Task", "Agent", "Skill", "NotebookEdit"],
         setting_sources=[], strict_mcp_config=True, skills=[], mcp_servers={"factory": server},
-        permission_mode="dontAsk", cwd=str(ws), max_turns=max_turns, max_budget_usd=round(left, 4),
+        permission_mode="dontAsk", cwd=str(ws), add_dirs=[str(r) for r in read_roots or []], max_turns=max_turns, max_budget_usd=round(left, 4),
         model=model.removeprefix("anthropic/"), fallback_model=fallback.removeprefix("anthropic/") if fallback else None,
         system_prompt=system, env=_env(cfg_dir), settings=json.dumps({"autoMemoryEnabled": False}),
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool], on_failure="block")]},

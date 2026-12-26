@@ -1,4 +1,5 @@
 {% include 'shared/sandboxes.md' %}
+{% include 'shared/related.md' %}
 {% if knowledge.exists('PROJECT.md') %}
 ## Project knowledge (PROJECT.md)
 {{ knowledge.get('PROJECT.md') | trunc(40000) }}

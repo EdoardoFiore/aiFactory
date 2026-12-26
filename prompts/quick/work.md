@@ -40,3 +40,5 @@ The repository's AGENTS.md (if any) has its conventions: read it.
    request the `feature` pipeline should receive (goal, behaviour, acceptance criteria, what you found).
 6. Reply `blocked` when something outside your reach stops you (missing access, sandbox not working,
    the request contradicts the code), with what you tried.
+
+{% include 'shared/related.md' %}

@@ -9,7 +9,7 @@ import re
 
 SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command", "build_command",
                  "install_command", "notes", "components", "web_access", "web_domains", "web_blocked",
-                 "preview_command", "preview_port", "pull_before_run", "ci_autofix"}
+                 "preview_command", "preview_port", "pull_before_run", "ci_autofix", "related_projects"}
 WEB_ACCESS = ("off", "docs", "open")
 COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "build_command",
                   "network")

@@ -31,6 +31,7 @@ const SETTINGS: [string, string, string][] = [
   ["build_command", "Comando build (su una copia: i file che cambia non finiscono nel commit)", "es. npm run build"],
   ["preview_command", "Comando anteprima (avvia l'app)", "vuoto = da Procfile, script dev/start di package.json o Makefile"],
   ["preview_port", "Porta dell'anteprima", "es. 8000"],
+  ["related_projects", "Fonti collegate (lette in sola lettura dai run)", "altri progetti, owner/repo o URL di siti, separati da virgola"],
 ];
 
 export function ProjectsView(props: {

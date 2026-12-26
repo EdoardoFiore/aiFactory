@@ -14,6 +14,7 @@ inputs:
   - {name: base, type: text, default: main, label: "Branch base"}
   - {name: head, type: text, default: HEAD, label: "Branch o commit da rivedere"}
   - {name: focus, type: text, label: "Cosa deve fare il cambiamento (opzionale)"}
+  - {name: related, type: projects, label: "Fonti collegate in sola lettura: altri progetti, repository online, siti (vuoto = quelle del progetto)"}
   - {name: language, type: text, default: italiano, label: "Lingua del report"}
   - {name: web, type: bool, default: true, label: "Ricerca web per advisory e CVE (solo ricerca, niente pagine)"}
 

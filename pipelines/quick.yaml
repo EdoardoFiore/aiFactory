@@ -19,6 +19,7 @@ inputs:
   - {name: model, type: text, label: "Modello (vuoto = ruolo quick, Sonnet)"}
   - {name: web, type: bool, default: true, label: "Web (lato server Anthropic, secondo l'accesso web del progetto)"}
   - {name: previous, type: text, label: "Giro precedente da continuare (id del run)"}
+  - {name: related, type: projects, label: "Fonti collegate in sola lettura: altri progetti, repository online, siti (vuoto = quelle del progetto)"}
 
 steps:
   - id: loop

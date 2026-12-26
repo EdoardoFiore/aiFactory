@@ -255,7 +255,7 @@ export interface Job {
 
 export interface PipelineInput {
   name: string;
-  type?: "text" | "bool" | "int" | "select" | "connection" | "connections";
+  type?: "text" | "bool" | "int" | "select" | "connection" | "connections" | "projects";
   label?: string;
   default?: any;
   required?: boolean;

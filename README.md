@@ -400,6 +400,34 @@ as projects; then run onboarding.
 - Only https URLs are accepted (`ext::`, `file://`, ssh and local paths are refused), hooks are
   disabled for the clone, and no code from the repository runs outside the Docker sandbox.
 
+## Related sources: other projects, repositories and sites
+
+A run works on one project but can read others, read-only. `feature`, `quick` and `code-review` have
+a **Fonti collegate** input (a list), and a project can set **related_projects** in its settings
+(used when the input is empty). Each entry is one of:
+
+- **a factory project** (name or id): its code at the default branch, through a detached worktree, and
+  its knowledge (PROJECT.md, modules, briefs). When commits landed after its last onboarding, the run
+  says how many and which files changed, and agents are told to read the code for those files. A
+  project without onboarding still works (code only);
+- **an online repository**: `owner/repo`, an https URL on GitHub, GitLab, Bitbucket or Codeberg, any URL
+  ending in `.git`, or `repo:<url>`. It is cloned shallow for that run;
+- **a web site or web app**: `https://…` (or `site:<url>`). Up to 30 public pages of the same host are
+  saved as text with their links, breadth-first from that URL. robots.txt is respected and private
+  addresses are refused.
+
+Agents read them with the usual read tools (native and Claude Agent SDK) and are told that statements
+about a related source must match its code or pages, the code winning over its docs. Nothing of them is
+executed, written or committed. They live under `data/workspaces/<run>.ref-<n>` and are removed when the
+run ends (the janitor removes what a stopped server left).
+
+Example: a documentation site for an application. Onboard the site's project, set its
+`related_projects` to the application's project and to the current site's URL, then ask (in the panel
+or the assistant) for a `feature` such as "update the site with the v2 features and write user guides,
+checking every documented procedure against the application's code". The assistant reads the other
+project itself before writing the request, and proposes `related_projects` when two projects always go
+together.
+
 ## Web access
 
 Models can search the web, under one rule: **a step that can open arbitrary pages never sees the

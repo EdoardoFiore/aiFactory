@@ -86,7 +86,7 @@ def _now(a: Active) -> set[str]:
 
 def _owned(name: str, runs: Active, jobs: Active) -> bool:
     """Asked again right before each removal: work may have started since the sweep began."""
-    if name in _now(runs):
+    if name in _now(runs) or name.split(".ref-", 1)[0] in _now(runs):  # a run's related sources (factory.related)
         return True
     for prefix in ("prepare-", "detect-", "preview-"):  # detached worktrees of jobs
         if name.startswith(prefix) and name[len(prefix):] in _now(jobs):

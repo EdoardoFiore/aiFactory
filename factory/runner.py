@@ -118,6 +118,11 @@ class Runner:
             if not g["ok"]:
                 raise BranchLimit(g["message"])
         clean = validate_inputs(pipeline, inputs or {})
+        from . import related
+        projects = self.db.list_projects()
+        for spec in pipeline.get("inputs", []):  # related sources: known projects, valid URLs, never itself
+            if spec.get("type") == "projects" and clean.get(spec["name"]):
+                clean[spec["name"]] = related.resolve(clean[spec["name"]], projects, project["id"] if project else None)
         overrides = {k: v for k, v in (limit_overrides or {}).items() if k != "mock"}
         if overrides.get("output_style") not in (None, "", *OUTPUT_STYLES):
             raise ValueError(f"output_style must be one of {', '.join(OUTPUT_STYLES)}")
@@ -158,6 +163,7 @@ class Runner:
         return default
 
     async def _execute(self, rid: str, project: dict | None, pipeline: dict, inputs: dict, limits: dict) -> None:
+        from . import related
         run_dir = DATA_DIR / "runs" / rid
         run_dir.mkdir(parents=True, exist_ok=True)
         kdir = self.knowledge_dir(project)
@@ -195,6 +201,13 @@ class Runner:
                         self.bus.publish(rid, "warning", None, message=msg)
                     self.bus.publish(rid, "log", None, message=f"workspace {w['ws']} at {w['base_commit'][:10]}"
                                      + (f", branch {w['branch']}" if w["branch"] else ""))
+                specs = related.specs_for(inputs, pipeline, project)
+                if specs:
+                    ctx.related = await related.prepare(
+                        rid, specs, self.db, self,
+                        log=lambda m: self.bus.publish(rid, "log", None, message=m),
+                        warn=lambda m: self.bus.publish(rid, "warning", None, message=m),
+                        mock=bool(limits.get("mock")) or mock_enabled())
                 await Engine(ctx).run()
         except asyncio.CancelledError:
             status, error = "cancelled", "stopped by a human"
@@ -205,6 +218,11 @@ class Runner:
         except Exception as e:  # unexpected engine error
             status, error = "failed", f"{type(e).__name__}: {e}"
         finally:
+            if ctx.related:
+                try:
+                    await asyncio.shield(related.release(ctx.related))
+                except Exception as e:  # noqa: BLE001 - the janitor removes what is left
+                    self.bus.publish(rid, "warning", None, message=f"pulizia dei riferimenti: {e}")
             if w:
                 # the worktree is not needed after the run: the branch (if any) keeps the work, including
                 # what a stopped run had not committed yet

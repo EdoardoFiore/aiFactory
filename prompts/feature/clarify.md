@@ -27,3 +27,5 @@ Ask about its `[NEEDS CLARIFICATION]` marks first, then anything else it leaves 
 {% if knowledge.exists('PROJECT.md') %}{{ knowledge.get('PROJECT.md') | trunc(25000) }}
 {% else %}Languages: {{ a.repomap.languages | tojson(None) }}; manifests: {{ a.repomap.manifests | join(', ') }}
 {% endif %}
+
+{% include 'shared/related.md' %}

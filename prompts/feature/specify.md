@@ -41,3 +41,5 @@ Rules:
 - Every interview answer goes under `## Clarifications` / `### Session {{ today }}` as `- Q: … → A: …` **and** into the sections it affects. Delegated answers go under `## Assumptions` too.
 - What is still unknown and would change the result: inline `[NEEDS CLARIFICATION: …]`, at most 3. Everything else: a reasonable default under Assumptions.
 - Write in the language of the request. Return only the Markdown of `spec.md`.
+
+{% include 'shared/related.md' %}

@@ -219,6 +219,10 @@ def validate_inputs(pipeline: dict, inputs: dict[str, Any]) -> dict[str, Any]:
                 v = str(v).strip()
                 if not CN.exists(v):
                     raise ValueError(f"input '{n}': connection '{v}' does not exist")
+            elif t == "projects":  # related sources (factory.related): checked against the projects at start
+                items = v if isinstance(v, list) else re.split(r"[,\n]", str(v))
+                out[n] = [str(x).strip() for x in items if str(x).strip()]
+                continue
             elif t == "connections":
                 items = v if isinstance(v, list) else [x for x in str(v).replace(" ", "").split(",")]
                 v = [str(x).strip() for x in items if str(x).strip()]
@@ -354,6 +358,7 @@ class RunContext:
     stack: tuple[str, ...] = ()      # names of the pipelines being run, outermost first
     resume_dir: Path | None = None   # run dir of the interrupted run this one resumes (its step cache)
     drop_branch: bool = False        # the run's branch is redundant at the end (its work moved to another)
+    related: list[Any] = field(default_factory=list)  # related.Related: other projects, repos, sites, read-only
 
     def http_quota(self) -> None:
         cap = int(self.limits.get("max_http_calls", 80))
@@ -416,6 +421,7 @@ class RunContext:
             "has": lambda b: shutil.which(b) is not None, "round": None, "item": None, "index": None,
             "web_ok": web_available() or bool(self.limits.get("mock")),
             "connection": _conn_view, "speckit": speckit_template,
+            "related": [r.view() for r in self.related],
             "now": time.strftime("%Y-%m-%d %H:%M"), "today": time.strftime("%Y-%m-%d"),
         }
         if scope:
@@ -784,6 +790,9 @@ class Engine:
         read_roots = [Path(p).resolve() for p in (render_value(step.get("read_roots", []), tc) or []) if p]
         if ctx.kdir and ctx.kdir.exists() and not isolated:
             read_roots.append(ctx.kdir.resolve())
+        if not isolated:  # related projects, repositories and sites: read-only, never a write root
+            for r in ctx.related:
+                read_roots += [x.resolve() for x in (r.path, r.kdir) if x and x.exists()]
         if isolated:
             read_roots = []
         protect = limits_config().get("safety", {}).get("write_protect", [])
@@ -824,7 +833,8 @@ class Engine:
                 out = await sdk_agent.run(
                     ctx, role=role, system=sys_prompt, user=user_prompt(step, tc, ctx, sid), step_id=sid, model=model,
                     max_turns=max_steps, web=tctx.web_ask is not None, session=session or sandbox.Session(ctx.ws, ctx.sandbox_cfg()),
-                    sandboxes=ctx.sandboxes(), protect=protect, max_output=int(ad.get("max_tool_output_chars", 20000)))
+                    sandboxes=ctx.sandboxes(), protect=protect, max_output=int(ad.get("max_tool_output_chars", 20000)),
+                    read_roots=read_roots)
                 written.extend(out["files"])
                 if out["stopped"]:
                     ctx.bus.publish(ctx.run_id, "warning", sid, message=f"agent stopped: {out['stopped']}")

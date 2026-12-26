@@ -127,7 +127,8 @@ SPECS = [
     _fn("run_followups", "After a run: whether a PR can be opened (or the one already open), and project commands "
         "detected on its branch that differ from the settings.", {"run_id": {"type": "string"}}, ["run_id"]),
     _fn("propose_project_settings", "Propose changing project settings (sandbox_image, test_command, "
-        "lint_command, typecheck_command, build_command, install_command, sandbox_network, notes, components: a list of "
+        "lint_command, typecheck_command, build_command, install_command, sandbox_network, notes, related_projects "
+        "(comma-separated related sources runs read by default: project names, owner/repo, site URLs), components: a list of "
         "{name, dir, image, install_command, test_command, lint_command, typecheck_command, network} for other "
         "stacks in the repository, each in its own image; the list replaces the current one). settings_json is a JSON "
         "object as text with only the keys to change. Ends your turn.",

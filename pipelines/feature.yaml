@@ -21,6 +21,7 @@ inputs:
   - {name: semgrep, type: bool, default: false, label: "Esegui semgrep nei gate (scarica regole)"}
   - {name: web, type: bool, default: true, label: "Ricerca web (fatti del piano, critica, advisory nelle review di sicurezza)"}
   - {name: connections, type: connections, label: "Sistemi esterni coinvolti (connessioni)"}
+  - {name: related, type: projects, label: "Fonti collegate in sola lettura: altri progetti, repository online, siti (vuoto = quelle del progetto)"}
   - {name: explore, type: select, options: [auto, always, never], default: auto, label: "Esplora le connessioni prima del piano (auto = solo se manca la guida)"}
   - {name: interview, type: bool, default: true, label: "Fai domande prima del piano (intervista a turni)"}
   - {name: spec, type: text, label: "Spec esistente da continuare (cartella nel repo, es. specs/003-export)"}

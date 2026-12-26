@@ -190,7 +190,16 @@ export default function NewRunView(props: {
             )}
             <Uses p={p} project={props.projects.find((x) => x.id === projectId)} state={props.state} />
             {p.inputs.map((i) => (
-              i.type === "connections" ? (
+              i.type === "projects" ? (
+                <RelatedPick
+                  key={i.name}
+                  label={i.label || i.name}
+                  projects={props.projects.filter((x) => x.id !== projectId)}
+                  own={props.projects.find((x) => x.id === projectId)}
+                  value={Array.isArray(inputs[i.name]) ? inputs[i.name] : []}
+                  onChange={(v) => setInputs({ ...inputs, [i.name]: v })}
+                />
+              ) : i.type === "connections" ? (
                 <fieldset key={i.name} className="field connpick">
                   <legend>{i.label || i.name}</legend>
                   {conns.length === 0 && <span className="dim small">Nessuna connessione: aggiungile in Impostazioni → Connessioni.</span>}
@@ -460,5 +469,50 @@ function HowItWorks(props: { p: Pipeline; skills: Skill[] }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** Related sources of a run: other factory projects (ticked) plus online repositories and sites (typed). */
+function RelatedPick(props: {
+  label: string;
+  projects: Project[];
+  own?: Project;
+  value: string[];
+  onChange: (v: string[]) => void;
+}) {
+  const names = new Set(props.projects.map((x) => x.name));
+  const picked = props.value.filter((v) => names.has(v));
+  const others = props.value.filter((v) => !names.has(v));
+  const [text, setText] = useState(others.join(", "));
+  const set = (ps: string[], t: string) =>
+    props.onChange([...ps, ...t.split(/[,\n]/).map((x) => x.trim()).filter(Boolean)]);
+  const dflt = String(props.own?.settings?.related_projects || "").trim();
+  return (
+    <fieldset className="field connpick">
+      <legend>{props.label}</legend>
+      {props.projects.map((x) => (
+        <label key={x.id} className="field field--check">
+          <input
+            type="checkbox"
+            checked={picked.includes(x.name)}
+            onChange={(e) => set(e.target.checked ? [...picked, x.name] : picked.filter((n) => n !== x.name), text)}
+          />
+          <span>{x.name}</span>
+        </label>
+      ))}
+      <input
+        value={text}
+        placeholder="owner/repo, https://github.com/…, https://sito.example"
+        onChange={(e) => {
+          setText(e.target.value);
+          set(picked, e.target.value);
+        }}
+        aria-label="Repository online o siti"
+      />
+      <span className="dim small">
+        Codice e knowledge dei progetti, un clone dei repository e le pagine pubbliche dei siti: solo lettura, rimossi a fine run.
+        {dflt && !props.value.length ? ` Vuoto = quelle del progetto: ${dflt}.` : ""}
+      </span>
+    </fieldset>
   );
 }
