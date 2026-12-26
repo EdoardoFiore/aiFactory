@@ -320,6 +320,10 @@ export default function App() {
               setPreset({ pipeline: "feature", projectId: pid, inputs });
               setView("new");
             }}
+            onRunPreset={(pipeline, pid, inputs) => {
+              setPreset({ pipeline, projectId: pid, inputs });
+              setView("new");
+            }}
           />
         )}
         {view === "knowledge" && <KnowledgeView projects={projects} notify={notify} />}

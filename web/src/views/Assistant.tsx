@@ -24,6 +24,8 @@ const TOOL_LABEL: Record<string, string> = {
   run_status: "stato del run",
   github_repos: "repository GitHub",
   github_search: "ricerca su GitHub",
+  github_issues: "issue del progetto",
+  github_issue: "lettura di una issue",
   code_tree: "file del progetto",
   code_read: "lettura del codice",
   code_search: "ricerca nel codice",
@@ -41,6 +43,7 @@ const KIND_LABEL: Record<string, string> = {
   clone_repo: "Clonazione repository",
   project_settings: "Impostazioni progetto",
   open_pr: "Apri PR",
+  issue_comment: "Commento sulla issue",
   git_op: "Git",
 };
 
@@ -454,6 +457,9 @@ function Proposal(props: {
             </div>
             <div className="small dim">Il codice di terzi viene clonato nella cartella dati e gira solo nella sandbox Docker.</div>
           </>
+        )}
+        {it.kind === "issue_comment" && (
+          <div className="small dim">Commento pubblico su GitHub per la issue del run {p.run_id}: il testo è nel report del run.</div>
         )}
         {it.kind === "git_op" && (
           <>

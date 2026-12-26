@@ -6,6 +6,7 @@ import { ImportProject } from "./ImportProject";
 import { JobCard } from "../components/Jobs";
 import { QuickFeature } from "../components/QuickFeature";
 import { useJobs } from "../hooks";
+import { Issues } from "../components/Issues";
 import { Branches } from "../components/Branches";
 
 type Notify = (msg: string, tone?: string) => void;
@@ -42,9 +43,12 @@ export function ProjectsView(props: {
   onNewProject: () => void;
   onStarted: (rid: string) => void;
   onFeatureMore: (pid: string, inputs: Json) => void;
+  onRunPreset: (pipeline: string, pid: string, inputs: Json) => void;
 }) {
   const [sel, setSel] = useState<string | null>(null);
-  const [ptab, setPtab] = useState<"settings" | "branches">(location.hash.endsWith("/branches") ? "branches" : "settings");
+  const [ptab, setPtab] = useState<"settings" | "branches" | "issues">(
+    location.hash.endsWith("/branches") ? "branches" : location.hash.endsWith("/issues") ? "issues" : "settings",
+  );
   const [settings, setSettings] = useState<Json>({});
   const [det, setDet] = useState<Detection | null>(null);
   const [detAsked, setDetAsked] = useState(false); // shown even when nothing differs: the user asked
@@ -105,7 +109,7 @@ export function ProjectsView(props: {
         />
       </Pane>
       <Pane
-        title={p ? `${ptab === "branches" ? "Branch" : "Impostazioni"} · ${p.name}` : "Impostazioni"}
+        title={p ? `${ptab === "branches" ? "Branch" : ptab === "issues" ? "Issue" : "Impostazioni"} · ${p.name}` : "Impostazioni"}
         className="area-right"
         right={
           p ? (
@@ -114,6 +118,7 @@ export function ProjectsView(props: {
                 [
                   ["settings", "Impostazioni"],
                   ["branches", "Branch"],
+                  ["issues", "Issue"],
                 ] as const
               ).map(([k, l]) => (
                 <button key={k} role="tab" aria-selected={ptab === k} className={`linklike small ${ptab === k ? "on" : ""}`} onClick={() => setPtab(k)}>
@@ -124,6 +129,9 @@ export function ProjectsView(props: {
           ) : undefined
         }
       >
+        {p && ptab === "issues" && (
+          <Issues project={p} notify={props.notify} openRun={props.onStarted} onVerify={(n) => props.onRunPreset("issue", p.id, { issue: n })} />
+        )}
         {p && ptab === "branches" && <Branches project={p} notify={props.notify} openRun={props.onStarted} reloadProjects={props.reload} />}
         {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
         {p && ptab === "settings" && (

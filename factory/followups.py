@@ -88,7 +88,10 @@ class Followups:
     # -- after every run ----------------------------------------------------------------
     async def after_run(self, rid: str, status: str) -> None:
         run = self.db.get_run(rid)
+        issue_run = bool(run and status == "done" and (run.get("inputs") or {}).get("issue"))
         if not run or status != "done" or not run.get("branch") or not run.get("project_id"):
+            if issue_run:  # a verdict without commits still has a comment to offer for its issue
+                self.bus.publish(rid, "followup", None, what="ready")
             return
         project = self.db.get_project(run["project_id"])
         if not project:
@@ -97,6 +100,8 @@ class Followups:
         base, branch = run.get("base_commit"), run["branch"]
         ahead = (await W.git("rev-list", "--count", f"{base}..{branch}", cwd=repo, check=False)).strip()
         if not ahead or ahead == "0":
+            if issue_run:
+                self.bus.publish(rid, "followup", None, what="ready")
             return
         changed = (await W.git("diff", "--name-only", f"{base}...{branch}", cwd=repo, check=False)).split()
         build = sorted({f for f in changed if BUILD_RX.search(f)})
@@ -204,6 +209,9 @@ class Followups:
         if not body:
             report = (DATA_DIR / "runs" / rid / "REPORT.md")
             body = report.read_text(encoding="utf-8")[:20000] if report.is_file() else ""
+        issue = (run.get("inputs") or {}).get("issue")
+        if issue and not re.search(rf"(?i)\b(fix(es|ed)?|close[sd]?|resolve[sd]?) #{int(issue)}\b", body):
+            body += f"\n\nFixes #{int(issue)}"  # merging the PR closes the issue it fixes
         body += ("\n\n---\n" + (f"Specifica: `{spec}/`  \n" if spec else "")
                  + f"Creata da aiFactory, run `{rid}` (branch `{run['branch']}`, costo ${run.get('cost_usd') or 0:.2f}).")
         return {**out, "available": not saved.get("pr"), "owner": gh[0], "repo": gh[1], "branch": run["branch"],
@@ -271,6 +279,55 @@ class Followups:
         return self.jobs.start("pr", f"Apri PR · {rid}", work, project_id=run.get("project_id"),
                                meta={"run_id": rid})
 
+    async def issue_info(self, rid: str) -> dict[str, Any] | None:
+        """The comment a run drafted for the GitHub issue it worked on, and whether it can be posted.
+        None when the run is not about an issue."""
+        run = self.db.get_run(rid)
+        n = ((run or {}).get("inputs") or {}).get("issue")
+        if not run or not n:
+            return None
+        saved = load(rid).get("issue_comment") or {}
+        text = ((_artifact(rid, "approve.json") or {}).get("issue_comment") or "").strip()
+        out: dict[str, Any] = {"number": int(n), "available": False, "posted": saved or None, "text": text,
+                               "reason": None}
+        if run["status"] in ("queued", "running", "waiting"):
+            return {**out, "reason": "il run è in corso"}
+        if saved:
+            return {**out, "reason": "commento già pubblicato"}
+        if not text:
+            return {**out, "reason": "il run non ha scritto un commento"}
+        project = self.db.get_project(run.get("project_id") or "")
+        gh = await GH.project_repo(project) if project else None
+        if not gh:
+            return {**out, "reason": "il repository non ha un remote GitHub (origin)"}
+        if not GH.token():
+            return {**out, "reason": "manca GITHUB_TOKEN (Impostazioni → Chiavi API)"}
+        pr = load(rid).get("pr") or {}
+        if pr.get("url"):
+            text += f"\n\nPull request: {pr['url']}"
+        return {**out, "available": True, "owner": gh[0], "repo": gh[1], "text": text}
+
+    def comment_issue(self, rid: str) -> dict[str, Any]:
+        """Post the run's comment on its issue as a job (only after a human asked for it)."""
+        run = self.db.get_run(rid)
+        if not run:
+            raise ValueError("run non trovato")
+
+        async def work(job: Any) -> dict[str, Any]:
+            info = await self.issue_info(rid)
+            if not info or not info["available"]:
+                raise RuntimeError((info or {}).get("reason") or "commento non disponibile")
+            job.step(f"commento sulla issue #{info['number']} di {info['owner']}/{info['repo']}")
+            res = await GH.comment_issue(info["owner"], info["repo"], info["number"],
+                                         info["text"] + f"\n\n---\nScritto da aiFactory, run `{rid}`.")
+            _save(rid, {"issue_comment": {"url": res["url"], "at": __import__("time").time()}})
+            self.bus.publish(rid, "followup", None, what="issue_comment", url=res["url"], number=info["number"])
+            job.step(f"pubblicato: {res['url']}")
+            return res
+
+        return self.jobs.start("issue", f"Commenta issue · {rid}", work, project_id=run.get("project_id"),
+                               meta={"run_id": rid})
+
     async def preview_plan(self, rid: str) -> dict[str, Any]:
         run = self.db.get_run(rid)
         project = self.db.get_project((run or {}).get("project_id") or "")
@@ -309,7 +366,8 @@ class Followups:
                               "open": ov["counts"]["open"], "limit": ov["rules"]["max_open"]}
             except Exception:  # the overview is a hint: never break the after-run panel
                 branch = None
-        return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"), "branch": branch,
+        return {"pr": await self.pr_info(rid), "issue": await self.issue_info(rid), "detect": d.get("detect"),
+                "commits": d.get("commits"), "branch": branch,
                 "ci": d.get("ci"),
                 "build_files": d.get("build_files") or [], "preview": prev,
                 "preview_plan": await self.preview_plan(rid) if d.get("commits") else None}

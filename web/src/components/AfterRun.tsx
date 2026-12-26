@@ -15,7 +15,7 @@ export function AfterRun(props: { runId: string; reloadKey: unknown; notify: (ms
     const t = setTimeout(load, 300);
     return () => clearTimeout(t);
   }, [props.reloadKey]);
-  if (!f || (!f.commits && !f.pr.pr && !f.detect)) return null;
+  if (!f || (!f.commits && !f.pr.pr && !f.detect && !f.issue)) return null;
   const pr = f.pr;
   const det = f.detect;
   const sug = det ? Object.entries(det.suggestions) : [];
@@ -63,6 +63,32 @@ export function AfterRun(props: { runId: string; reloadKey: unknown; notify: (ms
           <span className="dim small">PR: {pr.reason}</span>
         )}
       </div>
+      {f.issue && (
+        <div className="afterrun__row">
+          {f.issue.posted ? (
+            <span>
+              💬 <a href={f.issue.posted.url} target="_blank" rel="noreferrer">commento sulla issue #{f.issue.number}</a>
+            </span>
+          ) : f.issue.available ? (
+            <>
+              <button
+                className="btn btn--small"
+                disabled={busy}
+                onClick={() => {
+                  if (confirm(`Pubblicare questo commento sulla issue #${f.issue!.number} di ${f.issue!.owner}/${f.issue!.repo}?\n\n${f.issue!.text}`))
+                    act(() => api.commentIssue(props.runId), "Commento in pubblicazione");
+                }}
+                title={f.issue.text}
+              >
+                💬 Commenta la issue #{f.issue.number}
+              </button>
+              <span className="dim small">pubblico su GitHub, con il link alla PR se aperta</span>
+            </>
+          ) : (
+            <span className="dim small">Issue #{f.issue.number}: {f.issue.reason}</span>
+          )}
+        </div>
+      )}
       {(f.preview || f.preview_plan) && (
         <div className="afterrun__row">
           {f.preview?.status === "ready" ? (

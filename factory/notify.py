@@ -53,6 +53,8 @@ COMMANDS = [  # (command, description for Telegram's "/" menu, usage shown by /h
     ("stop", "ferma un run", "/stop &lt;run&gt;"),
     ("after", "cosa fare dopo un run: PR, unione, anteprima", "/after &lt;run&gt;"),
     ("digest", "riepilogo delle ultime 24 ore", "/digest [ai|base]"),
+    ("projects", "progetti: onboarding, GitHub, run attivi", "/projects"),
+    ("issues", "issue aperte di un progetto, da verificare e correggere", "/issues [progetto] [filtro]"),
     ("new", "nuova conversazione con l'assistente", "/new"),
     ("project", "progetto della conversazione", "/project [nome]"),
     ("model", "modello che risponde", "/model [nome]"),
@@ -126,6 +128,7 @@ class Messenger:
         self.followups: Any = None
         self._finals: dict[str, tuple[int, int, str]] = {}  # run → (primary chat, final message, text)
         self._git_pending: dict[str, dict[str, Any]] = {}  # key → a git operation waiting for its confirmation
+        self._issue_pending: dict[str, dict[str, Any]] = {}  # key → an issue run waiting for its confirmation
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
         self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
         self._digest_task: asyncio.Task | None = None
@@ -226,7 +229,7 @@ class Messenger:
                                 self.followups._pr_checked.pop(rid, None)
                             self._spawn(self._followup_card(rid))
                 if kind == "followup" and e.get("run_id") and e["data"].get("what") in ("ready", "detect", "pr", "applied", "preview",
-                                                                                      "pr_state"):
+                                                                                      "pr_state", "issue_comment"):
                     self._spawn(self._followup_card(e["run_id"]))
                 if kind == "followup" and e["data"].get("what") == "pr_failed":
                     self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
@@ -533,6 +536,12 @@ class Messenger:
                 row.append({"text": "⚙ Applica e prepara", "callback_data": f"fu:detp:{rid}"})
             elif sug:
                 lines.append("⚙ Comandi del progetto aggiornati")
+            iss = st.get("issue") or {}
+            if iss.get("posted"):
+                lines.append(f'💬 <a href="{html.escape(iss["posted"]["url"])}">Commento pubblicato</a> sulla issue #{iss["number"]}')
+            elif iss.get("available"):
+                lines.append(f"💬 Commento pronto per la issue #{iss['number']} (pubblico su GitHub)")
+                rows.append([{"text": f"💬 Commenta la issue #{iss['number']}", "callback_data": f"fu:ic:{rid}"}])
             prev, plan = st.get("preview") or {}, st.get("preview_plan") or {}
             if prev.get("status") == "ready":
                 lines.append(f"▶ Anteprima accesa sul computer del pannello: <code>{html.escape(prev['url'])}</code> "
@@ -616,6 +625,19 @@ class Messenger:
                     return "PR in preparazione…" + (" (bozza)" if what == "prd" else "")
             if what in ("ml", "mlp", "del", "mpr"):
                 return await self._git_ask(token, chat_id, rid, run, what)
+            if what in ("ic", "icy"):
+                info = await self.followups.issue_info(rid)
+                if not info or not info.get("available"):
+                    self._spawn(self._followup_card(rid, force=True))
+                    return ((info or {}).get("reason") or "non più disponibile")[:180]
+                if what == "ic":  # show the exact text first: it is public
+                    await self._reply(token, chat_id,
+                                      f"<b>Commento per la issue #{info['number']}</b> di {html.escape(info['owner'])}/"
+                                      f"{html.escape(info['repo'])}:\n\n{html.escape(info['text'][:3200])}",
+                                      {"inline_keyboard": [[{"text": "✅ Pubblica", "callback_data": f"fu:icy:{rid}"}]]})
+                    return "Controlla il testo e conferma"
+                self.followups.comment_issue(rid)
+                return "Commento in pubblicazione…"
             if what == "prev":
                 await self.followups.start_preview(rid)
                 return "Anteprima in avvio: il link arriva qui"
@@ -624,6 +646,107 @@ class Messenger:
                 return "Impostazioni applicate" + (", preparazione avviata" if what == "detp" else "")
         except (ValueError, RuntimeError) as e:
             return str(e)[:180]
+        return "?"
+
+    # -- Telegram: projects and GitHub issues ---------------------------------------------
+    async def _projects_text(self) -> str:
+        from . import github as GH
+        active = {r["project_id"] for r in self.db.list_runs(100) if r["status"] in ("queued", "running", "waiting")}
+        lines = ["<b>Progetti</b>"]
+        for p in self.db.list_projects():
+            onb = (self.runner.knowledge_dir(p) / "PROJECT.md").is_file()
+            gh = await GH.project_repo(p)
+            lines.append(f"• <b>{html.escape(p['name'])}</b> · " + ("onboarding ✓" if onb else "senza onboarding")
+                         + (f" · {html.escape('/'.join(gh))}" if gh else " · senza GitHub")
+                         + (" · run attivo" if p["id"] in active else ""))
+        if len(lines) == 1:
+            return "Nessun progetto: aggiungilo dal pannello (Progetti) o chiedilo all'assistente."
+        return "\n".join(lines) + "\n\n/issues NOME per le issue aperte · /project NOME per parlarne con l'assistente"
+
+    def _project_named(self, word: str) -> dict | None:
+        w = word.strip().lower()
+        if not w:
+            return None
+        projs = self.db.list_projects()
+        return next((p for p in projs if w in (p["id"].lower(), p["name"].lower())), None)
+
+    async def _issues_cmd(self, token: str, chat_id: int, chat: dict, rest: str) -> None:
+        """/issues [project] [filter]: the open issues, each with a button to verify and fix it."""
+        from . import github as GH
+        first, _, tail = rest.strip().partition(" ")
+        proj = self._project_named(first)
+        query = tail if proj else rest.strip()
+        if not proj and self.assistant:  # the project of this chat's conversation with the assistant
+            title = chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id)
+            sess = self.assistant.for_channel("telegram", chat_id, f"Telegram · {title}")
+            proj = self.db.get_project(sess.get("project_id") or "") if sess.get("project_id") else None
+        if not proj:
+            names = ", ".join(html.escape(p["name"]) for p in self.db.list_projects()[:30])
+            await self._reply(token, chat_id, f"Di quale progetto? /issues NOME [filtro] — progetti: {names or 'nessuno'}")
+            return
+        try:
+            res = await GH.project_issues(self.db, proj, "open", "", query, 10)
+        except RuntimeError as e:
+            await self._reply(token, chat_id, f"⚠ {html.escape(str(e))}")
+            return
+        if not res["available"]:
+            await self._reply(token, chat_id, f"{html.escape(proj['name'])}: {html.escape(res['reason'])}")
+            return
+        if not res["issues"]:
+            await self._reply(token, chat_id, f"Nessuna issue aperta su {html.escape(res['repo'])}"
+                              + (f" per «{html.escape(query)}»." if query else "."))
+            return
+        lines = [f"<b>Issue aperte</b> · {html.escape(res['repo'])}" + (f" · «{html.escape(query)}»" if query else "")]
+        rows = []
+        for i in res["issues"]:
+            run = i.get("run")
+            lines.append(f'• <a href="{html.escape(i["url"])}">#{i["number"]}</a> {html.escape(i["title"][:120])}'
+                         + (f" [{html.escape(', '.join(i['labels'][:3]))}]" if i["labels"] else "")
+                         + (f" · run <code>{run['id'][-4:]}</code> {run['status']}" if run else ""))
+            rows.append({"text": f"🔎 #{i['number']}", "callback_data": f"is:{proj['id']}:{i['number']}"})
+        lines.append("\n🔎 = verifica sul codice con un test e, se confermata, correzione da approvare.")
+        await self._reply(token, chat_id, "\n".join(lines)[:4000],
+                          {"inline_keyboard": [rows[k:k + 4] for k in range(0, len(rows), 4)]})
+
+    async def _issue_callback(self, token: str, chat_id: int, message_id: int | None, data: str, who: str) -> str:
+        """is:<project>:<n> asks for a confirmation; isk:<key>:y|n starts (or drops) the issue run."""
+        from .config import limits_for
+        parts = data.split(":")
+        if parts[0] == "is" and len(parts) == 3 and parts[2].isdigit():
+            proj = self.db.get_project(parts[1])
+            if not proj:
+                return "Progetto non trovato"
+            key = secrets.token_hex(4)
+            self._issue_pending[key] = {"project_id": proj["id"], "number": int(parts[2]), "until": time.time() + 900}
+            for k in [k for k, v in self._issue_pending.items() if v["until"] < time.time()]:
+                self._issue_pending.pop(k, None)
+            cap = limits_for("issue").get("max_usd")
+            await self._reply(token, chat_id,
+                              f"<b>Verifica e correggi la issue #{parts[2]}</b> · {html.escape(proj['name'])}\n"
+                              "• un agente la confronta con il codice e scrive un test che la riproduce\n"
+                              "• se il test fallisce davvero, ti chiede di approvare la correzione\n"
+                              "• correzione, altri test, gate e revisione; PR e commento solo con la tua conferma\n"
+                              f"Spesa massima {_usd(cap)}.",
+                              {"inline_keyboard": [[{"text": "✅ Avvia", "callback_data": f"isk:{key}:y"},
+                                                    {"text": "✖ Annulla", "callback_data": f"isk:{key}:n"}]]})
+            return "Controlla e conferma"
+        if parts[0] == "isk" and len(parts) == 3:
+            p = self._issue_pending.pop(parts[1], None)
+            if message_id:
+                await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+                               reply_markup={"inline_keyboard": []})
+            if not p or p["until"] < time.time():
+                return "Richiesta scaduta: ripeti con /issues"
+            if parts[2] != "y":
+                return "Annullato"
+            try:
+                rid = await self.runner.start(p["project_id"], "issue", {"issue": p["number"]})
+            except Exception as e:  # noqa: BLE001 - branch limit, missing keys, ...: said to the user
+                await self._reply(token, chat_id, f"⚠ {html.escape(str(e)[:400])}")
+                return "Non avviato"
+            await self._reply(token, chat_id, f"▶ Avviato <code>{rid[-4:]}</code> (issue #{p['number']}, da {html.escape(who)}): "
+                              "le domande e l'esito arrivano qui.")
+            return "Avviato"
         return "?"
 
     async def _git_ask(self, token: str, chat_id: int, rid: str, run: dict, what: str) -> str:
@@ -856,6 +979,12 @@ class Messenger:
                          + (" · simulazione (gratis)" if p.get("simulate") else f" · spesa massima {_usd(cap)}"))
             for k, v in list((p.get("inputs") or {}).items())[:8]:
                 lines.append(f"• {html.escape(k)}: {html.escape(str(v)[:300])}")
+        elif card.get("kind") == "issue_comment":
+            from .followups import _artifact
+            run = self.db.get_run(p.get("run_id", "")) or {}
+            text = ((_artifact(run.get("id", ""), "approve.json") or {}).get("issue_comment") or "") if run else ""
+            lines.append(f"commento pubblico sulla issue #{(run.get('inputs') or {}).get('issue', '?')} (run {html.escape(p.get('run_id', ''))})")
+            lines.append(f"<blockquote>{html.escape(text[:1800])}</blockquote>")
         elif card.get("kind") == "git_op":
             proj = self.db.get_project(p.get("project_id")) if p.get("project_id") else None
             lines.append(f"git · {html.escape(p.get('op_title') or p.get('op', ''))}"
@@ -1095,6 +1224,9 @@ class Messenger:
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("gk:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._git_confirm(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith(("is:", "isk:")):
+                who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
+                answer = await self._issue_callback(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("as:"):
                 answer = await self._asst_callback(token, data)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("q:"):
@@ -1229,6 +1361,10 @@ class Messenger:
         elif cmd == "/digest":
             want = rest.lower() in ("ai", "sintesi") or bool((AS.load_prefs()["telegram"].get("digest") or {}).get("summary"))
             await self._reply(token, chat_id, await self._digest_full(want and rest.lower() != "base"))
+        elif cmd == "/projects":
+            await self._reply(token, chat_id, await self._projects_text())
+        elif cmd == "/issues":
+            await self._issues_cmd(token, chat_id, chat, rest)
         elif cmd == "/after":
             rid = self._find_run(rest)
             if not rid:

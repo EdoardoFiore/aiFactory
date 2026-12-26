@@ -1326,6 +1326,27 @@ class Engine:
         ctx.bus.publish(ctx.run_id, "log", sid, message=f"started run {rid} ({args['pipeline']})")
         return {"run_id": rid, "pipeline": args["pipeline"]}
 
+    async def b_github_issue(self, args: dict, sid: str) -> Any:
+        """An issue of the project's GitHub repository with its comments (text masked: see github._clean).
+        Written by anyone who can open issues: prompts show it as data, never as instructions."""
+        from . import github as GH
+        ctx = self.ctx
+        n = int(args["number"])
+        if ctx.limits.get("mock") or mock_enabled():
+            return {"number": n, "title": f"[mock] issue {n}: wrong result", "state": "open", "repo": "mock/mock",
+                    "url": f"https://github.com/mock/mock/issues/{n}", "author": "someone", "labels": ["bug"],
+                    "body": "Steps: call the function with an empty name. Expected: an error. Got: a crash.",
+                    "comment_list": [], "author_association": "NONE"}
+        gh = await GH.project_repo(ctx.project or {})
+        if not gh:
+            raise StepFailed("il progetto non ha un remote GitHub (origin): le issue non sono raggiungibili")
+        issue = await GH.get_issue(gh[0], gh[1], n)
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"issue #{n} di {issue['repo']}: {issue['title'][:120]} "
+                        f"({issue['state']}, {len(issue['comment_list'])} commenti)")
+        if issue["state"] != "open":
+            ctx.bus.publish(ctx.run_id, "warning", sid, message=f"la issue #{n} è {issue['state']}")
+        return issue
+
     async def b_diff(self, args: dict, sid: str) -> Any:
         ctx = self.ctx
         if not ctx.ws or not ctx.base_commit:

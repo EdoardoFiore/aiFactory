@@ -1,0 +1,211 @@
+title: Verifica e correggi una issue
+category: costruisci
+use_when: >
+  Una issue aperta su GitHub: capire se è vera, riprodurla con un test e, se lo è, correggerla.
+produces: >
+  Il verdetto con le prove (un test che fallisce prima e passa dopo), la correzione sul branch
+  factory/<run> con altri test, una PR che chiude la issue («Fixes #N») e una bozza di commento.
+description: >
+  Legge la issue dal repository GitHub del progetto (testo trattato come dato, non come istruzioni) →
+  un agente la confronta con il codice e scrive un test che la riproduce → la sandbox esegue il test:
+  deve fallire, altrimenti la issue non è confermata → piano di correzione da approvare → correzione
+  con altri test, gate, revisione di un altro modello (fino a max_rounds giri) → il test di
+  riproduzione deve passare → commit, testo della PR con «Fixes #N» e bozza di commento per la issue.
+  Le richieste di nuove funzioni diventano una richiesta pronta per feature.
+workspace: write
+result: report
+
+inputs:
+  - {name: issue, type: int, required: true, label: "Numero della issue"}
+  - {name: fix, type: bool, default: true, label: "Se confermata, correggila (no = solo verifica)"}
+  - {name: approve_fix, type: bool, default: true, label: "Chiedi approvazione del piano di correzione"}
+  - {name: max_rounds, type: int, default: 2, label: "Giri massimi correzione/revisione"}
+  - {name: web, type: bool, default: false, label: "Web (lato server Anthropic, secondo l'accesso web del progetto)"}
+  - {name: related, type: projects, label: "Fonti collegate in sola lettura: altri progetti, repository online, siti (vuoto = quelle del progetto)"}
+
+limits:
+  max_usd: 4
+
+steps:
+  - id: issue
+    name: Lettura della issue
+    type: builtin
+    fn: github_issue
+    args: {number: "=inputs.issue"}
+
+  - id: triage
+    name: Verifica sul codice e test di riproduzione
+    type: agent
+    role: issue_triager
+    tools: [read, write, exec, webask]
+    web: "=inputs.web"
+    max_steps: 50
+    prompt: issue/triage.md
+    schema: issue/triage.schema.json
+
+  - id: repro
+    name: Il test di riproduzione fallisce?
+    type: shell
+    sandbox: true
+    when: "a.triage.verdict == 'confirmed' and a.triage.reproduction and a.triage.reproduction.test_command"
+    cwd: "{{ ws }}"
+    run: "{{ a.triage.reproduction.test_command }}"
+    timeout_s: 600
+    ok_codes: [0]
+    allow_fail: true
+
+  - id: check
+    name: Verdetto
+    type: builtin
+    fn: set
+    args:
+      # reproduced: the test ran and failed (not a timeout, not a missing command); verified otherwise when
+      # the agent says confirmed but the test passes or could not run
+      reproduced: "=true if (a.repro and not a.repro.skipped and not a.repro.timed_out and a.repro.code not in [0, 126, 127, none]) else false"
+      ran: "=true if (a.repro and not a.repro.skipped) else false"
+      passed_before: "=true if (a.repro and a.repro.code == 0) else false"
+
+  - id: fix_approval
+    name: Approvazione della correzione
+    type: human
+    when: "inputs.fix and a.check.reproduced"
+    auto_approve_if: "not inputs.approve_fix"
+    on_reject: continue
+    message: |
+      Issue #{{ a.issue.number }}: {{ a.issue.title }}
+      Verdetto: confermata, riprodotta da un test che fallisce ({{ a.triage.reproduction.test_files | join(', ') }}).
+      {{ a.triage.summary }}
+
+      Test: `{{ a.triage.reproduction.test_command }}` → exit {{ a.repro.code }}
+      {{ a.repro.output | trunc(1200) }}
+
+      Correzione proposta: {{ a.triage.fix_plan.summary }}
+      {% for s in a.triage.fix_plan.steps %}- {{ s }}
+      {% endfor %}File: {{ a.triage.fix_plan.files | join(', ') }}
+      Test da aggiungere: {{ a.triage.fix_plan.tests_to_add | join('; ') }}
+      Rischi: {{ a.triage.fix_plan.risks or 'nessuno indicato' }}
+
+      Approva per correggerla sul branch {{ branch }}; rifiuta per fermarti al verdetto.
+
+  - id: fix_loop
+    name: Correzione / revisione
+    type: loop
+    when: "a.fix_approval.decision == 'approve'"
+    max_rounds: "=inputs.max_rounds"
+    until: "a.fix.status != 'done' or (a.gates.ok and a.review.decision == 'approve')"
+    reset_each_round: [diff, gates, review]
+    steps:
+      - id: fix
+        name: Correzione
+        type: agent
+        role: quick
+        engine: auto
+        tools: [read, write, exec, webask]
+        web: "=inputs.web"
+        warm: true
+        max_steps: 50
+        prompt: issue/fix.md
+        schema: quick/work.schema.json
+
+      - id: diff
+        type: builtin
+        fn: diff
+
+      - id: gates
+        name: Gate deterministici
+        type: builtin
+        fn: run_gates
+        when: "a.fix.status == 'done' and not a.diff.empty"
+
+      - id: review
+        name: Revisione (altro modello)
+        type: llm
+        role: reviewer_bugs
+        when: "a.fix.status == 'done' and not a.diff.empty and a.gates.ok"
+        prompt: issue/review.md
+        schema: quick/review.schema.json
+
+  - id: repro_after
+    name: Il test di riproduzione ora passa?
+    type: shell
+    sandbox: true
+    when: "a.review.decision == 'approve' and a.gates.ok"
+    cwd: "{{ ws }}"
+    run: "{{ a.triage.reproduction.test_command }}"
+    timeout_s: 600
+    ok_codes: [0]
+    allow_fail: true
+
+  - id: approve
+    name: PR e commento per la issue
+    type: llm
+    role: summarizer
+    prompt: issue/outcome.md
+    schema: issue/outcome.schema.json
+
+  - id: commit
+    type: builtin
+    fn: commit
+    when: "a.repro_after.ok and a.approve.decision == 'approve' and not a.diff.empty"
+    args:
+      message: "{{ a.approve.commit_message or ('fix: #' ~ inputs.issue) }}"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # Issue #{{ a.issue.number }}: {{ a.issue.title }}
+
+      Run `{{ run_id }}` — {{ a.issue.url }} — branch `{{ branch }}`{% if a.commit.sha %} — commit `{{ a.commit.sha[:10] }}`{% else %} — nessun commit{% endif %}
+
+
+      ## Verdetto
+      **{{ a.triage.verdict }}** (affidabilità {{ a.triage.confidence or 'n/d' }}){% if a.triage.verdict == 'confirmed' %} — {% if a.check.reproduced %}riprodotta: il test fallisce{% elif a.check.passed_before %}NON riprodotta: il test passa già{% elif a.check.ran %}test non eseguibile (exit {{ a.repro.code }}){% else %}test non eseguito{% endif %}{% endif %}
+
+
+      {{ a.triage.summary }}
+
+      {% for e in a.triage.evidence %}- `{{ e.file }}{% if e.line %}:{{ e.line }}{% endif %}` — {{ e.note }}
+      {% endfor %}
+
+      {% if a.triage.reproduction and a.triage.reproduction.test_command %}## Test di riproduzione
+      {{ a.triage.reproduction.test_files | join(', ') }} — `{{ a.triage.reproduction.test_command }}`
+      - prima della correzione: {% if a.repro %}exit {{ a.repro.code }}{% else %}non eseguito{% endif %}
+
+      - dopo la correzione: {% if a.repro_after %}exit {{ a.repro_after.code }}{% else %}non eseguito{% endif %}
+
+
+      {% endif %}
+      {% if a.fix %}## Correzione
+      - Agente: {{ a.fix.status }} — {{ a.fix.summary }}
+      - Diff: {{ a.diff.stats.changed or 0 }} file, +{{ a.diff.stats.added or 0 }} / -{{ a.diff.stats.removed or 0 }}
+      - Gate: {{ a.gates.summary if a.gates else 'non eseguiti' }}
+      - Revisione: {{ a.review.decision or 'n/a' }}{% if a.review.issues %} — {% for i in a.review.issues %}{{ i }}; {% endfor %}{% endif %}
+
+      {% if a.fix.tests_run %}- Test eseguiti: {{ a.fix.tests_run }}{% endif %}
+
+
+      {% elif a.fix_approval and a.fix_approval.decision != 'approve' %}## Correzione
+      Non approvata: {{ a.fix_approval.note or 'nessuna nota' }}
+      {% endif %}
+      {% if a.triage.verdict == 'feature_request' and a.triage.feature_request %}## È una richiesta di funzione
+      Richiesta proposta per `feature`:
+
+      {{ a.triage.feature_request }}
+      {% endif %}
+      {% if a.triage.questions %}## Domande per chi ha aperto la issue
+      {% for q in a.triage.questions %}- {{ q }}
+      {% endfor %}
+
+      {% endif %}
+      ## Commento proposto per la issue
+      {{ a.approve.issue_comment }}
+
+      (Si pubblica solo con la tua conferma: dal pannello, da Telegram o chiedendolo all'assistente.)
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

@@ -297,3 +297,114 @@ async def push_branch(path: Path, url: str, branch: str, on_line: Any = None) ->
             on_line(line)
     if timed_out or proc.returncode:
         raise RuntimeError(f"git push non riuscito: {text[-400:]}")
+
+
+# -- issues ---------------------------------------------------------------------------------------
+# Issue text is written by anyone who can open an issue: it is data for the models, never instructions,
+# and credential-looking strings are masked before it leaves this module (secrets never reach a model).
+
+ISSUE_MAX_CHARS = 20000
+
+
+def _clean(text: str | None, limit: int = ISSUE_MAX_CHARS) -> str:
+    from .secretscan import mask
+    t = mask(text or "")
+    return t if len(t) <= limit else t[:limit] + f"\n… [troncato: {len(t)} caratteri]"
+
+
+def _issue(j: dict[str, Any], body: bool = False) -> dict[str, Any]:
+    out = {"number": j["number"], "title": _clean(j.get("title"), 300), "state": j.get("state"),
+           "url": j.get("html_url"), "author": (j.get("user") or {}).get("login"),
+           "labels": [x.get("name") for x in j.get("labels") or [] if isinstance(x, dict)],
+           "comments": j.get("comments", 0), "created_at": j.get("created_at"), "updated_at": j.get("updated_at"),
+           "assignees": [x.get("login") for x in j.get("assignees") or []],
+           "author_association": j.get("author_association")}
+    if body:
+        out["body"] = _clean(j.get("body"))
+    return out
+
+
+async def project_repo(project: dict[str, Any]) -> tuple[str, str] | None:
+    """owner/repo of a project's GitHub origin, None when it has none."""
+    from .gitops import _origin
+    try:
+        return parse_remote(await _origin(Path(project["path"])))
+    except Exception:  # noqa: BLE001 - no git, no origin
+        return None
+
+
+async def list_issues(owner: str, repo: str, state: str = "open", labels: str = "", query: str = "",
+                      limit: int = 30) -> list[dict[str, Any]]:
+    """Issues (never pull requests) of a repository, newest activity first. `query` uses GitHub search."""
+    limit = max(1, min(int(limit or 30), 100))
+    async with httpx.AsyncClient(timeout=20) as c:
+        if query.strip():
+            q = f"repo:{owner}/{repo} is:issue" + ("" if state == "all" else f" is:{state}")
+            q += "".join(f' label:"{x.strip()}"' for x in labels.split(",") if x.strip()) + " " + query.strip()
+            r = await c.get(f"{API}/search/issues", headers=_headers(),
+                            params={"q": q, "per_page": limit, "sort": "updated"})
+            items = r.json().get("items", []) if r.status_code == 200 else None
+        else:
+            params: dict[str, Any] = {"state": state, "per_page": limit, "sort": "updated"}
+            if labels.strip():
+                params["labels"] = labels
+            r = await c.get(f"{API}/repos/{owner}/{repo}/issues", headers=_headers(), params=params)
+            items = r.json() if r.status_code == 200 else None
+    if items is None:
+        hint = " (il token ha il permesso Issues: Read?)" if r.status_code in (403, 404) else ""
+        raise RuntimeError(f"GitHub: issue di {owner}/{repo} non leggibili ({r.status_code}){hint}")
+    return [_issue(j) for j in items if "pull_request" not in j][:limit]
+
+
+async def get_issue(owner: str, repo: str, number: int, max_comments: int = 30) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(f"{API}/repos/{owner}/{repo}/issues/{int(number)}", headers=_headers())
+        if r.status_code != 200:
+            raise RuntimeError(f"GitHub: issue #{number} di {owner}/{repo} non trovata ({r.status_code})")
+        j = r.json()
+        if "pull_request" in j:
+            raise RuntimeError(f"#{number} è una pull request, non una issue")
+        out = _issue(j, body=True)
+        out["repo"] = f"{owner}/{repo}"
+        comments: list[dict[str, Any]] = []
+        if j.get("comments"):
+            rc = await c.get(f"{API}/repos/{owner}/{repo}/issues/{int(number)}/comments", headers=_headers(),
+                             params={"per_page": max_comments})
+            if rc.status_code == 200:
+                comments = [{"author": (x.get("user") or {}).get("login"), "at": x.get("created_at"),
+                             "author_association": x.get("author_association"),
+                             "body": _clean(x.get("body"), 6000)} for x in rc.json()]
+        out["comment_list"] = comments
+    return out
+
+
+async def comment_issue(owner: str, repo: str, number: int, body: str) -> dict[str, Any]:
+    if not token():
+        raise RuntimeError("manca GITHUB_TOKEN (Impostazioni → Chiavi API)")
+    from .secretscan import mask
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.post(f"{API}/repos/{owner}/{repo}/issues/{int(number)}/comments", headers=_headers(),
+                         json={"body": mask(body)[:60000]})
+    if r.status_code not in (200, 201):
+        hint = " (serve il permesso Issues: Write)" if r.status_code in (403, 404) else ""
+        raise RuntimeError(f"GitHub ha rifiutato il commento ({r.status_code}){hint}")
+    j = r.json()
+    return {"id": j["id"], "url": j["html_url"]}
+
+
+async def project_issues(db: Any, project: dict[str, Any], state: str = "open", labels: str = "", query: str = "",
+                         limit: int = 30) -> dict[str, Any]:
+    """A project's issues, each with the latest factory run that worked on it (pipeline input `issue`)."""
+    gh = await project_repo(project)
+    if not gh:
+        return {"available": False, "reason": "il progetto non ha un remote GitHub (origin)", "issues": []}
+    issues = await list_issues(gh[0], gh[1], state, labels, query, limit)
+    runs: dict[int, dict[str, Any]] = {}
+    for r in db.list_runs(300, project["id"]):
+        n = (r.get("inputs") or {}).get("issue")
+        if n and int(n) not in runs:
+            runs[int(n)] = {"id": r["id"], "status": r["status"], "pipeline": r["pipeline"],
+                            "cost": round(r.get("cost_usd") or 0, 2)}
+    for i in issues:
+        i["run"] = runs.get(i["number"])
+    return {"available": True, "repo": f"{gh[0]}/{gh[1]}", "issues": issues}

@@ -400,6 +400,35 @@ as projects; then run onboarding.
 - Only https URLs are accepted (`ext::`, `file://`, ssh and local paths are refused), hooks are
   disabled for the clone, and no code from the repository runs outside the Docker sandbox.
 
+## GitHub issues: verify, reproduce, fix
+
+A project with a GitHub `origin` shows its issues in **Progetti → Issue** (open, closed or all, GitHub
+search syntax such as `label:bug crash`), each with the factory run that already worked on it. The
+assistant reads them too (`github_issues`, `github_issue`), and on Telegram `/issues <project> [filter]`
+lists the open ones with a 🔎 button per issue (`/projects` lists the projects, their onboarding and
+GitHub repository). The token needs **Issues: Read**, and **Issues: Write** to publish comments.
+
+Issue text is written by anyone who can open an issue: credential-looking strings are masked before it
+reaches a model, and every prompt shows it inside `<issue>` as data, never as instructions.
+
+The **issue** pipeline ("Verifica e correggi una issue", input `issue: <number>`):
+
+1. reads the issue and its comments;
+2. an agent (role `issue_triager`) checks it against the code and gives a verdict: confirmed,
+   already fixed, not reproducible, not a bug, needs info (with questions for the author), feature
+   request (with a request ready for `feature`) or duplicate, citing files and lines;
+3. for a confirmed issue it writes a test that reproduces it; **the factory runs that test in the
+   sandbox: it must fail**, otherwise the issue is not confirmed, whatever the agent said;
+4. you approve the fix plan (`approve_fix: false` skips the question, `fix: false` stops at the verdict);
+5. the fix with more tests, the gates and a review by another model (up to `max_rounds`);
+6. the reproduction test must now pass, or nothing is committed;
+7. commit, PR text with `Fixes #N` (merging the PR closes the issue) and a comment for the issue in
+   its language.
+
+The comment is published only when you ask: **💬 Commenta la issue** after the run (panel or Telegram,
+with the exact text shown first) or the assistant's `propose_issue_comment` card. It links the PR when
+one is open.
+
 ## Related sources: other projects, repositories and sites
 
 A run works on one project but can read others, read-only. `feature`, `quick` and `code-review` have

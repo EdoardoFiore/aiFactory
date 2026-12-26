@@ -1,0 +1,23 @@
+{
+ "type": "object",
+ "properties": {
+  "verdict": {"type": "string", "enum": ["confirmed", "already_fixed", "not_reproducible", "not_a_bug", "needs_info", "feature_request", "duplicate"]},
+  "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+  "summary": {"type": "string", "description": "what the code does, why the verdict, in three to five sentences"},
+  "evidence": {"type": "array", "items": {"type": "object", "properties": {
+    "file": {"type": "string"}, "line": {"type": "integer"}, "note": {"type": "string"}}, "required": ["file", "note"]}},
+  "reproduction": {"type": "object", "properties": {
+    "test_files": {"type": "array", "items": {"type": "string"}},
+    "test_command": {"type": "string", "description": "runs only the reproduction test, from the repository root"},
+    "expected_failure": {"type": "string", "description": "the failure that shows the defect"}}},
+  "fix_plan": {"type": "object", "properties": {
+    "summary": {"type": "string"},
+    "files": {"type": "array", "items": {"type": "string"}},
+    "steps": {"type": "array", "items": {"type": "string"}},
+    "tests_to_add": {"type": "array", "items": {"type": "string"}},
+    "risks": {"type": "string"}}},
+  "feature_request": {"type": "string"},
+  "questions": {"type": "array", "items": {"type": "string"}}
+ },
+ "required": ["verdict", "summary", "evidence"]
+}

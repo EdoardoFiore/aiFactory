@@ -464,6 +464,21 @@ async def project_branches(pid: str) -> dict:
     return await B.overview(S.db, proj)
 
 
+@app.get("/api/projects/{pid}/issues")
+async def project_issues(pid: str, state: str = "open", labels: str = "", q: str = "", limit: int = 30) -> dict:
+    """The project's GitHub issues (never pull requests), text masked, with the factory run of each."""
+    from . import github as GH
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    if state not in ("open", "closed", "all"):
+        raise HTTPException(400, "state: open, closed o all")
+    try:
+        return await GH.project_issues(S.db, proj, state, labels, q, limit)
+    except RuntimeError as e:
+        return {"available": False, "reason": str(e), "issues": []}
+
+
 @app.post("/api/projects/{pid}/branches/refresh")
 async def project_branches_refresh(pid: str) -> dict:
     """A job: git fetch --prune from origin, then the pull request state of each factory branch from GitHub."""
@@ -606,6 +621,15 @@ async def run_followups(rid: str) -> dict:
 async def run_open_pr(rid: str, body: PrIn) -> dict:
     try:
         return S.followups.open_pr(rid, body.draft)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/runs/{rid}/issue-comment")
+async def run_issue_comment(rid: str) -> dict:
+    """Publish the comment the run drafted on its GitHub issue (a job): only on the user's click."""
+    try:
+        return S.followups.comment_issue(rid)
     except ValueError as e:
         raise HTTPException(409, str(e))
 

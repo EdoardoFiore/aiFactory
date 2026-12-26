@@ -87,6 +87,10 @@ roles:
     model: anthropic/claude-sonnet-5-6
     fallback: [anthropic/claude-haiku-5-5]
     params: {reasoning_effort: medium}
+  issue_triager:        # checks a GitHub issue against the code and writes the test that reproduces it
+    model: anthropic/claude-sonnet-5-6
+    fallback: [deepseek/deepseek-v4-pro]
+    params: {reasoning_effort: medium}
   quick_reviewer:       # one cheap look at a quick change before its commit
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: low}

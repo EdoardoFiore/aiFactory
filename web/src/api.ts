@@ -177,7 +177,7 @@ export interface AsstItem {
   options?: string[];
   allow_text?: boolean;
   answer?: string;
-  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings" | "open_pr" | "git_op";
+  kind?: "start_run" | "add_project" | "clone_repo" | "project_settings" | "open_pr" | "git_op" | "issue_comment";
   title?: string;
   explanation?: string;
   warning?: string;
@@ -463,6 +463,15 @@ async function req<T>(method: string, path: string, body?: unknown, text = false
 }
 
 export interface Followups {
+  issue?: {
+    number: number;
+    available: boolean;
+    reason: string | null;
+    posted: { url: string; at: number } | null;
+    text: string;
+    owner?: string;
+    repo?: string;
+  } | null;
   pr: {
     available: boolean;
     reason: string | null;
@@ -510,6 +519,7 @@ export interface SpecEntry {
 export const api = {
   followups: (id: string) => req<Followups>("GET", `/api/runs/${id}/followups`),
   openPr: (id: string, draft: boolean) => req<Job>("POST", `/api/runs/${id}/pr`, { draft }),
+  commentIssue: (id: string) => req<Job>("POST", `/api/runs/${id}/issue-comment`),
   applyFollowup: (id: string, prepare: boolean) => req<Json>("POST", `/api/runs/${id}/followups/apply`, { prepare }),
   projectSpecs: (pid: string) => req<SpecEntry[]>("GET", `/api/projects/${pid}/specs`),
   state: () => req<FactoryState>("GET", "/api/state"),
@@ -547,6 +557,8 @@ export const api = {
   gitPlan: (pid: string, op: string, args: Json) => req<GitPlan>("POST", `/api/projects/${pid}/git/plan`, { op, args }),
   gitRun: (pid: string, op: string, args: Json) => req<Job>("POST", `/api/projects/${pid}/git/run`, { op, args }),
   branches: (pid: string) => req<BranchOverview>("GET", `/api/projects/${pid}/branches`),
+  issues: (pid: string, state = "open", q = "") =>
+    req<IssueList>("GET", `/api/projects/${pid}/issues?state=${state}&q=${encodeURIComponent(q)}`),
   refreshBranches: (pid: string) => req<Job>("POST", `/api/projects/${pid}/branches/refresh`),
   deleteBranches: (pid: string, names: string[], remote: boolean) =>
     req<{ deleted: { deleted: string; restore: string; remote_deleted?: boolean; remote_error?: string }[]; errors: { branch: string; error: string }[] }>(
@@ -743,4 +755,23 @@ export interface CiFailure {
   run: CiRun;
   workflow_file: string;
   failed_jobs: { job: string; job_id: number; url: string; steps: string[]; log: string }[];
+}
+
+export interface Issue {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  author: string;
+  labels: string[];
+  comments: number;
+  updated_at: string;
+  run?: { id: string; status: string; pipeline: string; cost: number } | null;
+}
+
+export interface IssueList {
+  available: boolean;
+  reason?: string;
+  repo?: string;
+  issues: Issue[];
 }

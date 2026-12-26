@@ -1,0 +1,12 @@
+{
+ "type": "object",
+ "properties": {
+  "decision": {"type": "string", "enum": ["approve", "escalate"]},
+  "reason": {"type": "string"},
+  "commit_message": {"type": "string"},
+  "pr_title": {"type": "string"},
+  "pr_body": {"type": "string"},
+  "issue_comment": {"type": "string"}
+ },
+ "required": ["decision", "issue_comment"]
+}
