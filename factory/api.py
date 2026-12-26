@@ -216,6 +216,14 @@ class RoleIn(BaseModel):
 
 # -- state --------------------------------------------------------------------------
 
+def _decisions_count() -> int:
+    from . import decisions
+    try:
+        return len(decisions.pending(S.db, getattr(S, "plans", None), getattr(S, "assistant", None)))
+    except Exception:  # noqa: BLE001 - the state answer never fails for this
+        return 0
+
+
 @app.get("/api/state")
 def state() -> dict:
     g = C.limits_config().get("global", {})
@@ -226,7 +234,7 @@ def state() -> dict:
         "active_runs": S.runner.active(), "active_jobs": S.jobs.active_count(), "mock": C.mock_enabled(), "keys": C.provider_keys(),
         "docker": docker_available(), "node": shutil.which("node") is not None,
         "skills": len(S.skills.skills), "usage_today": S.db.usage_by_model(start_of_day()),
-        "mock_forced": C.mock_forced(), "spark": _spark(30),
+        "mock_forced": C.mock_forced(), "spark": _spark(30), "decisions": _decisions_count(),
         "messaging": {"telegram": S.messenger.status()["telegram"]["running"],
                       "discord": bool(AS.load_prefs()["discord"]["enabled"] and os.environ.get("DISCORD_WEBHOOK_URL"))},
     }
@@ -896,6 +904,32 @@ async def rerun_run(rid: str, body: ResumeIn) -> dict:
 @app.post("/api/runs/{rid}/cancel")
 async def cancel(rid: str) -> dict:
     return {"ok": S.runner.cancel(rid)}
+
+
+@app.get("/api/decisions")
+def decisions_list() -> dict:
+    """Everything waiting for the user (runs, plans, assistant), in one shape (factory.decisions)."""
+    from . import decisions
+    items = decisions.pending(S.db, S.plans, S.assistant)
+    return {"items": items, "count": len(items)}
+
+
+class DecideIn(BaseModel):
+    option: str
+    note: str | None = None
+    value: str | None = None
+    answers: dict[str, Any] | None = None
+
+
+@app.post("/api/decisions/{did:path}")
+async def decisions_decide(did: str, body: DecideIn) -> dict:
+    from . import decisions
+    try:
+        return await decisions.decide(did, body.model_dump(), S.runner, S.plans, S.assistant)
+    except LookupError as e:
+        raise HTTPException(409, str(e))
+    except (ValueError, KeyError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/runs/{rid}/decide")

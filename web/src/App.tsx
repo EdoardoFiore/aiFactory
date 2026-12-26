@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, usd, type FactoryState, type Project, type Run } from "./api";
+import { api, usd, type Decision, type FactoryState, type Project, type Run } from "./api";
 import { Bar, Kbd } from "./components/ui";
 import { ProviderIcon } from "./components/Provider";
 import { GettingStarted, Tour, checklist } from "./components/Tour";
@@ -63,6 +63,43 @@ function parseHash(): { view: ViewId; run: string | null } {
   const [v, rest] = location.hash.slice(1).split("/");
   const view = (VIEWS.some((x) => x.id === v) ? v : "runs") as ViewId;
   return { view, run: view === "runs" && rest ? rest : null };
+}
+
+/** Everything waiting for the user (runs, plans, assistant): one list, each entry opens where it is answered. */
+function DecisionsMenu(props: { count: number; go: (hash: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Decision[] | null>(null);
+  useEffect(() => {
+    if (open) api.decisions().then((r) => setItems(r.items)).catch(() => setItems([]));
+  }, [open, props.count]);
+  const SRC: Record<string, string> = { run: "run", plan: "piano", assistant: "assistente" };
+  return (
+    <span className="decmenu">
+      <button className="topbar__item topbar__alert" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {props.count} in attesa di decisione
+      </button>
+      {open && (
+        <div className="decmenu__list" role="menu">
+          {items === null && <div className="dim small">…</div>}
+          {items?.length === 0 && <div className="dim small">niente in attesa</div>}
+          {items?.map((d) => (
+            <button
+              key={d.id}
+              role="menuitem"
+              className="decmenu__item"
+              onClick={() => {
+                setOpen(false);
+                props.go(d.where);
+              }}
+            >
+              <span className="tag">{SRC[d.source] || d.source}</span> {d.title}
+              <span className="dim small"> {d.text.split("\n")[0].slice(0, 90)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
 }
 
 export default function App() {
@@ -227,11 +264,7 @@ export default function App() {
             ◐ {state!.active_jobs} attività in corso
           </button>
         )}
-        {waiting > 0 && (
-          <button className="topbar__item topbar__alert" onClick={() => setView("runs")}>
-            {waiting} in attesa di decisione
-          </button>
-        )}
+        {((state?.decisions ?? waiting) || 0) > 0 && <DecisionsMenu count={state?.decisions ?? waiting} go={go} />}
         <span className="topbar__spacer" />
         {state?.messaging?.telegram && (
           <span className="topbar__item tag" title="Bot Telegram in ascolto">

@@ -111,3 +111,21 @@ def test_outcomes_and_the_internal_approval_policy(sample_repo):
             assert run2["outcome"] in ("changed", "no_change", "rejected"), run2
         bad = c.post("/api/runs", json={**req, "limits": {"approval_policy": "everything"}})
         assert bad.status_code == 400
+
+
+def test_one_list_of_decisions_answered_the_same_way(sample_repo):
+    from factory.api import app
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        p = c.post("/api/projects", json={"name": "decisions", "path": str(sample_repo)}).json()
+        rid = c.post("/api/runs", json={"project_id": p["id"], "pipeline": "feature", "allow_extra_branch": True,
+                                        "inputs": {"request": "aggiungi un endpoint", "approve_plan": True,
+                                                   "max_rounds": 1, "web": False, "interview": False}}).json()["id"]
+        assert _wait(c, rid, ("waiting", "failed", "done"))["status"] == "waiting"
+        items = [d for d in c.get("/api/decisions").json()["items"] if d.get("run_id") == rid]
+        assert len(items) == 1 and items[0]["kind"] == "approval" and items[0]["where"] == f"#runs/{rid}"
+        assert {o["id"] for o in items[0]["options"]} == {"approve", "reject"}
+        r = c.post(f"/api/decisions/{items[0]['id']}", json={"option": "reject", "note": "no"})
+        assert r.status_code == 200, r.text
+        assert _wait(c, rid, ("failed", "done"))["outcome"] == "rejected"
+        assert c.post(f"/api/decisions/{items[0]['id']}", json={"option": "reject"}).status_code == 409
+        assert not [d for d in c.get("/api/decisions").json()["items"] if d.get("run_id") == rid]

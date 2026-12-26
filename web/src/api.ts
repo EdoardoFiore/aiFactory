@@ -324,7 +324,21 @@ export interface FactoryEvent {
   data: Json;
 }
 
+export interface Decision {
+  id: string;
+  source: "run" | "plan" | "assistant";
+  kind: string;
+  title: string;
+  text: string;
+  where: string;
+  options: { id: string; label: string; style: string }[];
+  run_id?: string;
+  plan_id?: string;
+  created_at?: number;
+}
+
 export interface FactoryState {
+  decisions?: number;
   spend_today: number;
   spend_month: number;
   daily_usd: number | null;
@@ -654,6 +668,8 @@ export const api = {
   detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),
   detectAi: (pid: string) => req<Job>("POST", `/api/projects/${pid}/detect/ai`),
   prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
+  decisions: () => req<{ items: Decision[]; count: number }>("GET", "/api/decisions"),
+  decideAny: (id: string, body: { option: string; note?: string; value?: string }) => req<Json>("POST", `/api/decisions/${id}`, body),
   repairProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/repair`),
   clone: (source: string, name?: string, branch?: string) => req<Job>("POST", "/api/github/clone", { source, name, branch }),
   job: (id: string) => req<Job>("GET", `/api/jobs/${id}`),

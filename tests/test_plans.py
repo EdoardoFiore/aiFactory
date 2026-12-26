@@ -123,7 +123,10 @@ async def test_the_supervisor_can_ask_and_the_answer_is_used(env, supervisor):
     assert p["question"]["options"] == ["Sì", "No, fermati"] and p["steps"][1]["status"] == "pending"
     await asyncio.sleep(0.5)
     assert plans.get(plan["id"])["steps"][1]["status"] == "pending"  # nothing starts while the question waits
-    await plans.answer(plan["id"], "No, fermati", " test")
+    from factory import decisions
+    d = next(x for x in decisions.pending(db, plans) if x.get("plan_id") == plan["id"])
+    assert d["kind"] == "plan_question" and [o["label"] for o in d["options"]][:2] == ["Sì", "No, fermati"]
+    await decisions.decide(d["id"], {"option": "opt:1"}, runner, plans, via="test")  # the same answer, one way
     p = await _until(plans, plan["id"], lambda p: p["status"] in PL.PLAN_END)
     assert p["status"] == "stopped" and p["steps"][1]["status"] == "skipped"
     assert "No, fermati" in seen[-1]
@@ -236,3 +239,22 @@ async def test_a_finished_step_can_be_run_again(env):
 
 
 from tests.test_telegram import tg  # noqa: E402,F401 - fixture
+
+
+async def test_telegram_pending_lists_plan_decisions_with_buttons(env, supervisor, tg):  # noqa: F811
+    db, bus, runner, jobs, plans, pid = env
+    replies, _ = supervisor
+    _, _, m, sent = tg
+    m.plans = plans
+    replies.append({"action": "ask_user", "reason": "x", "message": "Serve una scelta.",
+                    "question": "Vado avanti?", "options": ["Sì", "No"]})
+    replies.append({"action": "stop", "reason": "fermati", "message": "Mi fermo."})
+    plan = plans.create(_spec(pid), "test")
+    await _until(plans, plan["id"], lambda p: p["status"] == "waiting_user")
+    await m._handle("T", {"message": {"text": "/pending", "chat": {"id": 42}, "from": {"username": "me"}}})
+    msg = next(x[1] for x in sent if x[0] == "sendMessage" and "Vado avanti?" in x[1].get("text", ""))
+    buttons = [b for row in msg["reply_markup"]["inline_keyboard"] for b in row]
+    assert [b["text"] for b in buttons] == ["Sì", "No"]
+    assert await m._decision_callback("T", 42, 99, buttons[1]["callback_data"], "me") == "Fatto"
+    p = await _until(plans, plan["id"], lambda p: p["status"] in PL.PLAN_END)
+    assert p["answers"][-1]["answer"] == "No"

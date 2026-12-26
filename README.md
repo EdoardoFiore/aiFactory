@@ -437,6 +437,14 @@ the panel and Telegram use: `done` (a report), `changed` (commits on its branch)
 Monitor → Attività) starts again with the server; a step whose run a restart interrupted follows the run
 the server resumes (it does not count as another run of the plan).
 
+
+### Everything waiting for you, in one list
+
+Run approvals and questions, budget stops, a plan's question or proposed step, and the assistant's
+proposals and questions are one kind of thing: a **decision**, with a title, a text and its options
+(`GET /api/decisions`, answered with `POST /api/decisions/{id}`). The top bar shows how many wait and
+lists them, each opening the view where it is answered; Telegram `/pending` sends them with a button per
+option; the assistant reads them with `pending_decisions` (it never decides for you).
 ## GitHub issues: verify, reproduce, fix
 
 A project with a GitHub `origin` shows its issues in **Progetti → Issue** (open, closed or all, GitHub

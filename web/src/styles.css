@@ -715,3 +715,10 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .plan__log { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; max-height: 22rem; overflow: auto; }
 .asst-plan { border-left: 2px solid var(--focus); padding-left: 1ch; }
 .card__details { border-bottom: 1px solid var(--rule); padding-bottom: 0.5rem; margin-bottom: 0.5rem; max-height: 50vh; overflow: auto; }
+
+/* decisions waiting for the user, from the top bar */
+.decmenu { position: relative; }
+.decmenu__list { position: absolute; top: 100%; left: 0; z-index: 50; min-width: 380px; max-width: 560px; max-height: 60vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--rule); padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+.decmenu__item { text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 4px 6px; cursor: pointer; }
+.decmenu__item:hover, .decmenu__item:focus-visible { background: var(--raise); outline: none; }

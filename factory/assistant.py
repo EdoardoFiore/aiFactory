@@ -157,6 +157,10 @@ SPECS = [
          "max_runs": {"type": "integer"}, "max_hours": {"type": "number"}, "simulate": {"type": "boolean"},
          "approval_policy": {"type": "string", "enum": ["ask", "internal"]}},
         ["title", "explanation", "goal", "steps_json"]),
+    _fn("pending_decisions", "Everything waiting for the user, in one list: run approvals and questions, budget "
+        "stops, plan questions and proposed plan steps, and proposals or questions of other assistant conversations. "
+        "Each with its title, text, options and where the user answers it. Read-only: the user decides, never you.",
+        {}, []),
     _fn("work_plans", "Work plans (active first, then recent): status, spend against cap, each step with its run and "
         "status, the supervisor's pending question and the last log lines. plan_id for one plan in full.",
         {"plan_id": {"type": "string"}}, []),
@@ -875,6 +879,11 @@ class Assistant:
             return {"count": len(repos), "repos": repos[:60]}
         if name == "github_search":
             return await GH.search(str(a.get("query", "")))
+        if name == "pending_decisions":
+            from . import decisions
+            items = decisions.pending(db, self.plans, self)
+            return {"decisions": [{k: d.get(k) for k in ("kind", "source", "title", "text", "run_id", "plan_id", "where")}
+                                  | {"options": [o["label"] for o in d["options"]]} for d in items][:30]}
         if name == "work_plans":
             if not self.plans:
                 return {"plans": []}

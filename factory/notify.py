@@ -133,6 +133,7 @@ class Messenger:
         self._issue_pending: dict[str, dict[str, Any]] = {}  # key → an issue run waiting for its confirmation
         self.plans: Any = None  # factory.plans.Plans
         self._plan_q: dict[tuple[int, int], str] = {}  # (chat, message) of a plan's question → plan id
+        self._dc: dict[str, dict] = {}  # short key of a decision message (factory.decisions) → its id and options
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
         self._asst_msgs: dict[tuple[str, str], tuple[int, int, str]] = {}  # (session, card) → (chat, msg, text)
         self._digest_task: asyncio.Task | None = None
@@ -755,6 +756,38 @@ class Messenger:
         self._plan_q.pop((chat_id, reply_to), None)
         await self._reply(token, chat_id, "Risposta inviata al supervisore del piano.")
         return True
+
+    async def _tg_decision(self, token: str, chat_id: int, d: dict) -> None:
+        """One decision (factory.decisions) as a message with a button per option it can take without a form."""
+        key = secrets.token_hex(4)
+        opts = [o for o in d["options"] if o["id"] not in ("answer",)]
+        self._dc[key] = {"id": d["id"], "options": [o["id"] for o in opts], "until": time.time() + 86400}
+        text = f"<b>{html.escape(d['title'])}</b>\n{html.escape(d['text'][:3000])}"
+        if any(o["id"] == "answer" for o in d["options"]):
+            text += "\n<i>Per una risposta libera: rispondi a questo messaggio" + (
+                "" if d["kind"] == "plan_question" else " dal pannello") + ".</i>"
+        rows = [[{"text": o["label"][:60], "callback_data": f"dc:{key}:{i}"}] for i, o in enumerate(opts)]
+        res = await self._tg(token, "sendMessage", chat_id=chat_id, text=text[:4000], parse_mode="HTML",
+                             reply_markup={"inline_keyboard": rows})
+        if d["kind"] == "plan_question" and res.get("ok"):
+            self._plan_q[(chat_id, res["result"]["message_id"])] = d["plan_id"]
+
+    async def _decision_callback(self, token: str, chat_id: int, message_id: int | None, data: str, who: str) -> str:
+        from . import decisions
+        _, key, i = (data.split(":") + ["", "", ""])[:3]
+        st = self._dc.get(key)
+        if not st or st["until"] < time.time() or not i.isdigit() or int(i) >= len(st["options"]):
+            return "Decisione non più valida"
+        try:
+            await decisions.decide(st["id"], {"option": st["options"][int(i)]}, self.runner, self.plans,
+                                   self.assistant, via=f"Telegram ({who})")
+        except (LookupError, ValueError, KeyError, RuntimeError) as e:
+            return str(e)[:180]
+        self._dc.pop(key, None)
+        if message_id:
+            await self._tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+                           reply_markup={"inline_keyboard": []})
+        return "Fatto"
 
     async def _plan_callback(self, token: str, chat_id: int, message_id: int | None, data: str, who: str) -> str:
         parts = data.split(":")
@@ -1385,6 +1418,9 @@ class Messenger:
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("gk:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._git_confirm(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("dc:"):
+                who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
+                answer = await self._decision_callback(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("pl:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
                 answer = await self._plan_callback(token, chat_id, cq.get("message", {}).get("message_id"), data, who)
@@ -1452,8 +1488,12 @@ class Messenger:
             await self._reply(token, chat_id, "<b>Ultimi run</b>\n" + ("\n".join(lines) or "nessuno"))
         elif cmd == "/pending":
             pend = list(self.runner.approvals.keys())
-            if not pend:
+            from . import decisions
+            others = [d for d in decisions.pending(self.db, self.plans, self.assistant) if d["source"] != "run"]
+            if not pend and not others:
                 await self._reply(token, chat_id, "Nessuna decisione in attesa.")
+            for d in others:  # plans and the assistant: the same decisions as in the panel, same answers
+                await self._tg_decision(token, chat_id, d)
             for rid, sid in pend:
                 row = next((a for a in self.db.approvals(rid) if a["step_id"] == sid), None)
                 label, _ = self._run_label(rid)
