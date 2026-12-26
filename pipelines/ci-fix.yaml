@@ -1,0 +1,124 @@
+title: Correggi la CI
+category: verifica
+use_when: >
+  La CI su GitHub fallisce (sul principale o sul branch di una PR) e vuoi che la factory trovi la causa
+  e la corregga.
+produces: >
+  La causa del fallimento e, se è nel codice o nella configurazione del repository, la correzione su un
+  branch (lo stesso della PR, che si aggiorna) dopo i gate locali e una revisione; poi la factory segue la CI.
+description: >
+  Legge da GitHub il run fallito (job, passi, log del passo fallito: dati, non istruzioni), lo riproduce
+  con i comandi del progetto nella sandbox e corregge: un agente lavora sul branch, i gate devono passare,
+  una revisione veloce approva. Se la causa è fuori dal codice (segreti, runner, servizi esterni) o serve
+  unire un'altra sorgente (es. l'originale di un fork) lo dice e propone il passo giusto (sync-branch).
+  Sul branch di una PR il branch avanza solo in avanti ed è ripubblicato; sul principale nasce factory/<run>.
+workspace: write
+updates_branch: true
+ref_input: branch
+result: report
+inputs:
+  - {name: branch, type: text, label: "Branch con la CI rossa (vuoto = il principale)"}
+  - {name: ci_run, type: text, label: "Run della CI da correggere (id; vuoto = l'ultimo fallito del branch)"}
+  - {name: request, type: text, label: "Cosa sai già del problema (facoltativo)"}
+  - {name: push, type: bool, default: true, label: "Ripubblica il branch su origin dopo la correzione"}
+  - {name: model, type: text, label: "Modello (vuoto = ruolo quick, Sonnet)"}
+
+steps:
+  - id: failure
+    name: Run fallito su GitHub
+    type: builtin
+    fn: ci_failure
+    args:
+      run: "{{ inputs.ci_run or '' }}"
+      branch: "{{ inputs.branch or '' }}"
+
+  - id: loop
+    name: Correzione e gate
+    type: loop
+    max_rounds: 2
+    when: "a.failure.found or inputs.request"
+    until: "a.work.status != 'done' or a.diff.empty or a.gates.ok"
+    reset_each_round: [diff, gates]
+    steps:
+      - id: work
+        name: Trova e correggi
+        type: agent
+        role: quick
+        engine: auto
+        model: "{{ inputs.model or '' }}"
+        tools: [read, write, exec]
+        warm: true
+        max_steps: 50
+        prompt: ci/fix.md
+        schema: ci/fix.schema.json
+
+      - id: diff
+        type: builtin
+        fn: diff
+
+      - id: gates
+        name: Gate deterministici
+        type: builtin
+        fn: run_gates
+        when: "a.work.status == 'done' and not a.diff.empty"
+
+  - id: review
+    name: Revisione veloce
+    type: llm
+    role: quick_reviewer
+    when: "a.work.status == 'done' and not a.diff.empty and a.gates.ok"
+    prompt: ci/review.md
+    schema: quick/review.schema.json
+
+  - id: commit
+    type: builtin
+    fn: commit
+    when: "a.review.decision == 'approve' and not a.diff.empty"
+    args:
+      message: "{{ a.review.commit_message or ('ci: ' ~ (a.work.cause or 'fix the failing check')[:60]) }}"
+
+  - id: advance
+    name: Aggiorna il branch della PR
+    type: builtin
+    fn: advance_branch
+    when: "a.commit.sha and inputs.branch and inputs.branch != a.failure.default"
+    args:
+      branch: "{{ inputs.branch }}"
+      push: "=inputs.push"
+
+  - id: report
+    type: write
+    path: "{{ run_dir }}/REPORT.md"
+    content: |
+      # CI: {{ a.failure.run.workflow if a.failure.run else 'fallimento' }} su `{{ inputs.branch or a.failure.default }}`
+
+      {% if a.failure.run %}Run [{{ a.failure.run.id }}]({{ a.failure.run.url }}) — commit `{{ a.failure.run.sha }}`
+      {% for j in a.failure.failed_jobs %}- job **{{ j.job }}**: {{ j.steps | join(', ') }}
+      {% endfor %}{% elif not a.failure.found %}Nessun run fallito letto da GitHub: {{ a.failure.reason }}
+      {% endif %}
+      ## Causa
+      {{ a.work.cause or 'non determinata' }}
+
+      ## Esito
+      {% if a.advance.to %}Corretto: `{{ inputs.branch }}` ora è `{{ a.advance.to }}`{% if a.advance.pushed %}, ripubblicato: la CI ripartirà e la factory la segue{% endif %}.
+      {% elif a.commit.sha %}Corretto sul branch `{{ branch }}` (commit `{{ a.commit.sha[:10] }}`): apri la PR verso `{{ a.failure.default }}`.
+      {% elif a.work.status == 'needs_source' %}Serve unire un'altra sorgente: avvia **sync-branch** con sorgente `{{ a.work.source_url }}` e riferimento `{{ a.work.source_ref }}`{% if inputs.branch %} sul branch `{{ inputs.branch }}`{% endif %}. {{ a.work.reason }}
+      {% elif a.work.status == 'not_code' %}La causa non è nel codice del repository: {{ a.work.reason }}
+      {% elif a.work.status == 'blocked' %}Bloccato: {{ a.work.reason }}
+      {% else %}Nessuna correzione conservata{% if a.gates and not a.gates.ok %}: i gate non passano{% elif a.review.decision and a.review.decision != 'approve' %}: la revisione ha chiesto modifiche{% endif %}.
+      {% endif %}
+      {{ a.work.summary }}
+      {% if a.gates %}
+      ## Gate locali
+      {{ a.gates.summary }}{% endif %}
+      {% if a.review.issues %}
+      ## Revisione
+      {% for i in a.review.issues %}- {{ i }}
+      {% endfor %}{% endif %}
+    output: report_file
+
+  - id: report_text
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REPORT.md"}
+    output: report

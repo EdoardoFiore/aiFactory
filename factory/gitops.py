@@ -615,10 +615,54 @@ def start_job(jobs: Any, db: Any, proj: dict[str, Any], op: str, args: dict[str,
     async def work(job: Any) -> dict:
         job.step(title)
         try:
-            return await execute(db, proj, op, args, log=job.log)
+            res = await execute(db, proj, op, args, log=job.log)
+            pushed = (op in ("publish", "pr") or res.get("pushed")) and (args.get("branch") or res.get("branch"))
+            if pushed and op != "merge_local":
+                from .ci import after_push
+                if await after_push(proj, str(args.get("branch") or res.get("branch"))):
+                    job.log("controllo della CI su GitHub avviato")
+            return res
         except GitOpError as e:
             for f in e.conflicts[:50]:
                 job.log(f"conflitto: {f}")
             return {"_failed": str(e), "conflicts": e.conflicts}
     return jobs.start("git", f"Git · {title} · {proj['name']}{origin}", work, project_id=proj["id"],
                       meta={"op": op, "branch": args.get("branch")})
+
+
+SOURCE_RX = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
+REF_RX = re.compile(r"^[A-Za-z0-9._/*-]{1,120}$")
+
+
+def _vkey(tag: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else -1 for x in re.findall(r"\d+|[A-Za-z]+", tag))
+
+
+async def fetch_source(repo: Path, url: str, ref: str) -> dict[str, Any]:
+    """Fetch a branch or tag of another repository (e.g. the upstream of a fork) into refs/factory-source/,
+    on this computer: git only transfers objects, nothing is run. `ref` may be a glob over tags such as
+    v2.* (the highest version is taken). Returns {ref, sha}."""
+    import fnmatch
+    url, ref = url.strip(), ref.strip()
+    if not SOURCE_RX.match(url) or "@" in url:
+        raise GitOpError("sorgente: serve un URL https di un repository git, senza credenziali")
+    if not REF_RX.match(ref) or ref.startswith("-") or ".." in ref:
+        raise GitOpError("sorgente: branch o tag non valido")
+    env = _env(url)
+    if "*" in ref:
+        code, out = await _rc(repo, "ls-remote", "--tags", "--refs", url, env=env, timeout=120)
+        if code:
+            raise GitOpError("sorgente non raggiungibile: " + out[-300:])
+        tags = [ln.split("refs/tags/", 1)[1] for ln in out.splitlines() if "refs/tags/" in ln]
+        tags = [t for t in tags if fnmatch.fnmatchcase(t, ref) and not re.search(r"-(rc|beta|alpha|pre)", t, re.I)]
+        if not tags:
+            raise GitOpError(f"nessun tag della sorgente corrisponde a {ref}")
+        ref = max(tags, key=_vkey)
+    local = f"refs/factory-source/{re.sub(r'[^A-Za-z0-9._-]', '_', ref)}"
+    for remote in (f"refs/tags/{ref}", f"refs/heads/{ref}"):
+        code, out = await _rc(repo, "fetch", "--no-tags", "--no-write-fetch-head", url,
+                              f"+{remote}:{local}", env=env, timeout=600)
+        if code == 0:
+            sha = (await _g(repo, "rev-parse", f"{local}^{{commit}}")).strip()
+            return {"ref": ref, "sha": sha, "local": local}
+    raise GitOpError(f"sorgente: {ref} non trovato in {url}")

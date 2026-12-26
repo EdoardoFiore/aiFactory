@@ -6,7 +6,7 @@ produces: >
   Il branch indicato aggiornato con il principale (commit di merge), conflitti risolti da un agente,
   test superati; pubblicato su origin se c'era già. La PR si aggiorna da sola.
 description: >
-  Porta il branch principale dentro un branch (tipicamente factory/<run> con una PR aperta). Senza
+  Porta il branch principale (o un branch/tag di un altro repository, come l'originale di un fork) dentro un branch (tipicamente factory/<run> con una PR aperta). Senza
   conflitti è un merge e basta; con conflitti un agente li risolve tenendo il senso di entrambi i lati,
   poi gate test/lint e controllo che non restino marcatori. Solo se tutto passa il branch avanza (solo in
   avanti, mai riscritto) ed è pubblicato su origin; altrimenti il tentativo resta su factory/<run>.
@@ -16,6 +16,8 @@ ref_input: branch
 result: report
 inputs:
   - {name: branch, type: text, required: true, label: "Branch da aggiornare (es. factory/<run>)"}
+  - {name: source_url, type: text, label: "Da un altro repository (URL https, es. l'originale di un fork; vuoto = il principale)"}
+  - {name: source_ref, type: text, label: "Branch o tag della sorgente (anche v2.* = la versione più alta)"}
   - {name: push, type: bool, default: true, label: "Pubblica su origin il branch aggiornato (se c'è già)"}
   - {name: model, type: text, label: "Modello (vuoto = ruolo quick, Sonnet)"}
 
@@ -24,6 +26,9 @@ steps:
     name: Merge del principale
     type: builtin
     fn: merge_default
+    args:
+      source_url: "{{ inputs.source_url or '' }}"
+      source_ref: "{{ inputs.source_ref or '' }}"
 
   - id: loop
     name: Risoluzione e gate

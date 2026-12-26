@@ -98,7 +98,7 @@ _PREP_LOCKS: dict[str, asyncio.Lock] = {}
 def _dep_digest(cwd: Path, image: str, install: str) -> str:
     """Hash of the base image, the install command and the dependency files: a new one means a new prepared image."""
     import hashlib
-    h = hashlib.sha256(f"{image}\n{install}\n".encode())
+    h = hashlib.sha256(f"prep-v2\n{image}\n{install}\n".encode())  # v2: node_modules kept at /node_modules
     skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__"}
     for root, dirs, files in os.walk(cwd):
         rel = Path(root).relative_to(cwd)
@@ -124,9 +124,14 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # The install runs on a writable copy of the repository (CI scripts often write files next to the code,
 # e.g. a generated requirements file); the copy is removed before the image is committed, so only what
 # the install put outside the repository (packages, toolchains, caches) ends up in the image.
+# A node_modules the install made in the project folder is moved to /node_modules: Node resolves modules by
+# walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
+# `npm run build` and imports work without network, while the mounted repository stays as it is.
 PREP_SRC = "/tmp/aifactory-src"
 PREP_WRAPPER = (f'set -e; rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /work/. {PREP_SRC}/; '
-                f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; cd /; rm -rf {PREP_SRC}; exit $rc')
+                f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; '
+                f'if [ $rc -eq 0 ] && [ -d node_modules ]; then rm -rf /node_modules; mv node_modules /node_modules; '
+                f'chmod -R a+rX /node_modules; fi; cd /; rm -rf {PREP_SRC}; exit $rc')
 
 
 async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str], None] | None = None,
@@ -173,8 +178,12 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
                               on_line=on_line, container=name)
     if code != 0:
         return image, f"install command failed (exit {code}):\n{_tail(out, 6000)}"
-    c2, out2 = await _docker("commit", "--change", f"LABEL aifactory.data={procs.DATA_ID}",
-                             "--change", f"LABEL aifactory.base={image}", name, tag, timeout=300)
+    changes = ["--change", f"LABEL aifactory.data={procs.DATA_ID}", "--change", f"LABEL aifactory.base={image}"]
+    ci, env = await _docker("image", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", image)
+    path = next((ln[5:] for ln in env.splitlines() if ln.startswith("PATH=")), "") if ci == 0 else ""
+    path = path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    changes += ["--change", f"ENV PATH=/node_modules/.bin:{path}"]
+    c2, out2 = await _docker("commit", *changes, name, tag, timeout=300)
     if c2 != 0:
         return image, f"docker commit failed: {out2[-500:]}"
     return tag, None

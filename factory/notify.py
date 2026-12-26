@@ -210,6 +210,8 @@ class Messenger:
                     self._spawn(self._followup_card(e["run_id"]))
                 if kind == "followup" and e["data"].get("what") == "pr_failed":
                     self._spawn(self._followup_failed(e["run_id"], e["data"].get("error") or ""))
+                if kind == "followup" and e["data"].get("what") in ("ci", "ci_autofix", "ci_autofix_skipped"):
+                    self._spawn(self._ci_note(e["run_id"], e["data"]))
         finally:
             self.bus.unsubscribe(q)
 
@@ -524,6 +526,26 @@ class Messenger:
         if token and chats and AS.load_prefs()["telegram"]["enabled"]:
             label, _ = self._run_label(rid)
             await self._reply(token, chats[0]["id"], f"⚠ PR non aperta per {html.escape(label)}: {html.escape(error)}")
+
+    async def _ci_note(self, rid: str, d: dict) -> None:
+        """The CI of a pushed branch: only failures and their follow-up reach Telegram (success stays in the panel)."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        prefs = AS.load_prefs()
+        chats = prefs["telegram"]["chats"]
+        what, state = d.get("what"), d.get("state")
+        if not (token and chats and prefs["telegram"]["enabled"]) or (what == "ci" and state != "failure"):
+            return
+        label, _ = self._run_label(rid)
+        br = html.escape(str(d.get("branch") or ""))
+        if what == "ci":
+            text = (f"✕ CI fallita su <code>{br}</code> ({html.escape(label)}): "
+                    f"{html.escape(', '.join(d.get('failed') or []))}. Nel pannello: Progetti → Branch → «Correggi la CI»; "
+                    "o chiedi all'assistente.")
+        elif what == "ci_autofix":
+            text = f"🔧 CI fallita su <code>{br}</code>: avviato ci-fix (run {html.escape(str(d.get('fix_run')))})."
+        else:
+            text = f"✕ CI ancora fallita su <code>{br}</code>: tentativi automatici esauriti, serve una tua decisione."
+        await self._reply(token, chats[0]["id"], text)
 
     async def _followup_callback(self, data: str) -> str:
         _, what, rid = (data.split(":", 2) + ["", ""])[:3]

@@ -92,3 +92,10 @@ branches:                    # keep each project's factory branches few (Progett
   block_over_max: true       # false: only warn
   stale_days: 21             # a branch with no commit for this long is flagged
   stale_behind: 50           # ...or this many commits behind the default branch
+
+# CI on GitHub (Actions): after a push the factory watches the checks of that commit
+ci:
+  watch_minutes: 60      # stop waiting after this
+  poll_s: 45
+  failing_streak: 3      # a workflow failing this many runs in a row on the default branch is flagged
+  autofix_max: 1         # with the project's ci_autofix on: ci-fix runs started automatically per branch

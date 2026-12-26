@@ -237,7 +237,7 @@ def validate_inputs(pipeline: dict, inputs: dict[str, Any]) -> dict[str, Any]:
 
 CACHE_TYPES = {"llm", "agent", "builtin"}
 NO_CACHE_BUILTINS = {"write_files", "http_fixtures", "commit", "merge_default", "conflict_check", "finish_merge",
-                     "advance_branch"}  # side effects: always run again
+                     "advance_branch", "ci_failure"}  # side effects: always run again
 # create_project, github_publish and start_run are cached on purpose: a resumed run reuses what they
 # did (the project, the repository, the started run) instead of doing it a second time
 
@@ -1348,14 +1348,24 @@ class Engine:
             raise StepFailed("no workspace")
         default = await default_branch(Path(ctx.project["path"]))
         head = (await workspace.git("rev-parse", "HEAD", cwd=ctx.ws)).strip()
-        behind = int((await workspace.git("rev-list", "--count", f"HEAD..{default}", cwd=ctx.ws)).strip() or 0)
+        source, label = default, default
+        if args.get("source_url"):
+            from . import gitops
+            try:
+                src = await gitops.fetch_source(Path(ctx.project["path"]), str(args["source_url"]),
+                                                str(args.get("source_ref") or "main"))
+            except gitops.GitOpError as e:
+                raise StepFailed(str(e))
+            source, label = src["sha"], f"{src['ref']} di {args['source_url']}"
+            ctx.bus.publish(ctx.run_id, "log", sid, message=f"sorgente {label}: {src['sha'][:10]}")
+        behind = int((await workspace.git("rev-list", "--count", f"HEAD..{source}", cwd=ctx.ws)).strip() or 0)
         if not behind:
-            return {"default": default, "behind": 0, "clean": True, "conflicts": [], "head": head}
-        await workspace.git(*workspace.GIT_ID, "merge", "--no-ff", "--no-commit", default, cwd=ctx.ws, check=False)
+            return {"default": label, "behind": 0, "clean": True, "conflicts": [], "head": head}
+        await workspace.git(*workspace.GIT_ID, "merge", "--no-ff", "--no-commit", source, cwd=ctx.ws, check=False)
         conflicts = [f for f in (await workspace.git("diff", "--name-only", "--diff-filter=U", cwd=ctx.ws)).splitlines() if f]
-        ctx.bus.publish(ctx.run_id, "log", sid, message=f"merge di {default} ({behind} commit): "
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"merge di {label} ({behind} commit): "
                         + (f"{len(conflicts)} file in conflitto" if conflicts else "nessun conflitto"))
-        return {"default": default, "behind": behind, "clean": not conflicts, "conflicts": conflicts, "head": head}
+        return {"default": label, "behind": behind, "clean": not conflicts, "conflicts": conflicts, "head": head}
 
     async def b_conflict_check(self, args: dict, sid: str) -> Any:
         """No conflict markers left in the files that conflicted (nor anywhere in the change)."""
@@ -1410,12 +1420,36 @@ class Engine:
             try:
                 await gitops._push(repo, url, gitops._env(url), target)
                 out["pushed"] = True
+                from .ci import after_push
+                await after_push(ctx.project, target)
             except gitops.GitOpError as e:
                 ctx.bus.publish(ctx.run_id, "warning", sid, message=str(e))
         ctx.drop_branch = True  # factory/<run> now points at the same commit as the target
         ctx.bus.publish(ctx.run_id, "log", sid, message=f"{target} aggiornato a {new[:10]}"
                         + (" e pubblicato su origin" if out["pushed"] else ""))
         return out
+
+    async def b_ci_failure(self, args: dict, sid: str) -> Any:
+        """The failed CI run to fix (from GitHub, on the host): failed jobs, steps, log excerpts, the workflow."""
+        from . import ci
+        from .branches import default_branch
+        ctx = self.ctx
+        if not ctx.project:
+            raise StepFailed("no project")
+        default = await default_branch(Path(ctx.project["path"]))
+        if self.ctx.limits.get("mock") and not args.get("run"):
+            return {"found": False, "default": default, "reason": "simulazione: la CI su GitHub non viene letta"}
+        try:
+            f = await ci.failures(ctx.project, int(args["run"]) if str(args.get("run") or "").isdigit() else None,
+                                  str(args.get("branch") or "") or None)
+        except (ValueError, LookupError, PermissionError) as e:
+            return {"found": False, "default": default, "reason": str(e)}
+        wf = ""
+        if f.get("workflow_file") and ctx.ws and (ctx.ws / f["workflow_file"]).is_file():
+            wf = (ctx.ws / f["workflow_file"]).read_text(encoding="utf-8", errors="replace")[:20000]
+        ctx.bus.publish(ctx.run_id, "log", sid, message=f"CI fallita: {f['run']['workflow']} ({f['run']['url']}), "
+                        + ", ".join(f"{j['job']}: {', '.join(j['steps'])}" for j in f["failed_jobs"]))
+        return {"found": bool(f["failed_jobs"]), "default": default, **f, "workflow_text": wf}
 
     async def b_glob(self, args: dict, sid: str) -> Any:
         pattern = args["pattern"]

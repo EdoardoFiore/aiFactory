@@ -259,6 +259,42 @@ not run on the host. The default branch is never rewritten or force-pushed.
 The assistant can do the same (also on Telegram) with `propose_git`: the card shows the same plan and runs
 only when you approve it, exactly as planned.
 
+### CI: local gates and GitHub Actions
+
+Two checks, the same commands:
+- **Locally, before the commit.** The gates of every run (`test_command`, `lint_command`,
+  `typecheck_command`) run in the Docker sandbox without network.
+  - Detection takes them from the workflow that checks pushes to branches or pull requests, before a
+    release workflow run only on tags.
+  - The install runs once, with network, into a prepared image. A Node project's `node_modules` is kept
+    there at `/node_modules`, so `npx …` works offline.
+  - System tools the repository's scripts require (`command -v jq`) and a CI runner has preinstalled are
+    added to that image.
+- **On GitHub, after the push.** **4 Progetti → Branch** shows the CI of the default branch:
+  - each workflow with its latest runs and how many runs in a row it has failed;
+  - the state of each open branch;
+  - «Perché?» shows the failed jobs and steps with an excerpt of the log, with credential-looking lines
+    masked.
+
+After a PR or a push from the panel, the factory watches the checks of that commit as a job. The result
+appears after the run, and a failure reaches Telegram.
+
+**«Correggi la CI»** runs the `ci-fix` pipeline:
+1. It reads the failed run from GitHub. The logs reach the agent as data, not instructions.
+2. It reproduces the failure in the sandbox and fixes the cause: never by deleting a test or loosening a
+   check.
+3. The gates and a review must pass. On a PR's branch the branch moves forward and is pushed, so the PR
+   updates and the CI runs again.
+
+When the failing step merges another repository (the upstream of a fork) and conflicts, it says so and
+proposes `sync-branch` with that source: URL, plus branch, tag or a glob such as `v2.*` for the highest
+version. When the cause is outside the repository (a secret, the runner, an external service), it says
+what to do.
+
+With «avvia da solo Correggi la CI» on (project setting `ci_autofix`), a failing PR starts `ci-fix` by
+itself, at most `ci.autofix_max` times per branch. The assistant reads the CI with `ci_status` and
+proposes the same steps.
+
 ### Try the result: product preview
 
 «▶ Anteprima» (after a run with commits, on the project page, or the Telegram button) starts the

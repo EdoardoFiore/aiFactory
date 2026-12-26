@@ -15,7 +15,8 @@ import yaml
 
 SKIP = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__", "vendor"}
 TEST_RX = re.compile(r"^(python -m )?(pytest|tox|nox)\b|^(npm|pnpm|yarn)( run)? test\b|^(go|cargo) test\b|"
-                     r"^(phpunit|vendor/bin/phpunit|bundle exec rspec|make test)\b")
+                     r"^(phpunit|vendor/bin/phpunit|bundle exec rspec|make test)\b|^node --test\b|"
+                     r"^(npx |pnpm exec |yarn )?(vitest|jest|mocha)\b|^(bun|deno) test\b")
 LINT_RX = re.compile(r"^(ruff( check)?|flake8|pylint|eslint|npx eslint|(npm|pnpm|yarn)( run)? lint|golangci-lint|"
                      r"cargo clippy|cargo fmt --check|black --check)\b")
 TYPE_RX = re.compile(r"^(mypy|pyright|tsc|npx tsc|(npm|pnpm|yarn)( run)? (typecheck|type-check)|vue-tsc)\b")
@@ -40,6 +41,32 @@ def _files(root: Path, depth: int = 3) -> list[Path]:
     return out
 
 
+# Tools a GitHub-hosted Ubuntu runner has preinstalled that slim Debian images often lack, with the Debian
+# package that provides each. Only the ones the repository's own shell scripts check for are installed.
+RUNNER_TOOLS = {"jq": "jq", "zip": "zip", "unzip": "unzip", "curl": "curl", "wget": "wget", "rsync": "rsync",
+                "xmllint": "libxml2-utils", "sqlite3": "sqlite3", "shellcheck": "shellcheck", "xz": "xz-utils",
+                "bc": "bc", "file": "file", "openssl": "openssl", "make": "make", "git": "git", "zstd": "zstd"}
+REQUIRES_RX = re.compile(r"\b(?:command -v|which|hash|type -p)\s+[\"']?([a-z0-9][\w.-]*)|\bfor tool in ([\w .-]+);")
+
+
+def _script_tools(files: list[Path], root: Path) -> tuple[list[str], list[str]]:
+    """Runner tools the repository's shell scripts require (`command -v jq`, `for tool in curl jq; do`):
+    (debian packages, evidence)."""
+    found: dict[str, str] = {}
+    for f in files:
+        if f.suffix not in (".sh", ".bash", "") or f.stat().st_size > 200_000:
+            continue
+        text = _read(f, 200_000)
+        if f.suffix == "" and not (text.startswith("#!") and "sh" in text.split("\n", 1)[0]):
+            continue  # files without extension: only shell scripts (by their shebang)
+        for m in REQUIRES_RX.finditer(text):
+            for name in (m.group(1) or m.group(2) or "").split():
+                if name in RUNNER_TOOLS and name not in found:
+                    found[name] = str(f.relative_to(root))
+    pkgs = sorted({RUNNER_TOOLS[t] for t in found})
+    return pkgs, [f"strumento di sistema {t}: richiesto da {where}" for t, where in sorted(found.items())]
+
+
 def _read(p: Path, limit: int = 400_000) -> str:
     try:
         return p.read_text(encoding="utf-8", errors="replace")[:limit] if p.stat().st_size <= limit else ""
@@ -50,11 +77,17 @@ def _read(p: Path, limit: int = 400_000) -> str:
 def _ci_steps(root: Path) -> list[dict[str, Any]]:
     """Every `run:` line of GitHub Actions / GitLab CI, with the job and its working directory."""
     steps: list[dict[str, Any]] = []
+    docs = []
     for wf in sorted((root / ".github" / "workflows").glob("*.y*ml")):
         try:
             doc = yaml.safe_load(_read(wf)) or {}
         except yaml.YAMLError:
             continue
+        if isinstance(doc, dict):
+            docs.append((0 if _gates_changes(doc) else 1, wf, doc))
+    # workflows that check pushes to branches or pull requests first: those are the project's gate; a
+    # release workflow run only on tags may check other things (or a wider set of files)
+    for _, wf, doc in sorted(docs, key=lambda t: t[0]):
         for jname, job in (doc.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
@@ -95,6 +128,25 @@ def _ci_steps(root: Path) -> list[dict[str, Any]]:
                         steps.append({"file": ".gitlab-ci.yml", "job": jname, "cmd": line.strip(), "dir": "",
                                       "versions": {"image": str(job.get("image", ""))}})
     return steps
+
+
+def _gates_changes(doc: dict[str, Any]) -> bool:
+    """Whether a GitHub workflow runs on pull requests or on pushes to branches (not only on tags)."""
+    on = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare `on:` key as True
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        return "pull_request" in on or "push" in on
+    if not isinstance(on, dict):
+        return False
+    if "pull_request" in on or "pull_request_target" in on:
+        return True
+    push = on.get("push", False)
+    if push is None:
+        return True  # `push:` with no filter: every push
+    if isinstance(push, dict):
+        return bool(push.get("branches") or push.get("branches-ignore")) or not push.get("tags")
+    return False
 
 
 def _yaml_str(v: Any) -> str:
@@ -281,15 +333,38 @@ def detect(path: str | Path) -> dict[str, Any]:
             sug["install_command"] = "\n".join(parts) if ci else " && ".join(parts)
     elif lang == "JavaScript/TypeScript":
         lock = "pnpm-lock.yaml" if "pnpm-lock.yaml" in names else "yarn.lock" if "yarn.lock" in names else "package-lock.json"
-        notes.append("Node: le dipendenze vengono installate nella cartella del progetto; con la rete della sandbox a none "
-                     "metti l'install nel comando di test (es. «npm ci && npm test») e imposta la rete a bridge, "
-                     "oppure lascia vuoto il comando install")
-        sug.setdefault("test_command", "npm test")
+        pm = "pnpm install --frozen-lockfile" if lock == "pnpm-lock.yaml" else (
+            "yarn install --frozen-lockfile" if lock == "yarn.lock" else
+            "npm ci --no-audit --no-fund" if "package-lock.json" in names else "npm install --no-audit --no-fund")
+        sug.setdefault("install_command", pm)  # once, with network, into the prepared image (/node_modules)
+        pkg = rel.get("package.json")
+        try:
+            scripts = (json.loads(_read(pkg)) or {}).get("scripts") or {} if pkg else {}
+        except ValueError:
+            scripts = {}
+        if "test_command" not in sug and isinstance(scripts, dict) and scripts.get("test") and \
+                "no test specified" not in str(scripts["test"]):
+            sug["test_command"] = "npm test"
+            evidence.append("test: script «test» di package.json")
+        for key, names_ in (("lint_command", ("lint",)), ("typecheck_command", ("typecheck", "type-check"))):
+            hit = next((n for n in names_ if isinstance(scripts, dict) and scripts.get(n)), None)
+            if key not in sug and hit:
+                sug[key] = f"npm run {hit}"
+                evidence.append(f"{key.split('_')[0]}: script «{hit}» di package.json")
         evidence.append(f"lockfile: {lock}")
     elif lang == "Rust":
         notes.append("Rust: cargo scarica le dipendenze; per test senza rete usa il comando install «cargo fetch»")
         sug.setdefault("test_command", "cargo test --locked --offline")
         sug["install_command"] = "cargo fetch --locked" if not rust else f"cd {Path(rust[0]).parent} && cargo fetch --locked"
+
+    # -- system tools the scripts need (a CI runner has them, a slim image may not) -------------
+    pkgs, ev = _script_tools(files, root)
+    if pkgs and sug.get("sandbox_image"):
+        apt = ("if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq "
+               f"--no-install-recommends {' '.join(pkgs)} >/dev/null; fi")
+        sug["install_command"] = apt + ("\n" + sug["install_command"] if "\n" in sug.get("install_command", "") else
+                                        (" && " + sug["install_command"] if sug.get("install_command") else ""))
+        evidence += ev
 
     # -- other stacks: one component each, with its own image ------------------------------
     components: list[dict[str, str]] = []

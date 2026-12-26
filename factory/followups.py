@@ -228,6 +228,9 @@ class Followups:
             _save(rid, {"pr": pr})
             self.bus.publish(rid, "followup", None, what="pr", url=pr["url"], number=pr["number"])
             job.step(f"PR #{pr['number']}: {pr['url']}")
+            from .ci import after_push
+            if await after_push(project, branch):
+                job.step("controllo della CI su GitHub avviato (Monitor → Attività)")
             return pr
 
         return self.jobs.start("pr", f"Apri PR · {rid}", work, project_id=run.get("project_id"),
@@ -272,5 +275,6 @@ class Followups:
             except Exception:  # the overview is a hint: never break the after-run panel
                 branch = None
         return {"pr": await self.pr_info(rid), "detect": d.get("detect"), "commits": d.get("commits"), "branch": branch,
+                "ci": d.get("ci"),
                 "build_files": d.get("build_files") or [], "preview": prev,
                 "preview_plan": await self.preview_plan(rid) if d.get("commits") else None}

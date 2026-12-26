@@ -93,6 +93,25 @@ export function AfterRun(props: { runId: string; reloadKey: unknown; notify: (ms
           )}
         </div>
       )}
+      {f.ci && (
+        <div className="afterrun__row small">
+          CI su GitHub di <code>{f.ci.branch}</code>:{" "}
+          <b className={f.ci.state === "success" ? "ok" : f.ci.state === "failure" ? "bad" : "dim"}>
+            {{ success: "✓ passata", failure: "✕ fallita", pending: "in corso", none: "nessun workflow", timeout: "nessun esito entro il tempo" }[f.ci.state] || f.ci.state}
+          </b>
+          {f.ci.runs.map((r) => (
+            <span key={r.id}>
+              {" "}
+              ·{" "}
+              <a href={r.url} target="_blank" rel="noreferrer">
+                {r.workflow}
+              </a>{" "}
+              {r.conclusion || r.status}
+            </span>
+          ))}
+          {f.ci.state === "failure" && <span className="dim"> · Progetti → Branch → «Correggi la CI»</span>}
+        </div>
+      )}
       {f.branch && (f.branch.overlaps.length > 0 || f.branch.open > f.branch.limit) && (
         <div className="afterrun__row warn small">
           {f.branch.overlaps.length > 0 && (

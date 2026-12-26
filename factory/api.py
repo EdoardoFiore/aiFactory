@@ -72,6 +72,8 @@ async def lifespan(app: FastAPI):
     S.followups = Followups(S.db, S.bus, S.jobs, _prepare)
     S.followups.previews = S.previews = Previews(S.db, S.bus, S.jobs)
     S.runner.listeners.append(S.followups.after_run)
+    from . import ci as _ci
+    _ci.CONTEXT.update(db=S.db, bus=S.bus, jobs=S.jobs, runner=S.runner)
     S.assistant.followups = S.followups
     S.messenger = Messenger(S.db, S.bus, S.runner)
     S.messenger.followups = S.followups
@@ -486,6 +488,36 @@ async def project_branches_delete(pid: str, body: BranchDeleteIn) -> dict:
         except (ValueError, RuntimeError) as e:
             errors.append({"branch": name, "error": str(e)})
     return {"deleted": done, "errors": errors}
+
+
+@app.get("/api/projects/{pid}/ci")
+async def project_ci(pid: str) -> dict:
+    """The project's CI on GitHub: workflows of the default branch (failing streaks) and open branches."""
+    from . import branches as B
+    from . import ci
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    try:
+        ov = await B.overview(S.db, proj)
+        names = [b["name"] for b in ov.get("branches", []) if not b.get("default") and b.get("on_origin")
+                 and b.get("state") not in ("merged", "superseded")]
+    except Exception:
+        names = []
+    return await ci.overview(proj, names)
+
+
+@app.get("/api/projects/{pid}/ci/failure")
+async def project_ci_failure(pid: str, run: int | None = None, branch: str | None = None) -> dict:
+    """Why a CI run failed: failed jobs and steps, with log excerpts (credential-looking lines masked)."""
+    from . import ci
+    proj = S.db.get_project(pid)
+    if not proj:
+        raise HTTPException(404, "no such project")
+    try:
+        return await ci.failures(proj, run, branch)
+    except (ValueError, LookupError, PermissionError) as e:
+        raise HTTPException(400, str(e))
 
 
 class GitOpIn(BaseModel):

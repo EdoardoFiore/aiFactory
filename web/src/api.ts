@@ -486,6 +486,7 @@ export interface Followups {
   build_files: string[];
   preview: { status: "ready" | "failed" | "stopped"; url?: string; job_id?: string; until?: number; error?: string; command?: string; source?: string } | null;
   preview_plan: PreviewPlan | null;
+  ci?: { state: string; branch: string; sha: string; runs: CiRun[] } | null;
   branch?: { state: string; overlaps: { branch: string; files: string[]; count: number }[]; behind?: number; open: number; limit: number } | null;
 }
 
@@ -539,6 +540,9 @@ export const api = {
       return await req<{ id: string }>("POST", "/api/runs", { ...body, allow_extra_branch: true });
     }
   },
+  ci: (pid: string) => req<CiOverview>("GET", `/api/projects/${pid}/ci`),
+  ciFailure: (pid: string, run?: number, branch?: string) =>
+    req<CiFailure>("GET", `/api/projects/${pid}/ci/failure?` + new URLSearchParams({ ...(run ? { run: String(run) } : {}), ...(branch ? { branch } : {}) })),
   gitStatus: (pid: string) => req<GitStatus>("GET", `/api/projects/${pid}/git`),
   gitPlan: (pid: string, op: string, args: Json) => req<GitPlan>("POST", `/api/projects/${pid}/git/plan`, { op, args }),
   gitRun: (pid: string, op: string, args: Json) => req<Job>("POST", `/api/projects/${pid}/git/run`, { op, args }),
@@ -708,4 +712,35 @@ export interface GitPlan {
   warnings: string[];
   blocked: string | null;
   args: Json;
+}
+
+export interface CiRun {
+  id: number;
+  workflow: string;
+  file: string;
+  event: string;
+  branch: string;
+  sha: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+  created_at: string;
+  title: string;
+}
+
+export interface CiOverview {
+  available: boolean;
+  reason?: string;
+  github?: string;
+  default?: string;
+  state?: "success" | "failure" | "pending" | "none";
+  workflows?: { workflow: string; file: string; streak: number; last: CiRun; runs: CiRun[] }[];
+  branches?: Record<string, { state: string; sha: string; url: string; failed: string[] }>;
+  warnings?: string[];
+}
+
+export interface CiFailure {
+  run: CiRun;
+  workflow_file: string;
+  failed_jobs: { job: string; job_id: number; url: string; steps: string[]; log: string }[];
 }

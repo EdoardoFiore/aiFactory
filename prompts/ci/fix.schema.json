@@ -1,0 +1,14 @@
+{
+ "type": "object",
+ "properties": {
+  "status": {"type": "string", "enum": ["done", "needs_source", "not_code", "blocked"]},
+  "cause": {"type": "string", "description": "the cause of the failure in one sentence"},
+  "summary": {"type": "string", "description": "what you found and changed, two or three sentences"},
+  "files_changed": {"type": "array", "items": {"type": "string"}},
+  "tests_run": {"type": "string", "description": "commands run and their result"},
+  "source_url": {"type": "string", "description": "for needs_source: https URL of the repository to merge"},
+  "source_ref": {"type": "string", "description": "for needs_source: branch, tag or tag glob"},
+  "reason": {"type": "string", "description": "for needs_source, not_code, blocked"}
+ },
+ "required": ["status", "cause", "summary"]
+}

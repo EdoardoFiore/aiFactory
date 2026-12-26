@@ -693,3 +693,11 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .gitconfirm__head { display: flex; justify-content: space-between; }
 .gitsteps { margin: 2px 0 2px 18px; padding: 0; }
 .gitsteps li { margin: 1px 0; }
+
+/* CI */
+.cibar { border: 1px solid var(--rule); padding: 6px 8px; margin-bottom: 8px; display: grid; gap: 4px; }
+.cibar__wf { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.cibar__hist a { text-decoration: none; margin-right: 1px; }
+.cibar__fail { border-top: 1px dashed var(--rule); padding-top: 4px; }
+.cibar__fail pre { max-height: 320px; overflow: auto; }
+.ci-mark { font-size: 11px; margin-left: 4px; }

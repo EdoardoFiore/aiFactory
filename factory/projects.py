@@ -9,7 +9,7 @@ import re
 
 SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command",
                  "install_command", "notes", "components", "web_access", "web_domains", "web_blocked",
-                 "preview_command", "preview_port", "pull_before_run"}
+                 "preview_command", "preview_port", "pull_before_run", "ci_autofix"}
 WEB_ACCESS = ("off", "docs", "open")
 COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "network")
 NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
@@ -38,6 +38,10 @@ def clean_settings(settings: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("pull_before_run must be true or false")
     if out.get("pull_before_run"):
         out["pull_before_run"] = out["pull_before_run"].lower()
+    if out.get("ci_autofix") not in (None, "", "true", "false", "True", "False"):
+        raise ValueError("ci_autofix must be true or false")
+    if out.get("ci_autofix"):
+        out["ci_autofix"] = out["ci_autofix"].lower()
     if out.get("web_access") and out["web_access"] not in WEB_ACCESS:
         raise ValueError(f"web_access must be one of {', '.join(WEB_ACCESS)}")
     for k in ("web_domains", "web_blocked"):

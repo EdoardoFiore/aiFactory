@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type GitPlan, type GitStatus, type Json, type Project } from "../api";
+import { api, type CiFailure, type CiOverview, type GitPlan, type GitStatus, type Json, type Project } from "../api";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -193,6 +193,117 @@ export function GitBar(props: {
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+const CI_MARK: Record<string, [string, string]> = {
+  success: ["✓", "ok"],
+  failure: ["✕", "bad"],
+  pending: ["⏳", "dim"],
+  none: ["–", "dim"],
+};
+
+export function CiMark(props: { state?: string; title?: string }) {
+  const [m, cls] = CI_MARK[props.state || "none"] || CI_MARK.none;
+  return (
+    <span className={`ci-mark ${cls}`} title={props.title || `CI: ${props.state || "nessun run"}`}>
+      CI {m}
+    </span>
+  );
+}
+
+/** The project's CI on GitHub: workflows of the default branch, why the last run failed, the fix. */
+export function CiBar(props: { project: Project; ci: CiOverview | null; notify: Notify; onFix: (branch: string, run?: number) => void; onSaved: () => void }) {
+  const [fail, setFail] = useState<CiFailure | null>(null);
+  const [loading, setLoading] = useState<number | null>(null);
+  const ci = props.ci;
+  if (!ci) return <div className="dim small">CI: lettura da GitHub…</div>;
+  if (!ci.available) return <div className="dim small">CI: {ci.reason}</div>;
+  const autofix = String(props.project.settings?.ci_autofix || "") === "true";
+  const why = async (run: number) => {
+    setLoading(run);
+    try {
+      setFail(await api.ciFailure(props.project.id, run));
+    } catch (e) {
+      props.notify(String(e), "bad");
+    } finally {
+      setLoading(null);
+    }
+  };
+  const toggle = async () => {
+    try {
+      await api.saveProjectSettings(props.project.id, { ...props.project.settings, ci_autofix: autofix ? "false" : "true" });
+      props.onSaved();
+    } catch (e) {
+      props.notify(String(e), "bad");
+    }
+  };
+  return (
+    <div className="cibar">
+      <div className="gitbar__line">
+        <span>
+          <CiMark state={ci.state} /> <span className="dim">CI di {ci.default} su GitHub</span>
+          {(ci.workflows || []).length === 0 && <span className="dim"> · nessun workflow eseguito</span>}
+        </span>
+      </div>
+      {(ci.workflows || []).map((w) => (
+        <div key={w.workflow} className="cibar__wf small">
+          <CiMark state={w.last.conclusion === "success" ? "success" : w.last.status !== "completed" ? "pending" : w.last.conclusion === "failure" ? "failure" : "none"} />{" "}
+          <b>{w.workflow}</b> <span className="dim">({w.file})</span>{" "}
+          <span className="cibar__hist" aria-label="ultimi run">
+            {w.runs.map((r) => (
+              <a key={r.id} href={r.url} target="_blank" rel="noreferrer" className={r.conclusion === "success" ? "ok" : r.conclusion === "failure" ? "bad" : "dim"} title={`${r.event} · ${r.created_at} · ${r.conclusion || r.status}`}>
+                ●
+              </a>
+            ))}
+          </span>
+          {w.streak > 0 && <span className="bad"> fallisce da {w.streak} run</span>}
+          {w.last.conclusion === "failure" && (
+            <span className="actions">
+              <button className="btn btn--small" disabled={loading === w.last.id} onClick={() => why(w.last.id)}>
+                {loading === w.last.id ? "Leggo…" : "Perché?"}
+              </button>
+              <button className="btn btn--small btn--primary" onClick={() => props.onFix("", w.last.id)} title="pipeline ci-fix: trova la causa, la riproduce nella sandbox e la corregge">
+                🔧 Correggi la CI
+              </button>
+            </span>
+          )}
+        </div>
+      ))}
+      {(ci.warnings || []).map((w) => (
+        <div key={w} className="warn small">
+          ⚠ {w}
+        </div>
+      ))}
+      {fail && (
+        <div className="cibar__fail small">
+          <div className="gitconfirm__head">
+            <span>
+              Run{" "}
+              <a href={fail.run.url} target="_blank" rel="noreferrer">
+                {fail.run.id}
+              </a>{" "}
+              · {fail.run.workflow} · commit {fail.run.sha}
+            </span>
+            <button className="linklike small" onClick={() => setFail(null)}>
+              chiudi
+            </button>
+          </div>
+          {fail.failed_jobs.map((j) => (
+            <details key={j.job_id} open>
+              <summary>
+                job <b>{j.job}</b>: {j.steps.join(", ") || "passo non indicato"}
+              </summary>
+              <pre className="code small">{j.log || "(log non disponibile)"}</pre>
+            </details>
+          ))}
+        </div>
+      )}
+      <label className="check small">
+        <input type="checkbox" checked={autofix} onChange={toggle} /> se la CI di una PR della factory fallisce, avvia da solo «Correggi la CI» (al
+        massimo una volta per branch, entro i limiti di spesa)
+      </label>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type BranchInfo, type BranchOverview, type GitStatus, type Json, type Project } from "../api";
+import { api, type BranchInfo, type BranchOverview, type CiOverview, type GitStatus, type Json, type Project } from "../api";
 import { useJobs } from "../hooks";
-import { GitBar, GitConfirm } from "./GitOps";
+import { CiBar, CiMark, GitBar, GitConfirm } from "./GitOps";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -30,6 +30,7 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
   const [showDone, setShowDone] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [gst, setGst] = useState<GitStatus | null>(null);
+  const [ci, setCi] = useState<CiOverview | null>(null);
   const [op, setOp] = useState<{ op: string; args: Json } | null>(null);
   const jobs = useJobs({ project_id: props.project.id, limit: 5 });
   const refreshing = jobs.find((j) => j.kind === "branches" && j.status === "running");
@@ -37,7 +38,17 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
   const load = () => {
     api.branches(props.project.id).then(setOv).catch((e) => props.notify(String(e), "bad"));
     api.gitStatus(props.project.id).then(setGst).catch(() => setGst(null));
+    api.ci(props.project.id).then(setCi).catch((e) => setCi({ available: false, reason: String(e) }));
   };
+  const lastCi = jobs.find((j) => j.kind === "ci");
+  useEffect(() => {
+    if (lastCi && lastCi.status !== "running") load();
+  }, [lastCi?.id, lastCi?.status]);
+  const startFix = (branch: string, run?: number) =>
+    api
+      .startRun({ project_id: props.project.id, pipeline: "ci-fix", inputs: { branch, ci_run: run ? String(run) : "" }, limits: {} })
+      .then((r) => props.openRun(r.id))
+      .catch((e) => props.notify(String(e), "bad"));
   const lastGit = jobs.find((j) => j.kind === "git");
   useEffect(() => {
     if (!lastGit || lastGit.status === "running") return;
@@ -89,6 +100,7 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
   return (
     <div className="branches">
       <GitBar project={props.project} status={gst} busy={!!gitRunning} notify={props.notify} onOp={(o, a) => setOp({ op: o, args: a })} onSaved={load} />
+      {gst?.github && <CiBar project={props.project} ci={ci} notify={props.notify} onFix={startFix} onSaved={load} />}
       {gitRunning && <div className="small dim">⏳ {gitRunning.title}{gitRunning.step ? ` · ${gitRunning.step}` : ""}</div>}
       {op && <GitConfirm project={props.project} op={op.op} args={op.args} notify={props.notify} onClose={() => setOp(null)} />}
       <div className="branches__head">
@@ -141,6 +153,7 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
                   {label}
                 </span>
                 <code className="br__name">{b.name}</code>
+                {ci?.branches?.[b.name] && <CiMark state={ci.branches[b.name].state} title={`CI del branch: ${ci.branches[b.name].state} ${ci.branches[b.name].failed.join(", ")}`} />}
                 {!b.default && (
                   <span className="br__ab small" title={`${b.ahead} commit propri, ${b.behind} commit del principale che non ha`}>
                     <span className="ok">+{b.ahead}</span> <span className="dim">−{b.behind}</span>
@@ -163,6 +176,8 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
                   onDelete={() => del([b.name], b.name)}
                   onOp={(o, a) => setOp({ op: o, args: a })}
                   onSync={() => startSync(b.name)}
+                  ciFailed={ci?.branches?.[b.name]?.state === "failure"}
+                  onFixCi={() => startFix(b.name)}
                   github={!!gst?.github}
                   notify={props.notify}
                   reload={load}
@@ -195,6 +210,8 @@ function Detail(props: {
   onDelete: () => void;
   onOp: (op: string, args: Json) => void;
   onSync: () => void;
+  ciFailed: boolean;
+  onFixCi: () => void;
   github: boolean;
   notify: Notify;
   reload: () => void;
@@ -259,6 +276,11 @@ function Detail(props: {
             }
           >
             🔀 Apri PR
+          </button>
+        )}
+        {!b.default && !working && props.ciFailed && (
+          <button className="btn btn--small btn--primary" disabled={props.busy} onClick={props.onFixCi} title="pipeline ci-fix sul branch: la PR si aggiorna">
+            🔧 Correggi la CI
           </button>
         )}
         {!b.default && !working && (b.ahead ?? 0) > 0 && (
