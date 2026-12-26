@@ -117,10 +117,10 @@ def _chars(messages: list[dict]) -> int:
 
 
 def estimate_cost(model: str, messages: list[dict], max_tokens: int) -> float:
-    p = price_for(model)
+    tin = _chars(messages) / 3.5
+    p = price_for(model, int(tin), estimate=True)
     if not p:
         return 0.0
-    tin = _chars(messages) / 3.5
     # assume a share of the input is a cache hit on Anthropic multi-turn loops
     return (tin * p[0] + min(max_tokens, 8000) * 0.5 * p[1]) / 1e6
 
@@ -130,7 +130,7 @@ CACHE_WRITE_PREMIUM = 0.25  # Anthropic bills tokens written to the 5-minute pro
 
 def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None,
                  created: int = 0) -> tuple[float, bool]:
-    p = price_for(model)
+    p = price_for(model, tin)  # the price of this prompt's size, at this hour
     if p:
         fresh = max(0, tin - cached)
         write = created * p[0] * CACHE_WRITE_PREMIUM if _is_anthropic(model) else 0.0
@@ -145,20 +145,39 @@ def _is_anthropic(model: str) -> bool:
     return model.startswith("anthropic/") or "claude" in model
 
 
+_OUTER_FENCE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\n(.*)\n```[ \t]*$", re.S)
+
+
 def parse_json(text: str) -> Any:
+    """The JSON value of a model reply: the whole reply, the reply inside ONE fence that wraps all of it, or
+    the first complete JSON value in the text. A fence inside the JSON (```bash in a Markdown string) is
+    content, never the reply: taking the first fence found broke every reply whose strings hold code blocks."""
     t = text.strip()
-    fence = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
-    if fence:
-        t = fence.group(1).strip()
-    try:
-        return json.loads(t)
-    except json.JSONDecodeError:
-        pass
-    start = min([i for i in (t.find("{"), t.find("[")) if i >= 0], default=-1)
-    if start < 0:
-        raise ValueError("no JSON object in reply")
-    end = max(t.rfind("}"), t.rfind("]"))
-    return json.loads(t[start:end + 1])
+    candidates = [t]
+    outer = _OUTER_FENCE.match(t)
+    if outer:
+        candidates.insert(0, outer.group(1).strip())
+    for c in candidates:
+        try:
+            return json.loads(c)
+        except json.JSONDecodeError:
+            pass
+    # prose around the value ("Here it is: {...}"), or a fenced block after some prose: the first opening
+    # bracket that starts a complete value. Objects first, so "[1] see below {...}" finds the object.
+    dec = json.JSONDecoder()
+    last: json.JSONDecodeError | None = None
+    for c in candidates:
+        for opener in "{[":
+            pos, tries = c.find(opener), 0
+            while pos >= 0 and tries < 200:
+                try:
+                    return dec.raw_decode(c, pos)[0]
+                except json.JSONDecodeError as e:
+                    last = last or e
+                pos, tries = c.find(opener, pos + 1), tries + 1
+    if last:
+        raise last
+    raise ValueError("no JSON object in reply")
 
 
 def validate(obj: Any, schema: dict) -> None:

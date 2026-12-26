@@ -1481,9 +1481,9 @@ class Engine:
     async def b_estimate(self, args: dict, sid: str) -> Any:
         role = args["role"]
         model = role_config(role)["model"]
-        p = price_for(model) or (0, 0, 0)
         calls = float(args.get("calls", 1))
         tin, tout = float(args.get("tokens_in", 100000)), float(args.get("tokens_out", 8000))
+        p = price_for(model, int(tin), estimate=True) or (0, 0, 0)
         cached_share = float(args.get("cached_share", 0.6))
         per = ((tin * (1 - cached_share)) * p[0] + tin * cached_share * p[2] + tout * p[1]) / 1e6
         return {"role": role, "model": model, "calls": calls, "usd": round(per * calls, 2),

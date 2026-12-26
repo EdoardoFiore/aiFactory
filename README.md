@@ -341,6 +341,21 @@ models bind their thinking to the conversation before it: tool loops send the th
 unchanged and never edit earlier messages (a long agent conversation restarts with its progress
 condensed instead of shortening old tool outputs).
 
+Where the tokens are, cheaper models (measured on real onboarding runs, December 2026):
+- `synthesizer` (PROJECT.md, briefs, research syntheses: half of the spend) runs on **DeepSeek V4 Pro**,
+  a third of Sonnet's price and half that off-peak, with Sonnet as fallback. DeepSeek caches repeated
+  prefixes for hours on its own, so the PROJECT.md revision re-reads the evidence at the cached price
+  (Anthropic's 5-minute cache had expired by then).
+- `cross_checker` stays on Gemini: the check is made by another model family than the synthesis.
+- The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort); the security
+  review of diffs (`reviewer_security`) stays on Opus.
+- Summaries and small checks stay on Haiku 5.5: at $0.10/$0.50 it costs less than DeepSeek Flash.
+
+Prices can depend on the prompt's size (Gemini Pro above 200K tokens, Haiku above 100K), the hour
+(DeepSeek's off-peak half price) and the date (an announced change): `prices` in `config/models.yaml`
+takes a mapping for these, and each call is billed at the price that applied to it. Budget checks
+before a call use the standard price, never the off-peak one.
+
 ## A project from nothing
 
 **4 Progetti → «Nuovo progetto da zero»** (or the `new-project` pipeline) turns an idea into a
@@ -720,9 +735,9 @@ skill's outline without them.
 
 ## Important caveats
 
-- Claude ids and prices come from Anthropic's official table. **Gemini, DeepSeek and the other
-  non-Anthropic model ids and prices are estimates and have not been verified.** Check them in
-  `config/models.yaml` before using real keys. A model without a price is not counted in the limits.
+- Claude ids and prices come from Anthropic's official table; Gemini and DeepSeek prices and the
+  DeepSeek ids were checked on the providers' pages and API on 2026-12-26. Providers rename and reprice
+  often: check `config/models.yaml` from time to time. A model without a price is not counted in the limits.
 - Web search needs `TAVILY_API_KEY` or `BRAVE_API_KEY` (Settings → Chiavi API).
 - The security-audit skill is MIT-licensed (Cloudflare). It is downloaded into `skills/vendor/`
   and not versioned here.

@@ -147,7 +147,7 @@ steps:
         name: Threat model (formato security-audit)
         type: llm
         style: concise
-        role: reviewer_security
+        role: threat_modeler
         no_brief: true
         when: "skills.get('security-audit')"
         prompt: onboarding/threat_model.md

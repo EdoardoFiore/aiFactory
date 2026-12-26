@@ -1,6 +1,7 @@
 # Role → model assignment. Model ids are LiteLLM ids: "<provider>/<model>".
 # Keys: ANTHROPIC_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY (see .env.example).
-# Verify the non-Anthropic model ids and prices before use: providers rename and reprice often.
+# Verify the non-Anthropic model ids and prices before use: providers rename and reprice often
+# (DeepSeek ids and prices checked against its API on 2026-12-26: deepseek-flash, deepseek-v4-pro).
 # Anthropic: Opus and Sonnet 5.6 (Dec 2026, same prices as 5.5); Haiku is still 5.5. Opus 5.6 needs the
 # organization's default 30-day data retention (an org with zero data retention gets a 400): if so, set
 # its roles back to anthropic/claude-opus-5-5.
@@ -33,12 +34,16 @@ roles:
   builder:
     model: anthropic/claude-haiku-5-5
     escalate: [anthropic/claude-sonnet-5-6, anthropic/claude-opus-5-6]
-    fallback: [deepseek/deepseek-v4.1-flash]
+    fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: medium}
-  reviewer_security:
+  reviewer_security:    # security review of diffs (feature, code-review): stays on the strongest model
     model: anthropic/claude-opus-5-6
     fallback: [anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: high}
+  threat_modeler:       # onboarding threat model: a document from the evidence, not a review of a change
+    model: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-opus-5-6]
+    params: {reasoning_effort: medium}
   reviewer_bugs:
     model: gemini/gemini-3.1-pro-preview
     fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-6]
@@ -56,11 +61,14 @@ roles:
   summarizer:
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: low}
-  synthesizer:
-    model: anthropic/claude-sonnet-5-6
-  cross_checker:
+  synthesizer:          # long syntheses over large evidence (onboarding PROJECT.md and briefs, research):
+    # the role with the most tokens. DeepSeek V4 Pro costs a third of Sonnet (half that off-peak) and caches
+    # repeated prefixes for hours on its own, so the PROJECT.md revision reuses the evidence block.
+    model: deepseek/deepseek-v4-pro
+    fallback: [anthropic/claude-sonnet-5-6]
+  cross_checker:        # checks the synthesizer's work: keep it on another model family than the synthesizer
     model: gemini/gemini-3.1-pro-preview
-    fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-6]
+    fallback: [anthropic/claude-sonnet-5-6]
   researcher:
     model: anthropic/claude-sonnet-5-6
   interviewer:          # ask steps: finds what is unclear and asks the human, round by round
@@ -69,7 +77,7 @@ roles:
     params: {reasoning_effort: medium}
   detector:             # sandbox settings when the rule-based detection finds no test command
     model: anthropic/claude-haiku-5-5
-    fallback: [deepseek/deepseek-v4.1-flash]
+    fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: low}
     max_tokens: 3000
   quick:                # direct small changes (pipeline quick): Claude Agent SDK when available
@@ -121,7 +129,7 @@ roles:
 # fails too the step fails: nothing is retried further. A model not listed is never escalated.
 repair:
   anthropic/claude-haiku-5-5: anthropic/claude-sonnet-5-6
-  deepseek/deepseek-v4.1-flash: anthropic/claude-sonnet-5-6
+  deepseek/deepseek-flash: anthropic/claude-sonnet-5-6
   deepseek/deepseek-v4-pro: anthropic/claude-sonnet-5-6
   gemini/gemini-3.8-flash: anthropic/claude-sonnet-5-6
   gemini/gemini-3.1-pro-preview: anthropic/claude-opus-5-6
@@ -139,26 +147,38 @@ model_limits:
   anthropic/claude-haiku-5-5: {output: 64000, context: 1000000}
   gemini/gemini-3.1-pro-preview: {output: 65536, context: 1000000}
   gemini/gemini-3.8-flash: {output: 65536, context: 1000000}
-  deepseek/deepseek-v4-pro: {output: 64000, context: 128000}
-  deepseek/deepseek-v4.1-flash: {output: 64000, context: 128000}
+  deepseek/deepseek-v4-pro: {output: 384000, context: 1000000}
+  deepseek/deepseek-flash: {output: 384000, context: 1000000}
 
 audio_prices:           # USD per second of audio, for transcription roles (else LiteLLM's table)
   openai/gpt-4o-mini-transcribe: 0.00005
   openai/gpt-4o-transcribe: 0.0001
   groq/whisper-large-v3-turbo: 0.0000111
 
-# USD per 1M tokens: [input, output, cached_input_read]. Used for cost accounting and estimates.
-# Anthropic prices from the official table (Haiku 5.5: prompts up to 100K tokens). 5.5 entries stay
-# for the cost of past runs and for roles set back to them.
-# Others are approximate (sources disagree): verify on the provider pages.
+# USD per 1M tokens: [input, output, cached_input_read], or a mapping (see factory.config.price_for):
+#   price: [..]   since: {"YYYY-MM-DD": [..]}   above: {prompt_tokens: [..]}
+#   offpeak: {price: [..], peak_utc: [[start_hour, end_hour], ..], weekdays: true}
+# Checked on the providers' pages on 2026-12-26. Anthropic: official table (5.6 = 5.5 prices).
+# DeepSeek: peak 01-04 and 06-10 UTC on weekdays (02-05 and 07-11 in Italy), half price otherwise
+# (Chinese public holidays are off-peak too: not modelled, so those days are counted at peak price).
 prices:
   anthropic/claude-opus-5-6: [4.0, 20.0, 0.20]
   anthropic/claude-sonnet-5-6: [2.0, 10.0, 0.10]
   anthropic/claude-fable-5-2: [8.0, 40.0, 0.20]
   anthropic/claude-opus-5-5: [4.0, 20.0, 0.20]
   anthropic/claude-sonnet-5-5: [2.0, 10.0, 0.10]
-  anthropic/claude-haiku-5-5: [0.10, 0.50, 0.01]
-  gemini/gemini-3.1-pro-preview: [2.0, 12.0, 0.20]
-  gemini/gemini-3.8-flash: [0.75, 3.75, 0.075]
-  deepseek/deepseek-v4-pro: [1.32, 3.96, 0.13]
-  deepseek/deepseek-v4.1-flash: [0.30, 1.20, 0.03]
+  anthropic/claude-haiku-5-5:
+    price: [0.10, 0.50, 0.01]
+    above: {100000: [0.50, 2.50, 0.05]}       # cached price above 100K: assumed 10% of input
+  gemini/gemini-3.1-pro-preview:
+    price: [2.0, 12.0, 0.20]
+    above: {200000: [4.0, 18.0, 0.40]}
+  gemini/gemini-3.8-flash:
+    price: [0.75, 3.75, 0.075]
+    since: {"2027-01-01": [1.50, 7.50, 0.15]}  # announced: prices double on 1 January 2027
+  deepseek/deepseek-v4-pro:
+    price: [1.32, 3.96, 0.044]
+    offpeak: {price: [0.66, 1.98, 0.022], peak_utc: [[1, 4], [6, 10]], weekdays: true}
+  deepseek/deepseek-flash:
+    price: [0.30, 1.20, 0.006]
+    offpeak: {price: [0.15, 0.60, 0.003], peak_utc: [[1, 4], [6, 10]], weekdays: true}

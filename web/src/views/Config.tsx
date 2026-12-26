@@ -12,6 +12,15 @@ type Notify = (msg: string, tone?: string) => void;
 
 /* ---------------------------------------------------------------- Projects */
 
+/** The non-standard prices of a model, for a tooltip: long prompts, off-peak hours, scheduled changes. */
+function priceNote(e: Json): string {
+  const out: string[] = [];
+  for (const [n, v] of Object.entries(e.above || {})) out.push(`prompt oltre ${Number(n) / 1000}K token: ${(v as number[]).slice(0, 2).join(" / ")}`);
+  if (e.offpeak) out.push(`fuori picco: ${e.offpeak.price.slice(0, 2).join(" / ")} (picco UTC ${(e.offpeak.peak_utc || []).map((r: number[]) => r.join("–")).join(", ")})`);
+  for (const [d, v] of Object.entries(e.since || {})) out.push(`dal ${d}: ${(v as number[]).slice(0, 2).join(" / ")}`);
+  return out.join("\n");
+}
+
 const SETTINGS: [string, string, string][] = [
   ["sandbox_image", "Immagine sandbox Docker", "es. node:22-bookworm, python:3.12-slim"],
   ["sandbox_network", "Rete sandbox", "none (default) o bridge per installare dipendenze"],
@@ -592,7 +601,10 @@ export function ModelsView(props: { state: FactoryState | null; notify: Notify }
               <tbody>
                 {roles.map(([role, rc]) => {
                   const e = edit[role];
-                  const price = prices[e?.model ?? rc.model];
+                  const entry = prices[e?.model ?? rc.model];
+                  // [in, out, cached] or {price, since, above, offpeak}: the standard price, with the rest in a tooltip
+                  const price: number[] | undefined = Array.isArray(entry) ? entry : entry?.price;
+                  const tiers = entry && !Array.isArray(entry) ? priceNote(entry) : "";
                   return (
                     <tr key={role}>
                       <td>{role}</td>
@@ -613,8 +625,13 @@ export function ModelsView(props: { state: FactoryState | null; notify: Notify }
                           aria-label={`Fallback per ${role}`}
                         />
                       </td>
-                      <td className="num">{price ? price[0] : <span className="warn">?</span>}</td>
-                      <td className="num">{price ? price[1] : <span className="warn">?</span>}</td>
+                      <td className="num" title={tiers}>
+                        {price ? price[0] : <span className="warn">?</span>}
+                        {tiers && <span className="dim">*</span>}
+                      </td>
+                      <td className="num" title={tiers}>
+                        {price ? price[1] : <span className="warn">?</span>}
+                      </td>
                       <td>
                         {e && (
                           <button

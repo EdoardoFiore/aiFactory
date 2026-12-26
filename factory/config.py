@@ -87,13 +87,51 @@ def model_limits(model: str) -> dict[str, int]:
     return out
 
 
-def price_for(model: str) -> tuple[float, float, float] | None:
+def _triple(p: Any) -> tuple[float, float, float]:
+    pin, pout = float(p[0]), float(p[1])
+    return pin, pout, float(p[2]) if len(p) > 2 else pin * 0.1
+
+
+def _peak(rule: dict[str, Any], at: float) -> bool:
+    """Whether `at` falls in the provider's peak hours (UTC ranges [start, end), optionally weekdays only)."""
+    import time as _t
+    tm = _t.gmtime(at)
+    if rule.get("weekdays", True) and tm.tm_wday >= 5:
+        return False
+    return any(int(a) <= tm.tm_hour < int(b) for a, b in rule.get("peak_utc") or [])
+
+
+def price_for(model: str, prompt_tokens: int = 0, at: float | None = None,
+              estimate: bool = False) -> tuple[float, float, float] | None:
+    """USD per 1M tokens (input, output, cached input) for one call.
+
+    An entry is [input, output, cached] or a mapping:
+      price: [..]                        the standard price
+      since: {"YYYY-MM-DD": [..]}        a price that applies from that day (UTC) on
+      above: {tokens: [..]}              the price of a prompt longer than `tokens` (the highest that applies)
+      offpeak: {price: [..], peak_utc: [[start, end], ..], weekdays: true}
+                                         outside the peak hours the off-peak price applies
+    Estimates (budget checks before a call) use the standard or long-prompt price, never off-peak:
+    a call may start in off-peak hours and be billed in peak ones."""
+    import time as _t
     p = models_config().get("prices", {}).get(model)
     if not p:
         return None
-    pin, pout = float(p[0]), float(p[1])
-    pcache = float(p[2]) if len(p) > 2 else pin * 0.1
-    return pin, pout, pcache
+    if not isinstance(p, dict):
+        return _triple(p)
+    now = _t.time() if at is None else at
+    base = p.get("price")
+    day = _t.strftime("%Y-%m-%d", _t.gmtime(now))
+    for since, val in sorted((p.get("since") or {}).items()):
+        if str(since) <= day:
+            base = val
+    for limit, val in sorted(((int(k), v) for k, v in (p.get("above") or {}).items())):
+        if prompt_tokens > limit:
+            base = val
+    off = p.get("offpeak")
+    if off and not estimate and not p.get("above") and not _peak(off, now):
+        base = off["price"]
+    return _triple(base) if base else None
 
 
 def limits_for(pipeline: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
