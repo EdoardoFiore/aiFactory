@@ -151,3 +151,12 @@ export function useJob(id: string | null): Job | null {
   });
   return job;
 }
+
+/** `patch` merged into `base` (objects recursively, everything else replaced): the shape the server
+ * gives back after saving a partial update, used to show a change at once. */
+export function deepMerge<T>(base: T, patch: unknown): T {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch) || !base || typeof base !== "object") return patch as T;
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(patch as Record<string, unknown>)) out[k] = deepMerge(out[k], v);
+  return out as T;
+}

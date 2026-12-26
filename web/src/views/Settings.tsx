@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ago, api, type FactoryState, type KeyStatus, type Messaging, type PrefsInfo, type Sweep } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
-import { useInterval, useKeys } from "../hooks";
+import { deepMerge, useInterval, useKeys } from "../hooks";
 import { LimitsView, ModelsView, SkillsView } from "./Config";
 import ConnectionsPane from "./Connections";
 
@@ -233,7 +233,13 @@ function MessagingPane(props: { notify: Notify }) {
   const [m, setM] = useState<Messaging | null>(null);
   const [pair, setPair] = useState<{ code: string; until: number; username: string | null } | null>(null);
   const [now, setNow] = useState(Date.now());
-  const load = () => api.messaging().then(setM).catch(() => {});
+  const saving = useRef(0);
+  // a poll that started before a save would bring back the old value: ignore polls while saving
+  const load = () =>
+    api
+      .messaging()
+      .then((v) => saving.current === 0 && setM(v))
+      .catch(() => {});
   useInterval(load, 4000);
   useInterval(() => setNow(Date.now()), 1000);
 
@@ -245,13 +251,19 @@ function MessagingPane(props: { notify: Notify }) {
   if (!m) return <Empty>Caricamento…</Empty>;
   const p = m.prefs;
   const save = async (patch: object, msg?: string) => {
+    const before = m;
+    setM({ ...m, prefs: deepMerge(m.prefs, patch) }); // the tick shows at once; undone if the save fails
+    saving.current++;
     try {
       await api.savePrefs(patch);
-      await load();
       if (msg) props.notify(msg, "ok");
     } catch (e) {
+      setM(before);
       props.notify(String(e), "bad");
+    } finally {
+      saving.current--;
     }
+    await load();
   };
   const tg = m.telegram;
   const left = pair ? Math.max(0, Math.round((pair.until - now) / 1000)) : 0;
@@ -482,12 +494,15 @@ function GeneralPane(props: { notify: Notify; refreshState: () => void }) {
   }, []);
   if (!info) return <Empty>Caricamento…</Empty>;
   const save = async (patch: object, msg: string) => {
+    const before = info;
+    setInfo({ ...info, prefs: deepMerge(info.prefs, patch) });
     try {
       const i = await api.savePrefs(patch);
       setInfo(i);
       props.refreshState();
       props.notify(msg, "ok");
     } catch (e) {
+      setInfo(before);
       props.notify(String(e), "bad");
     }
   };

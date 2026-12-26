@@ -899,7 +899,7 @@ def settings_keys() -> list[dict]:
 
 
 @app.put("/api/settings/keys/{name}")
-def put_key(name: str, body: SecretIn) -> list[dict]:
+async def put_key(name: str, body: SecretIn) -> list[dict]:
     try:
         AS.set_secret(name, body.value)
     except ValueError as e:
@@ -925,7 +925,7 @@ def get_prefs() -> dict:
 
 
 @app.put("/api/settings/prefs")
-def put_prefs(body: PrefsIn) -> dict:
+async def put_prefs(body: PrefsIn) -> dict:
     try:
         AS.save_prefs(body.prefs)
     except ValueError as e:
@@ -940,20 +940,20 @@ def messaging() -> dict:
 
 
 @app.post("/api/messaging/telegram/pair")
-def telegram_pair() -> dict:
+async def telegram_pair() -> dict:
     if not S.messenger.status()["telegram"]["running"]:
         raise HTTPException(409, "enable Telegram and set a valid bot token first")
     return S.messenger.new_pair_code()
 
 
 @app.delete("/api/messaging/telegram/chats/{chat_id}")
-def telegram_unpair(chat_id: int) -> dict:
+async def telegram_unpair(chat_id: int) -> dict:
     AS.remove_chat(chat_id)
     return S.messenger.status()
 
 
 @app.post("/api/presence")
-def presence() -> dict:
+async def presence() -> dict:
     """Heartbeat of a panel tab in use: Telegram stays silent meanwhile (quiet_when_panel)."""
     S.messenger.panel_heartbeat()
     return {"ok": True}
@@ -990,7 +990,7 @@ def assistant_sessions() -> list[dict]:
 
 
 @app.post("/api/assistant/sessions")
-def assistant_new() -> dict:
+async def assistant_new() -> dict:
     return S.assistant.create()
 
 
@@ -1023,7 +1023,7 @@ def assistant_context(sid: str, body: AsstContextIn) -> dict:
 
 
 @app.delete("/api/assistant/sessions/{sid}")
-def assistant_delete(sid: str) -> dict:
+async def assistant_delete(sid: str) -> dict:
     S.assistant.delete(sid)
     return {"ok": True}
 
@@ -1116,7 +1116,7 @@ def job_status(jid: str) -> dict:
 
 
 @app.post("/api/jobs/{jid}/cancel")
-def job_cancel(jid: str) -> dict:
+async def job_cancel(jid: str) -> dict:
     if not S.jobs.cancel(jid):
         raise HTTPException(409, "l'attività non è in corso")
     return {"ok": True}

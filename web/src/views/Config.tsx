@@ -113,7 +113,7 @@ export function ProjectsView(props: {
           ) : undefined
         }
       >
-        {p && ptab === "branches" && <Branches project={p} notify={props.notify} openRun={props.onStarted} />}
+        {p && ptab === "branches" && <Branches project={p} notify={props.notify} openRun={props.onStarted} reloadProjects={props.reload} />}
         {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
         {p && ptab === "settings" && (
           <QuickFeature project={p} notify={props.notify} onStarted={props.onStarted} onMore={(inputs) => props.onFeatureMore(p.id, inputs)} />

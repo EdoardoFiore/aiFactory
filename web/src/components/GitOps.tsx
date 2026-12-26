@@ -120,14 +120,19 @@ export function GitBar(props: {
   const [adv, setAdv] = useState<"" | "cherry_pick" | "revert">("");
   const [sha, setSha] = useState("");
   const [onto, setOnto] = useState("");
+  const saved = String(props.project.settings?.pull_before_run || "") === "true";
+  const [pullBefore, setPullBefore] = useState(saved);
+  useEffect(() => setPullBefore(saved), [saved, props.project.id]);
   if (!st || !st.git) return null;
-  const pullBefore = String(props.project.settings?.pull_before_run || "") === "true";
   const togglePull = async () => {
+    const next = !pullBefore;
+    setPullBefore(next); // at once; undone if the save fails
     try {
-      await api.saveProjectSettings(props.project.id, { ...props.project.settings, pull_before_run: pullBefore ? "false" : "true" });
-      props.notify(pullBefore ? "I run partono dal principale locale" : "Prima di ogni run il principale si aggiorna da origin (solo avanzamento)", "ok");
+      await api.saveProjectSettings(props.project.id, { ...props.project.settings, pull_before_run: next ? "true" : "false" });
+      props.notify(next ? "Prima di ogni run il principale si aggiorna da origin (solo avanzamento)" : "I run partono dal principale locale", "ok");
       props.onSaved();
     } catch (e) {
+      setPullBefore(!next);
       props.notify(String(e), "bad");
     }
   };
@@ -218,9 +223,11 @@ export function CiBar(props: { project: Project; ci: CiOverview | null; notify: 
   const [fail, setFail] = useState<CiFailure | null>(null);
   const [loading, setLoading] = useState<number | null>(null);
   const ci = props.ci;
+  const saved = String(props.project.settings?.ci_autofix || "") === "true";
+  const [autofix, setAutofix] = useState(saved);
+  useEffect(() => setAutofix(saved), [saved, props.project.id]);
   if (!ci) return <div className="dim small">CI: lettura da GitHub…</div>;
   if (!ci.available) return <div className="dim small">CI: {ci.reason}</div>;
-  const autofix = String(props.project.settings?.ci_autofix || "") === "true";
   const why = async (run: number) => {
     setLoading(run);
     try {
@@ -232,10 +239,13 @@ export function CiBar(props: { project: Project; ci: CiOverview | null; notify: 
     }
   };
   const toggle = async () => {
+    const next = !autofix;
+    setAutofix(next);
     try {
-      await api.saveProjectSettings(props.project.id, { ...props.project.settings, ci_autofix: autofix ? "false" : "true" });
+      await api.saveProjectSettings(props.project.id, { ...props.project.settings, ci_autofix: next ? "true" : "false" });
       props.onSaved();
     } catch (e) {
+      setAutofix(!next);
       props.notify(String(e), "bad");
     }
   };

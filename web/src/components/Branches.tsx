@@ -24,7 +24,7 @@ function ago(ts: number) {
 }
 
 /** The project's branches as a tree rooted at the default branch, with what to do with each. */
-export function Branches(props: { project: Project; notify: Notify; openRun: (id: string) => void }) {
+export function Branches(props: { project: Project; notify: Notify; openRun: (id: string) => void; reloadProjects?: () => void }) {
   const [ov, setOv] = useState<BranchOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [showDone, setShowDone] = useState(false);
@@ -99,8 +99,8 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
 
   return (
     <div className="branches">
-      <GitBar project={props.project} status={gst} busy={!!gitRunning} notify={props.notify} onOp={(o, a) => setOp({ op: o, args: a })} onSaved={load} />
-      {gst?.github && <CiBar project={props.project} ci={ci} notify={props.notify} onFix={startFix} onSaved={load} />}
+      <GitBar project={props.project} status={gst} busy={!!gitRunning} notify={props.notify} onOp={(o, a) => setOp({ op: o, args: a })} onSaved={() => { load(); props.reloadProjects?.(); }} />
+      {gst?.github && <CiBar project={props.project} ci={ci} notify={props.notify} onFix={startFix} onSaved={() => props.reloadProjects?.()} />}
       {gitRunning && <div className="small dim">⏳ {gitRunning.title}{gitRunning.step ? ` · ${gitRunning.step}` : ""}</div>}
       {op && <GitConfirm project={props.project} op={op.op} args={op.args} notify={props.notify} onClose={() => setOp(null)} />}
       <div className="branches__head">
