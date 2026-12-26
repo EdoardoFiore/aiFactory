@@ -673,15 +673,15 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .br__note { margin-left: 2.2rem; }
 .br__detail { margin: 0.15rem 0 0.5rem 2.2rem; padding: 0.4rem 0.6rem; border-left: 2px solid var(--rule-soft); }
 .br--main .br__name { font-weight: bold; }
-.st { border: 1px solid currentColor; border-radius: 3px; padding: 0 0.3rem; font-size: 0.82em; flex: 0 0 auto; }
-.st--main { color: var(--text); }
-.st--work { color: #6cb6ff; }
-.st--pr { color: #c297ff; }
-.st--review { color: #e3b341; }
-.st--stale { color: #d29922; }
-.st--bad { color: #f47067; }
-.st--done { color: var(--muted); }
-.st--other { color: var(--muted); border-style: dashed; }
+.brst { border: 1px solid currentColor; border-radius: 3px; padding: 0 0.3rem; font-size: 0.82em; flex: 0 0 auto; white-space: nowrap; }
+.brst--main { color: var(--text); }
+.brst--work { color: var(--run); }
+.brst--pr { color: var(--cost); }
+.brst--review { color: var(--wait); }
+.brst--stale { color: var(--wait); border-style: dotted; }
+.brst--bad { color: var(--bad); }
+.brst--done { color: var(--muted); }
+.brst--other { color: var(--muted); border-style: dashed; }
 .branches__help { margin-top: 0.8rem; }
 
 /* git operations */

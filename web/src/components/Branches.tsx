@@ -6,15 +6,15 @@ import { CiBar, CiMark, GitBar, GitConfirm } from "./GitOps";
 type Notify = (msg: string, tone?: string) => void;
 
 const STATE: Record<BranchInfo["state"], [string, string, string]> = {
-  default: ["principale", "st--main", "il branch da cui partono i lavori e in cui si uniscono"],
-  working: ["in lavorazione", "st--work", "un run sta lavorando su questo branch"],
-  pr: ["PR aperta", "st--pr", "pull request aperta: da rivedere e unire su GitHub"],
-  review: ["da rivedere", "st--review", "lavoro finito e non ancora unito: apri la PR o uniscilo"],
-  stale: ["fermo", "st--stale", "non unito, fermo da tempo o molto indietro rispetto al principale"],
-  unfinished: ["non concluso", "st--bad", "il run si è fermato: decidi se riprenderlo o chiuderlo"],
-  superseded: ["sostituito", "st--done", "copia di un run interrotto e poi ripreso in un altro run"],
-  merged: ["unito", "st--done", "le sue modifiche sono già nel principale: si può cancellare"],
-  other: ["non della fabbrica", "st--other", "branch creato fuori dalla fabbrica: qui solo mostrato"],
+  default: ["principale", "brst--main", "il branch da cui partono i lavori e in cui si uniscono"],
+  working: ["in lavorazione", "brst--work", "un run sta lavorando su questo branch"],
+  pr: ["PR aperta", "brst--pr", "pull request aperta: da rivedere e unire su GitHub"],
+  review: ["da rivedere", "brst--review", "lavoro finito e non ancora unito: apri la PR o uniscilo"],
+  stale: ["fermo", "brst--stale", "non unito, fermo da tempo o molto indietro rispetto al principale"],
+  unfinished: ["non concluso", "brst--bad", "il run si è fermato: decidi se riprenderlo o chiuderlo"],
+  superseded: ["sostituito", "brst--done", "copia di un run interrotto e poi ripreso in un altro run"],
+  merged: ["unito", "brst--done", "le sue modifiche sono già nel principale: si può cancellare"],
+  other: ["non della fabbrica", "brst--other", "branch creato fuori dalla fabbrica: qui solo mostrato"],
 };
 const ORDER: BranchInfo["state"][] = ["working", "pr", "review", "unfinished", "stale", "other", "superseded", "merged"];
 
@@ -149,7 +149,7 @@ export function Branches(props: { project: Project; notify: Notify; openRun: (id
                 <span className="br__lane" aria-hidden="true">
                   {prefix}
                 </span>
-                <span className={`st ${cls}`} title={why}>
+                <span className={`brst ${cls}`} title={why}>
                   {label}
                 </span>
                 <code className="br__name">{b.name}</code>
