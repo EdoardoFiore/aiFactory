@@ -306,6 +306,11 @@ function Question(props: { it: AsstItem; busy: boolean; onCard: (it: AsstItem, b
   const pending = it.status === "pending";
   return (
     <div className={`card card--q ${pending ? "" : "card--closed"}`}>
+      {it.details && (
+        <div className="card__details">
+          <Markdown text={it.details} />
+        </div>
+      )}
       <div className="card__title">? {it.question}</div>
       {pending ? (
         <>

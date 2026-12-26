@@ -1180,7 +1180,8 @@ class Messenger:
             elif it["type"] in ("question", "proposal") and it.get("status") == "pending":
                 key = secrets.token_urlsafe(6)
                 if it["type"] == "question":
-                    text = "❔ " + self._tg_md(it["question"])
+                    text = (self._tg_md(it["details"])[:2800] + "\n\n" if it.get("details") else "") \
+                        + "❔ " + self._tg_md(it["question"])
                     opts = list(it.get("options") or [])
                     rows = [[{"text": o[:60], "callback_data": f"as:{key}:o{i}"}] for i, o in enumerate(opts)]
                     if it.get("allow_text", True):

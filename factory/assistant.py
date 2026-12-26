@@ -100,8 +100,11 @@ SPECS = [
         "its diff when `commit` is given.", {"project_id": {"type": "string"}, "path": {"type": "string"},
                                               "ref": {"type": "string"}, "commit": {"type": "string"}}, ["project_id"]),
     _fn("ask_user", "Show the user a question with 2-6 choices (they can also type a free answer). Use it "
-        "for every decision in a guided setup, one question at a time. Ends your turn.",
-        {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
+        "for every decision in a guided setup, one question at a time. Text you write in the same reply as a tool "
+        "call is NOT shown to the user: whatever they must read to answer (a draft request, a plan, a summary of "
+        "what you found, the trade-offs) goes in `details` (Markdown, shown above the question). Ends your turn.",
+        {"question": {"type": "string"}, "details": {"type": "string"},
+         "options": {"type": "array", "items": {"type": "string"}},
          "allow_text": {"type": "boolean"}}, ["question", "options"]),
     _fn("propose_run", "Propose starting a pipeline run. The user sees every field, can edit and must approve. "
         "inputs_json and limits_json are JSON objects as text (limits only to override defaults). Ends your turn.",
@@ -502,7 +505,7 @@ class Assistant:
             if name == "ask_user":
                 opts = [str(o)[:200] for o in (args.get("options") or [])][:6]
                 d["items"].append({"id": _id(), "type": "question", "question": str(args.get("question", ""))[:1500],
-                                   "options": opts, "allow_text": bool(args.get("allow_text", True)),
+                                   "details": str(args.get("details") or "")[:12000], "options": opts, "allow_text": bool(args.get("allow_text", True)),
                                    "status": "pending", "ts": _now()})
                 return "The question is shown to the user. Stop here and wait for the answer.", True
             if name in PROPOSALS:

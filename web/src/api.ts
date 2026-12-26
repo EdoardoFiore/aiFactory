@@ -174,6 +174,7 @@ export interface AsstItem {
   name?: string;
   args?: Json;
   question?: string;
+  details?: string;
   options?: string[];
   allow_text?: boolean;
   answer?: string;
