@@ -37,7 +37,11 @@ function eventLine(e: FactoryEvent): { text: string; tone: string; model?: strin
         model: d.model,
       };
     case "tool":
-      return { text: `⚙ ${d.tool} ${JSON.stringify(d.args).slice(0, 140)}${d.error ? " ✕" : ""}`, tone: d.error ? "bad" : "tool" };
+      // the factory's agent sends {tool, args}; the Claude Code engine sends {name, target}
+      return {
+        text: `⚙ ${d.tool ?? d.name ?? "?"} ${(d.args !== undefined ? JSON.stringify(d.args) : String(d.target ?? "")).slice(0, 140)}${d.error ? " ✕" : ""}`,
+        tone: d.error ? "bad" : "tool",
+      };
     case "http":
       return {
         text: `⇄ ${d.connection} ${d.method} ${d.path || "/"} → ${d.status ?? (d.error ? "✕ " + d.error : "—")} ${d.ms ?? ""}ms`,

@@ -11,6 +11,7 @@ import NewRunView, { type RunPreset } from "./views/NewRun";
 import RunsView from "./views/Runs";
 import SettingsView from "./views/Settings";
 import AssistantView from "./views/Assistant";
+import { Crash } from "./components/Crash";
 
 const VIEWS = [
   { key: "1", id: "runs", label: "Run" },
@@ -266,6 +267,7 @@ export default function App() {
       </nav>
 
       <main className="main">
+        <Crash key={view} label={view}>
         {view === "runs" && (
           <RunsView
             runs={runs}
@@ -336,6 +338,7 @@ export default function App() {
         {view === "assistant" && (
           <AssistantView projects={projects} notify={notify} openRun={openRun} refreshProjects={refreshProjects} />
         )}
+        </Crash>
       </main>
 
       <footer className="statusbar">
