@@ -205,6 +205,16 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
     return tag, None
 
 
+def _ro_mounts(cfg: dict[str, Any]) -> list[str]:
+    """The run's related sources (other projects, clones, saved pages, their knowledge), mounted read-only at
+    the paths the prompts give, so commands can read them too. Nothing else of the host is visible."""
+    out: list[str] = []
+    for p in cfg.get("ro_mounts") or []:
+        if p and Path(p).is_dir():
+            out += ["-v", f"{p}:{p}:ro"]
+    return out
+
+
 async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
               max_output: int = 20000, on_line: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Run an agent- or repo-defined command inside the sandbox."""
@@ -239,6 +249,7 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
         else:
             args += ["-v", f"{cwd}:/work", "-w", wd]
             cmd = NODE_LINK + cmd
+        args += _ro_mounts(cfg)
         if cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += [image, "sh", "-c", cmd]
@@ -287,7 +298,7 @@ class Session:
                 "--network", str(self.cfg.get("network", "none")),
                 "--memory", str(self.cfg.get("memory", "2g")), "--cpus", str(self.cfg.get("cpus", 2)),
                 "--pids-limit", "512", "--security-opt", "no-new-privileges",
-                "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1"]
+                "-v", f"{self.cwd}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "CI=1", *_ro_mounts(self.cfg)]
         if self.cfg.get("user", "host") == "host" and hasattr(os, "getuid"):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += ["--entrypoint", "sh", image, "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait; done"]

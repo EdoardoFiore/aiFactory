@@ -126,3 +126,21 @@ def test_the_prompt_shows_related_sources():
     text = render_file("shared/related.md", {"related": [r.view()]})
     assert "/x/r.ref-1/pages/" in text and "code wins" in text
     assert render_file("shared/related.md", {"related": []}).strip() == ""
+
+
+def test_related_sources_are_mounted_read_only_in_the_sandbox(tmp_path):
+    from factory import sandbox as SB
+    from factory.pipeline import RunContext
+    from factory.related import Related
+    ref, kdir = tmp_path / "ref", tmp_path / "know"
+    ref.mkdir()
+    kdir.mkdir()
+    (kdir / "PROJECT.md").write_text("# x")
+    r = Related(name="other", kind="project", source="other")
+    r.path = ref
+    ctx = RunContext.__new__(RunContext)
+    ctx.related = [r]
+    paths = ctx.ro_mounts()
+    assert str(ref) in paths
+    args = SB._ro_mounts({"ro_mounts": paths + [str(tmp_path / "missing")]})
+    assert args[:2] == ["-v", f"{ref}:{ref}:ro"] and str(tmp_path / "missing") not in " ".join(args)

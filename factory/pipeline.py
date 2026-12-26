@@ -399,7 +399,15 @@ class RunContext:
             cfg["network"] = st["sandbox_network"]
         if st.get("install_command"):
             cfg["install"] = st["install_command"]  # run once into a prepared image (sandbox.prepared_image)
+        cfg["ro_mounts"] = self.ro_mounts()
         return cfg
+
+    def ro_mounts(self) -> list[str]:
+        out: list[str] = []
+        for r in self.related or []:
+            v = r.view()
+            out += [x for x in (v.get("path"), v.get("kdir")) if x]
+        return out
 
     def components(self) -> list[dict[str, Any]]:
         return list(((self.project or {}).get("settings") or {}).get("components") or [])
