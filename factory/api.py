@@ -209,11 +209,6 @@ class YamlIn(BaseModel):
     yaml: str
 
 
-class RoleIn(BaseModel):
-    model: str
-    fallback: list[str] | None = None
-
-
 # -- state --------------------------------------------------------------------------
 
 def _decisions_count() -> int:
@@ -232,7 +227,9 @@ def state() -> dict:
         "spend_month": round(S.db.spend_since(start_of_month()), 4),
         "daily_usd": g.get("daily_usd"), "monthly_usd": g.get("monthly_usd"),
         "active_runs": S.runner.active(), "active_jobs": S.jobs.active_count(), "mock": C.mock_enabled(), "keys": C.provider_keys(),
-        "model_profile": C.active_profile(), "local_models": sorted(C.endpoints()),
+        "model_profile": C.active_template(),
+        "model_profile_label": (C.templates().get(C.active_template()) or {}).get("label", ""),
+        "local_models": sorted(C.endpoints()),
         "docker": docker_available(), "node": shutil.which("node") is not None,
         "skills": len(S.skills.skills), "usage_today": S.db.usage_by_model(start_of_day()),
         "mock_forced": C.mock_forced(), "spark": _spark(30), "decisions": _decisions_count(),
@@ -1021,22 +1018,7 @@ def put_config(name: str, body: YamlIn) -> dict:
     return _yaml_payload(C.CONFIG_DIR / f"{name}.yaml")
 
 
-@app.put("/api/config/models/roles/{role}")
-def put_role(role: str, body: RoleIn) -> dict:
-    path = C.CONFIG_DIR / "models.yaml"
-    data = yaml.safe_load(path.read_text()) or {}
-    roles = data.setdefault("roles", {})
-    rc = roles.get(role)
-    rc = {"model": rc} if isinstance(rc, str) else dict(rc or {})
-    rc["model"] = body.model.strip()
-    if body.fallback is not None:
-        rc["fallback"] = [m.strip() for m in body.fallback if m.strip()]
-    roles[role] = rc
-    C.save_text_atomic(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
-    return _yaml_payload(path)
-
-
-# -- local models and model profiles -------------------------------------------------
+# -- local models and model templates ------------------------------------------------
 
 class LocalModelsIn(BaseModel):
     items: list[dict[str, Any]]
@@ -1046,9 +1028,19 @@ class ProfileIn(BaseModel):
     name: str
 
 
+class TemplateIn(BaseModel):
+    label: str = ""
+    description: str = ""
+    roles: dict[str, Any] = {}
+    default: Any = None
+    copy_from: str | None = None  # create only: start from this template's settings for every role
+
+
 def _local_payload() -> dict:
+    keys = {k["server"]: {"set": k["set"], "hint": k["hint"], "name": k["name"]}
+            for k in AS.key_status() if k.get("server")}
     return {"items": AS.load_prefs().get("local_models") or [], "kinds": list(C.ENDPOINT_KINDS),
-            "defaults": C.ENDPOINT_DEFAULTS, "key_set": bool(os.environ.get(C.LOCAL_KEY))}
+            "defaults": C.ENDPOINT_DEFAULTS, "keys": keys}
 
 
 @app.get("/api/models/local")
@@ -1070,18 +1062,154 @@ async def test_local_model(body: dict[str, Any]) -> dict:
     return await AS.probe_endpoint(body)
 
 
-@app.get("/api/models/profiles")
-def get_profiles() -> dict:
-    active = C.active_profile()
+def _settings_view(rc: dict) -> dict:
+    """A role's settings as the template editor shows them."""
+    light = rc.get("light")
+    out = {"model": rc.get("model", ""), "fallback": list(rc.get("fallback") or []),
+           "light": light if isinstance(light, str) else ", ".join(light or []),
+           "escalate": list(rc.get("escalate") or []),
+           "params": {"reasoning_effort": (rc.get("params") or {}).get("reasoning_effort", "")}}
+    if rc.get("max_tokens"):
+        out["max_tokens"] = rc["max_tokens"]
+    return out
+
+
+@app.get("/api/models/templates")
+def get_templates() -> dict:
+    roles = C.role_names()
+    base = C.template_roles(C.PROD)
     out = []
-    for name, p in C.profiles().items():
-        models = C.profile_models(name)
-        base = C.profile_models(C.PROD)
-        out.append({"name": name, "label": p.get("label") or name, "description": p.get("description") or "",
-                    "problems": C.profile_problems(name),
-                    "changed": sorted(r for r in models if models[r] != base.get(r)),
-                    "models": models})
-    return {"active": active, "profiles": out}
+    for tid, t in C.templates().items():
+        eff = C.template_roles(tid)
+        if tid == C.PROD:
+            stored = {r: _settings_view(base[r]) for r in roles}
+        else:  # roles the template does not list run on its `default`, else as in Produzione
+            stored = {r: _settings_view(v) for r, v in (t.get("roles") or {}).items() if r in base}
+        out.append({"id": tid, "label": t.get("label") or tid, "description": t.get("description") or "",
+                    "builtin": tid == C.PROD, "problems": C.template_problems(tid),
+                    "roles": stored, "default": t.get("default"),
+                    "effective": {r: eff[r].get("model", "") for r in roles},
+                    "changed": sorted(r for r in roles if eff[r].get("model") != base[r].get("model"))})
+    return {"active": C.active_template(), "roles": roles, "efforts": list(AS.EFFORTS), "templates": out,
+            "servers": {n: e.get("model", "") for n, e in C.endpoints().items()},
+            "known_models": sorted((C.models_config().get("prices") or {}).keys())}
+
+
+@app.post("/api/models/templates")
+def create_template(body: TemplateIn) -> dict:
+    roles = body.roles
+    if body.copy_from:
+        if body.copy_from not in C.templates():
+            raise HTTPException(400, f"template sconosciuto: {body.copy_from}")
+        roles = {r: _settings_view(rc) for r, rc in C.template_roles(body.copy_from).items()}
+    try:
+        tid = AS.save_template(None, {"label": body.label, "description": body.description, "roles": roles,
+                                      "default": body.default})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {**get_templates(), "created": tid}
+
+
+def _role_block(rc: dict, old: dict) -> dict:
+    """Prod role settings from the editor merged into the models.yaml entry (other keys and params kept)."""
+    out = {k: v for k, v in old.items() if k not in ("model", "fallback", "light", "escalate", "max_tokens")}
+    out = {"model": rc["model"], **out}
+    for k in ("light", "fallback", "escalate", "max_tokens"):
+        if rc.get(k):
+            out[k] = rc[k]
+    params = {k: v for k, v in (old.get("params") or {}).items() if k != "reasoning_effort"}
+    if (rc.get("params") or {}).get("reasoning_effort"):
+        params["reasoning_effort"] = rc["params"]["reasoning_effort"]
+    out.pop("params", None)
+    if params:
+        out["params"] = params
+    return out
+
+
+def _flow(v: Any) -> str:
+    return yaml.safe_dump(v, default_flow_style=True, width=10_000, allow_unicode=True).removesuffix(
+        "\n...\n").strip()
+
+
+def set_role_blocks(text: str, blocks: dict[str, dict]) -> str:
+    """Rewrite the given roles' entries in models.yaml text. Comments stay, and so does every line whose
+    field keeps its value; changed fields are rewritten in place, new ones appended to the entry."""
+    old_roles = (yaml.safe_load(text) or {}).get("roles") or {}
+    lines = text.splitlines(keepends=True)
+    for role, rc in blocks.items():
+        old = old_roles.get(role)
+        old = {"model": old} if isinstance(old, str) else dict(old or {})
+        if old == rc:
+            continue
+        head = next((i for i, ln in enumerate(lines) if ln.startswith(f"  {role}:")), None)
+        if head is None:
+            raise ValueError(f"ruolo {role} non trovato in models.yaml")
+        end = head + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].startswith("   ")):
+            end += 1
+        while end > head + 1 and not lines[end - 1].strip():
+            end -= 1
+        new, done = [], set()
+        for ln in lines[head + 1:end]:
+            body = ln.strip()
+            if body.startswith("#") or ":" not in body or not ln.startswith("    ") or ln.startswith("     "):
+                new.append(ln)
+                continue
+            key = body.split(":", 1)[0].strip()
+            if key not in rc:
+                continue
+            done.add(key)
+            new.append(ln if old.get(key) == rc[key] else f"    {key}: {_flow(rc[key])}\n")
+        new += [f"    {k}: {_flow(v)}\n" for k, v in rc.items() if k not in done]
+        lines[head + 1:end] = new
+    return "".join(lines)
+
+
+@app.put("/api/models/templates/{tid}")
+def put_template(tid: str, body: TemplateIn) -> dict:
+    if tid == C.PROD:  # Produzione is models.yaml: only the roles sent change
+        path = C.CONFIG_DIR / "models.yaml"
+        text = path.read_text()
+        data = yaml.safe_load(text) or {}
+        try:
+            unknown = sorted(set(body.roles) - set(data.get("roles") or {}))
+            if unknown:
+                raise ValueError(f"ruoli sconosciuti: {', '.join(unknown)}")
+            blocks = {}
+            for role, v in body.roles.items():
+                old = data["roles"][role]
+                blocks[role] = _role_block(AS.role_settings(v, role), {"model": old} if isinstance(old, str)
+                                           else dict(old or {}))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        try:
+            new = set_role_blocks(text, blocks)
+            check = yaml.safe_load(new) or {}
+            if any(check["roles"][r] != b for r, b in blocks.items()):
+                raise ValueError("rewrite mismatch")
+        except (ValueError, KeyError, yaml.YAMLError):  # unusual layout: rewrite the whole file
+            for r, b in blocks.items():
+                data["roles"][r] = b
+            new = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+        C.save_text_atomic(path, new)
+        return get_templates()
+    try:
+        AS.save_template(tid, {"label": body.label, "description": body.description, "roles": body.roles,
+                               "default": body.default})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return get_templates()
+
+
+@app.delete("/api/models/templates/{tid}")
+def delete_template(tid: str) -> dict:
+    if tid == C.PROD:
+        raise HTTPException(400, "Produzione non si elimina")
+    try:
+        AS.delete_template(tid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return get_templates()
 
 
 @app.put("/api/models/profile")
@@ -1090,7 +1218,7 @@ def put_profile(body: ProfileIn) -> dict:
         AS.set_model_profile(body.name)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return get_profiles()
+    return get_templates()
 
 
 # -- monitor ------------------------------------------------------------------------
@@ -1186,7 +1314,7 @@ async def put_key(name: str, body: SecretIn) -> list[dict]:
 
 @app.post("/api/settings/keys/{name}/verify")
 async def verify_key(name: str) -> dict:
-    if name not in AS.KEY_NAMES:
+    if name not in AS.KEY_NAMES and name not in AS.local_key_names():
         raise HTTPException(404, "unknown key")
     return await AS.verify(name)
 

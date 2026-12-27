@@ -38,7 +38,7 @@ export function setLocalServers(names: string[] | undefined): void {
 export function providerOf(model: string | null | undefined): string {
   const m = (model || "").replace(/^mock:/, "").toLowerCase();
   const head = m.includes("/") ? m.split("/")[0] : "";
-  if (head && LOCAL.has(head)) return "local";
+  if (LOCAL.has(head || m)) return "local"; // "<server>/<model>", or the bare server name (its default model)
   if (head === "vertex_ai" || head === "google" || head === "gemini") return "gemini";
   if (head && PROVIDERS[head]) return head;
   const rules: [string, string][] = [

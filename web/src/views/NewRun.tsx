@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Connection, type FactoryState, type Json, type Pipeline, type Profiles, type Project, type Skill, type Use } from "../api";
+import { api, type Connection, type FactoryState, type Json, type ModelTemplates, type Pipeline, type Project, type Skill, type Use } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { useKeys } from "../hooks";
 import { Readiness } from "./Connections";
@@ -28,8 +28,8 @@ export default function NewRunView(props: {
   const [busy, setBusy] = useState(false);
   const [simulate, setSimulate] = useState(false);
   const [conns, setConns] = useState<Connection[]>([]);
-  const [profiles, setProfiles] = useState<Profiles | null>(null);
-  const [profile, setProfile] = useState("");  // "" = the panel's active profile
+  const [profiles, setProfiles] = useState<ModelTemplates | null>(null);
+  const [profile, setProfile] = useState("");  // "" = the panel's active model template
 
   const [tab, setTab] = useState<"start" | "how" | "yaml">("start");
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -41,7 +41,7 @@ export default function NewRunView(props: {
       .catch((e) => props.notify(String(e), "bad"));
     api.skills().then(setSkills).catch(() => setSkills([]));
     api.connections().then((i) => setConns(i.connections)).catch(() => setConns([]));
-    api.profiles().then(setProfiles).catch(() => setProfiles(null));
+    api.templates().then(setProfiles).catch(() => setProfiles(null));
   }, []);
   useEffect(() => {
     if (!projectId && props.projects.length) setProjectId(props.projects[0].id);
@@ -292,17 +292,17 @@ export default function NewRunView(props: {
                 <span className="dim small"> · per provare il flusso, non conta nei limiti</span>
               </span>
             </label>
-            {profiles && profiles.profiles.length > 1 && (
+            {profiles && profiles.templates.length > 1 && (
               <label className="field">
-                <span>Modelli di questo run</span>
-                <select value={profile} onChange={(e) => setProfile(e.target.value)} aria-label="Profilo modelli del run">
+                <span>Template modelli di questo run</span>
+                <select value={profile} onChange={(e) => setProfile(e.target.value)} aria-label="Template modelli del run">
                   <option value="">
-                    come il pannello: {profiles.profiles.find((x) => x.name === profiles.active)?.label || profiles.active}
+                    quello attivo: {profiles.templates.find((x) => x.id === profiles.active)?.label || profiles.active}
                   </option>
-                  {profiles.profiles
-                    .filter((x) => x.name !== profiles.active)
+                  {profiles.templates
+                    .filter((x) => x.id !== profiles.active)
                     .map((x) => (
-                      <option key={x.name} value={x.name} disabled={!simulate && x.problems.length > 0}>
+                      <option key={x.id} value={x.id} disabled={!simulate && x.problems.length > 0}>
                         {x.label}
                         {x.problems.length ? " (non configurato)" : ""}
                       </option>

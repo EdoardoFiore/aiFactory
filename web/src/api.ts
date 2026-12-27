@@ -348,6 +348,7 @@ export interface FactoryState {
   mock: boolean;
   keys: Record<string, boolean>;
   model_profile?: string;
+  model_profile_label?: string;
   local_models?: string[];
   docker: boolean;
   node: boolean;
@@ -367,27 +368,46 @@ export interface LocalModel {
   output: number;
   concurrency: number;
   timeout_s: number;
+  was?: string; // the name before an edit: the server's API key follows it
 }
 
 export interface LocalModels {
   items: LocalModel[];
   kinds: string[];
   defaults: Partial<LocalModel>;
-  key_set: boolean;
+  keys: Record<string, { set: boolean; hint: string; name: string }>;
 }
 
-export interface Profile {
-  name: string;
+/** One role's settings in a model template. */
+export interface RoleSettings {
+  model: string;
+  fallback?: string[];
+  light?: string;
+  escalate?: string[];
+  params?: { reasoning_effort?: string };
+  max_tokens?: number;
+}
+
+export interface ModelTemplate {
+  id: string;
   label: string;
   description: string;
+  builtin: boolean;
   problems: string[];
+  roles: Record<string, RoleSettings>;
+  default: RoleSettings | string | null;
+  effective: Record<string, string>;
   changed: string[];
-  models: Record<string, string>;
 }
 
-export interface Profiles {
+export interface ModelTemplates {
   active: string;
-  profiles: Profile[];
+  roles: string[];
+  efforts: string[];
+  templates: ModelTemplate[];
+  servers: Record<string, string>;
+  known_models: string[];
+  created?: string;
 }
 
 export interface KeyStatus {
@@ -400,6 +420,7 @@ export interface KeyStatus {
   source: "app" | "env" | null;
   hint: string;
   verifiable: boolean;
+  server?: string; // the key of a local model server
 }
 
 export interface Prefs {
@@ -730,12 +751,15 @@ export const api = {
   httpCall: (callId: number) => req<Json>("GET", `/api/http/${callId}`),
   localModels: () => req<LocalModels>("GET", "/api/models/local"),
   saveLocalModels: (items: LocalModel[]) => req<LocalModels>("PUT", "/api/models/local", { items }),
-  testLocalModel: (e: Partial<LocalModel>) =>
+  testLocalModel: (e: Partial<LocalModel> & { api_key?: string }) =>
     req<{ ok: boolean; message: string; models: string[] }>("POST", "/api/models/local/test", e),
-  profiles: () => req<Profiles>("GET", "/api/models/profiles"),
-  setProfile: (name: string) => req<Profiles>("PUT", "/api/models/profile", { name }),
-  saveRole: (role: string, model: string, fallback: string[]) =>
-    req<{ yaml: string; data: Json }>("PUT", `/api/config/models/roles/${role}`, { model, fallback }),
+  templates: () => req<ModelTemplates>("GET", "/api/models/templates"),
+  createTemplate: (label: string, copy_from?: string) =>
+    req<ModelTemplates>("POST", "/api/models/templates", { label, copy_from }),
+  saveTemplate: (id: string, t: { label?: string; description?: string; roles: Record<string, RoleSettings>; default?: RoleSettings | string | null }) =>
+    req<ModelTemplates>("PUT", `/api/models/templates/${id}`, t),
+  deleteTemplate: (id: string) => req<ModelTemplates>("DELETE", `/api/models/templates/${id}`),
+  setProfile: (name: string) => req<ModelTemplates>("PUT", "/api/models/profile", { name }),
 };
 
 export function eventsUrl(runId?: string | null, after = 0): string {

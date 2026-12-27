@@ -279,8 +279,8 @@ export default function App() {
         )}
         {state?.mock && <span className="topbar__item tag tag--mock" title={state.mock_forced ? "forzato da FACTORY_MOCK" : "modificabile in Impostazioni → Generale"}>mock</span>}
         {state?.model_profile && state.model_profile !== "prod" && (
-          <span className="topbar__item tag" title="profilo modelli attivo: si cambia in Modelli">
-            modelli: {state.model_profile}
+          <span className="topbar__item tag" title="template modelli attivo: si cambia in Impostazioni → Modelli">
+            modelli: {state.model_profile_label || state.model_profile}
           </span>
         )}
         {state && !state.docker && <span className="topbar__item tag tag--warn">no docker</span>}

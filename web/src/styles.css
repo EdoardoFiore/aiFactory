@@ -730,3 +730,13 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .localsrv { border: 1px solid var(--rule); padding: 0.6rem 1ch; margin: 0 0 0.8rem; }
 .localsrv__grid { display: grid; gap: 0.6rem 1.5ch; grid-template-columns: repeat(auto-fill, minmax(26ch, 1fr)); }
 .localsrv__actions { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
+.tpl-tabs { padding: 0; margin: 0.4rem 0 0.8rem; }
+.tpl-new, .tpl-bulk { display: flex; gap: 1.5ch; align-items: end; flex-wrap: wrap; margin: 0.6rem 0; }
+.tpl-new .field, .tpl-bulk .field { min-width: 30ch; }
+.tpl-head { margin-bottom: 0.8rem; }
+.tpl-head__fields { display: grid; gap: 0.6rem 1.5ch; grid-template-columns: repeat(auto-fill, minmax(30ch, 1fr)); }
+.tpl-table { overflow-x: auto; }
+.tpl-table .cell { min-width: 22ch; }
+.tpl-table .cell--model { min-width: 34ch; }
+.tpl-table .cell--num { min-width: 8ch; width: 9ch; text-align: right; }
+.row--changed td:first-child { box-shadow: inset 2px 0 0 var(--focus); }

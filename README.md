@@ -54,28 +54,44 @@ run a model on a machine of yours (e.g. a PC with a consumer GPU) and point the 
 1. Serve the model with an OpenAI-compatible API: Unsloth Studio (`/v1/chat/completions`, with an
    API key from its Settings → API; bind it to `0.0.0.0` to reach it from another machine), llama.cpp
    `llama-server --jinja` (tool calls need the chat template), vLLM or LM Studio; or Ollama.
-2. Panel → Impostazioni → Modelli → **Modelli locali**: add a server (name `local`, kind, address such as
-   `http://192.168.1.20:8888/v1`, or `http://host:11434` for Ollama), «Prova» lists the models it serves;
-   set the default model and the **context it was started with**. A key, if needed, goes in Chiavi API →
-   Modelli locali (`LOCAL_LLM_API_KEY`), never in the address.
-3. Pick the **Profilo modelli**: «Tutto locale» puts every role on `local`, «Ibrido» only the roles that
-   write and summarize (planning and reviews stay on the production models and cost money);
-   «Produzione» is the table as written. The run form can choose a profile for one run only, and a run
-   keeps the profile it started with. The top bar shows `modelli: <profilo>` when it is not production.
+2. Panel → Impostazioni → Modelli → **Server locali**: add a server (a name such as `gpu`, kind, address
+   such as `http://192.168.1.20:8888/v1`, or `http://host:11434` for Ollama, and its **API key** if it asks
+   for one); «Prova» lists the models it serves (with the key typed in the form, before saving it); set the
+   default model and the **context it was started with**. Each server has its own key, stored server-side
+   (`LOCAL_LLM_KEY_<SERVER>` in `secrets.json`, never in the address nor sent back to the browser); the same
+   key shows in Impostazioni → Chiavi API, where «Verifica» probes that server. `LOCAL_LLM_API_KEY` in `.env`
+   is the key of servers that have none of their own.
+3. Make a **model template** that uses it (below), e.g. «+ nuovo», then «Un modello per tutti i ruoli» with
+   the server's name, and «Usa questo template».
 
-A model `<server>/<model>` costs nothing per token (time and call limits still apply). Under a profile
-a role loses its fallback, `light` and `escalate` models unless the profile lists its own, so a local
-run never falls back to a paid provider. Calls to the server queue up to its «chiamate in parallelo»
-(one GPU serves one or two at a time) with its own timeout. Prompt budgets and the agent compaction
-shrink to the server's context (half of it for a prompt, 60% for an agent's conversation); an input that
-still does not fit fails the step instead of being cut silently. Server-side web search (`web_helper`)
-needs an Anthropic model and is off under a local profile.
+A model `<server>/<model>` costs nothing per token (time and call limits still apply); the bare server name
+means its default model. Calls to the server queue up to its «chiamate in parallelo» (one GPU serves one
+or two at a time) with its own timeout. Prompt budgets and the agent compaction shrink to the server's
+context (half of it for a prompt, 60% for an agent's conversation); an input that still does not fit fails
+the step instead of being cut silently. Server-side web search (`web_helper`) needs an Anthropic model and
+is off on a local model.
 
 Small models follow long JSON schemas and tool loops less reliably than the production ones: with
-10-16 GB of GPU memory a 7-14B instruct model at 32-64K tokens of context is the practical size, so
-expect more repaired or failed steps and treat the results as realistic sample data, not as a measure
-of the production models. Profiles are `profiles` in `config/models.yaml` (`default`, `roles`, `keep`,
-`fallback`, `params`); add one there, e.g. one with a second local server for the builder.
+10-16 GB of GPU memory a 7-14B instruct model (or a mixture-of-experts one with few active parameters) at
+32-64K tokens of context is the practical size, so expect more repaired or failed steps and treat the
+results as realistic sample data, not as a measure of the production models.
+
+### Model templates
+
+A model template says, for every role, which model it uses, with its fallbacks, light model, escalation
+ladder, reasoning effort and first output cap: Impostazioni → Modelli → **Template modelli**, one tab per
+template. «Produzione» is `config/models.yaml` (edits there rewrite only the changed fields, comments
+stay); the others are yours, stored in `DATA_DIR/settings.json`: e.g. a strong costly one, a cheap one,
+one local model for everything. «+ nuovo» starts from a copy of any template (or empty: every role as in
+Produzione); «Ruoli non elencati» sets the model of roles the template does not list, including roles
+added to models.yaml later. In a template a role has only the fallback, light and escalate models the
+template gives it, so a local template never falls back to a paid provider.
+
+One template is active («Usa questo template»; the top bar shows `modelli: <nome>` when it is not
+Produzione). The run form can pick another for one run (run limit `model_profile`). A run keeps a copy of
+the template it started with, a resume too: editing or deleting the template later does not change it. A
+template naming a server that is not configured, or one with no default model, is refused before the run
+starts (simulated runs excepted).
 
 ### Guided tour and demo project
 

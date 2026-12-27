@@ -85,27 +85,38 @@ def _base_role(role: str) -> dict[str, Any]:
 
 
 def role_config(role: str) -> dict[str, Any]:
-    """The role's settings under the active model profile (see `profiles`)."""
+    """The role's settings under the model template in force (the run's own, else the panel's active one)."""
     rc = _base_role(role)
-    name = active_profile()
-    if name == PROD:
-        return rc
-    return _apply_profile(role, rc, profiles().get(name) or {})
+    t = RUN_TEMPLATE.get()
+    if t is None:
+        tid = active_template()
+        if tid == PROD:
+            return rc
+        t = templates().get(tid) or {}
+    return apply_template(rc, (t.get("roles") or {}).get(role, t.get("default")))
 
 
 def role_models() -> dict[str, str]:
     return {name: role_config(name).get("model", "") for name in models_config().get("roles", {})}
 
 
-# -- local endpoints and model profiles ---------------------------------------------------------------------
+def role_names() -> list[str]:
+    return list(models_config().get("roles", {}))
+
+
+# -- local endpoints and model templates --------------------------------------------------------------------
 
 PROD = "prod"
-# The profile in force for the current run (set by the runner for the run's task; None: the panel's choice)
+# The template the current run started with, as a snapshot (set by the runner for the run's task; None: the
+# panel's active template, read live). RUN_PROFILE carries its id, for display.
+RUN_TEMPLATE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("model_template",
+                                                                                     default=None)
 RUN_PROFILE: contextvars.ContextVar[str | None] = contextvars.ContextVar("model_profile", default=None)
 # LiteLLM provider prefix per endpoint kind: any OpenAI-compatible server (Unsloth Studio, llama.cpp
 # llama-server, vLLM, LM Studio) or Ollama's own API
 ENDPOINT_KINDS = {"openai": "openai", "ollama": "ollama_chat"}
-LOCAL_KEY = "LOCAL_LLM_API_KEY"
+LOCAL_KEY = "LOCAL_LLM_API_KEY"  # environment only: the key of a local server that has none of its own
+LOCAL_KEY_PREFIX = "LOCAL_LLM_KEY_"
 RESERVED_ENDPOINTS = {"anthropic", "openai", "gemini", "google", "vertex_ai", "deepseek", "openrouter",
                       "moonshot", "groq", "mistral", "cohere", "azure", "bedrock", "mock", "prod"}
 ENDPOINT_NAME = re.compile(r"^[a-z][a-z0-9_-]{1,30}$")
@@ -113,7 +124,7 @@ ENDPOINT_DEFAULTS = {"context": 32768, "output": 8192, "concurrency": 1, "timeou
 
 
 def endpoints() -> dict[str, dict[str, Any]]:
-    """Local model servers by name (panel → Modelli → Modelli locali, stored in DATA_DIR/settings.json: an
+    """Local model servers by name (panel → Modelli → Server locali, stored in DATA_DIR/settings.json: an
     address on the owner's network is not repository configuration). A model `<name>/<model>` runs there."""
     from .appsettings import load_prefs  # local import: appsettings imports this module
     out: dict[str, dict[str, Any]] = {}
@@ -121,6 +132,15 @@ def endpoints() -> dict[str, dict[str, Any]]:
         if isinstance(e, dict) and e.get("name") and e.get("base_url"):
             out[str(e["name"])] = {**ENDPOINT_DEFAULTS, **e}
     return out
+
+
+def endpoint_key_name(server: str) -> str:
+    """The secret holding a local server's own API key."""
+    return LOCAL_KEY_PREFIX + re.sub(r"[^A-Z0-9]", "_", server.upper())
+
+
+def endpoint_key(server: str) -> str:
+    return os.environ.get(endpoint_key_name(server)) or os.environ.get(LOCAL_KEY) or ""
 
 
 def endpoint_of(model: str) -> dict[str, Any] | None:
@@ -134,92 +154,111 @@ def litellm_target(model: str) -> tuple[str, dict[str, Any]]:
     ep = endpoint_of(model)
     if not ep:
         return route_model(model), {}
-    name = model.split("/", 1)[1]
+    server, name = model.split("/", 1)
     kind = ep.get("kind", "openai")
     kw: dict[str, Any] = {"api_base": str(ep["base_url"]).rstrip("/")}
+    key = endpoint_key(server)
     if kind == "ollama":
         kw["num_ctx"] = int(ep["context"])  # Ollama's own default context is a few thousand tokens
+        if key:
+            kw["api_key"] = key
     else:  # OpenAI clients need a key even when the server ignores it
-        kw["api_key"] = os.environ.get(LOCAL_KEY) or "local"
+        kw["api_key"] = key or "local"
     return f"{ENDPOINT_KINDS.get(kind, 'openai')}/{name}", kw
 
 
-def profiles() -> dict[str, dict[str, Any]]:
-    """Model profiles: `prod` is the roles as models.yaml writes them; the others come from its `profiles`."""
-    out: dict[str, dict[str, Any]] = {PROD: {"label": "Produzione", "description": "I modelli dei ruoli come "
-                                             "sono scritti in models.yaml."}}
-    for name, p in (models_config().get("profiles") or {}).items():
-        if isinstance(p, dict) and name != PROD:
-            out[str(name)] = p
+def templates() -> dict[str, dict[str, Any]]:
+    """Model templates: `prod` is the roles as models.yaml writes them; the others are the user's own (panel →
+    Modelli, stored in settings.json), each a model setup per role."""
+    from .appsettings import load_prefs
+    out: dict[str, dict[str, Any]] = {PROD: {"label": "Produzione", "builtin": True, "description":
+                                             "I modelli dei ruoli scritti in config/models.yaml."}}
+    for tid, t in (load_prefs().get("model_templates") or {}).items():
+        if isinstance(t, dict) and tid != PROD:
+            out[str(tid)] = t
     return out
 
 
-def active_profile() -> str:
-    name = RUN_PROFILE.get()
-    if not name:
+def active_template() -> str:
+    tid = RUN_PROFILE.get()
+    if not tid:
         from .appsettings import load_prefs
-        name = load_prefs().get("model_profile") or PROD
-    return name if name in profiles() else PROD
+        tid = load_prefs().get("model_profile") or PROD
+    return tid if tid in templates() else PROD
 
 
 def _resolve(model: str, eps: dict[str, dict[str, Any]]) -> str:
-    """A profile names an endpoint for its default model ("local" → "local/<its model>")."""
+    """A bare server name means its default model ("local" → "local/<its model>")."""
     m = str(model or "").strip()
     if m in eps and eps[m].get("model"):
         return f"{m}/{eps[m]['model']}"
     return m
 
 
-def _apply_profile(role: str, rc: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
-    """A profile replaces the model of the roles it covers (`roles`, else `default`; never those in `keep`).
-    Their fallback, light and escalate models are dropped unless the profile gives its own, so a local
-    profile never falls back to a paid provider; params (e.g. reasoning_effort) are the profile's too."""
-    if role in (p.get("keep") or []):
-        return rc
-    over = (p.get("roles") or {}).get(role)
-    if over is None:
-        over = p.get("default")
+def apply_template(rc: dict[str, Any], over: Any) -> dict[str, Any]:
+    """A template's setting for a role replaces the role's own: model, fallback, light, escalate and params are
+    the template's (none when it gives none, so a local template never falls back to a paid provider);
+    max_tokens and context_tokens stay the role's unless the template sets them."""
     if not over:
         return rc
     over = {"model": over} if isinstance(over, str) else dict(over)
     eps = endpoints()
     out = {k: v for k, v in rc.items() if k in ("max_tokens", "context_tokens")}
     out["model"] = _resolve(over["model"], eps)
-    out["fallback"] = [_resolve(m, eps) for m in over.get("fallback", p.get("fallback") or [])]
-    out["params"] = dict(over.get("params", p.get("params") or {}))
-    for k in ("light", "escalate"):
-        if over.get(k):
-            out[k] = [_resolve(m, eps) for m in over[k]] if isinstance(over[k], list) else _resolve(over[k], eps)
+    out["fallback"] = [_resolve(m, eps) for m in over.get("fallback") or []]
+    out["params"] = dict(over.get("params") or {})
+    if over.get("light"):
+        out["light"] = _resolve(over["light"], eps)
+    if over.get("escalate"):
+        out["escalate"] = [_resolve(m, eps) for m in over["escalate"]]
+    if over.get("max_tokens"):
+        out["max_tokens"] = int(over["max_tokens"])
     return out
 
 
-def profile_models(name: str) -> dict[str, str]:
-    """Role → model under profile `name`."""
-    token = RUN_PROFILE.set(name)
+def template_roles(t: str | dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Role → settings under template `t` (an id or a template)."""
+    if isinstance(t, str):
+        if t == PROD:
+            return {r: _base_role(r) for r in role_names()}
+        t = templates().get(t) or {}
+    return {r: apply_template(_base_role(r), (t.get("roles") or {}).get(r, t.get("default")))
+            for r in role_names()}
+
+
+def template_models(t: str | dict[str, Any]) -> dict[str, str]:
+    return {r: c.get("model", "") for r, c in template_roles(t).items()}
+
+
+def _providers() -> set[str]:
     try:
-        return role_models()
-    finally:
-        RUN_PROFILE.reset(token)
+        import litellm
+        return {str(getattr(p, "value", p)) for p in litellm.provider_list}
+    except Exception:  # noqa: BLE001 - no LiteLLM: skip the check
+        return set()
 
 
-def profile_problems(name: str) -> list[str]:
-    """Why profile `name` cannot run now: a local endpoint it uses is not configured or has no model."""
-    if name not in profiles():
-        return [f"profilo sconosciuto: {name}"]
-    p = profiles()[name]
-    eps = endpoints()
-    out: list[str] = []
-    wanted = [p.get("default")] + [v if isinstance(v, str) else (v or {}).get("model")
-                                   for v in (p.get("roles") or {}).values()]
-    for m in wanted:
-        if not m:
-            continue
-        head = str(m).split("/", 1)[0]
-        if "/" not in str(m) and head not in eps:
-            out.append(f"il modello locale «{head}» non è configurato (Modelli → Modelli locali)")
-        elif head in eps and "/" not in str(m) and not eps[head].get("model"):
-            out.append(f"il modello locale «{head}» non ha un modello predefinito")
-    return sorted(set(out))
+def template_problems(t: str | dict[str, Any]) -> list[str]:
+    """Why template `t` cannot run now: a local server it names is missing or has no default model, or a model
+    names neither a server nor a provider."""
+    if isinstance(t, str) and t not in templates():
+        return [f"template sconosciuto: {t}"]
+    eps, known = endpoints(), _providers()
+    out: set[str] = set()
+    for rc in template_roles(t).values():
+        light = [rc["light"]] if isinstance(rc.get("light"), str) else list(rc.get("light") or [])
+        for m in [rc.get("model"), *(rc.get("fallback") or []), *light, *(rc.get("escalate") or [])]:
+            m = str(m or "")
+            if not m:
+                continue
+            if "/" not in m:
+                out.add(f"il server locale «{m}» non ha un modello predefinito (Server locali → Prova)" if m in eps
+                        else f"«{m}» non è un server locale né un modello <provider>/<nome>")
+                continue
+            head = m.split("/", 1)[0]
+            if head not in eps and known and head not in known and head != "mock":
+                out.add(f"«{head}» non è un server locale configurato né un provider noto ({m})")
+    return sorted(out)
 
 
 DEFAULT_MODEL_LIMITS = {"output": 32000, "context": 128000}

@@ -12,7 +12,7 @@ const SECTIONS = [
   { id: "keys", label: "Chiavi API", sub: "provider LLM, ricerca web" },
   { id: "connections", label: "Connessioni", sub: "API di terze parti, gestionali" },
   { id: "messaging", label: "Messaggistica", sub: "Telegram, Discord" },
-  { id: "models", label: "Modelli", sub: "modello per ruolo, prezzi" },
+  { id: "models", label: "Modelli", sub: "template, server locali" },
   { id: "limits", label: "Limiti", sub: "spesa, durata, sandbox" },
   { id: "skills", label: "Skill", sub: "istruzioni riusate dalle pipeline" },
   { id: "general", label: "Generale", sub: "mock, URL, server" },
@@ -66,7 +66,7 @@ export default function SettingsView(props: {
         {sec === "keys" && <KeysPane notify={props.notify} refreshState={props.refreshState} />}
         {sec === "connections" && <ConnectionsPane notify={props.notify} onExplore={props.onExplore} />}
         {sec === "messaging" && <MessagingPane notify={props.notify} />}
-        {sec === "models" && <ModelsView state={props.state} notify={props.notify} />}
+        {sec === "models" && <ModelsView state={props.state} notify={props.notify} refreshState={props.refreshState} />}
         {sec === "limits" && <LimitsView state={props.state} notify={props.notify} />}
         {sec === "skills" && <SkillsView />}
         {sec === "general" && <GeneralPane notify={props.notify} refreshState={props.refreshState} />}
@@ -167,9 +167,13 @@ function KeyRow(props: { k: KeyStatus; onSaved: (list: KeyStatus[]) => void; not
               Rimuovi
             </button>
           )}
-          <a className="linklike small" href={k.url} target="_blank" rel="noreferrer noopener">
-            dove trovarla
-          </a>
+          {k.server ? (
+            <span className="dim small">anche in Modelli → Server locali</span>
+          ) : (
+            <a className="linklike small" href={k.url} target="_blank" rel="noreferrer noopener">
+              dove trovarla
+            </a>
+          )}
         </form>
       </td>
     </tr>
