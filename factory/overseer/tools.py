@@ -176,8 +176,12 @@ class ToolBox:
         return json.dumps({"project": proj["name"], "project_id": project_id, "workspace": conv["workspace"],
                            "branch": conv["branch"], "repository": proj["path"],
                            "dev_box": "ready" if not err else f"error: {err}",
+                           "knowledge": self.knowledge(proj),
                            "note": "Work in the workspace (it is a git worktree on its own branch). Commands run in "
-                                   "the dev box with the workspace at the same path; git works there."},
+                                   "the dev box with the workspace at the same path; git works there. Read the "
+                                   "project's knowledge first when it is ready (PROJECT.md, AGENTS.md, commands.json, "
+                                   "agents/): it is what earlier work learned. With none, the factory writes it after "
+                                   "the first delivery."},
                           ensure_ascii=False)
 
     # -- demo ------------------------------------------------------------------------------------------------
@@ -264,6 +268,15 @@ class ToolBox:
             return (await W.git("rev-parse", "HEAD", cwd=Path(ws), timeout=30)).strip()
         except Exception:  # noqa: BLE001
             return None
+
+    def knowledge(self, proj: dict[str, Any] | None) -> dict[str, Any]:
+        """Where the factory keeps a project's knowledge (written by the onboarding task) and what is there."""
+        from ..runner import slug as _slug
+        if not proj:
+            return {"dir": None, "files": [], "ready": False}
+        d = DATA_DIR / "knowledge" / f"{_slug(proj['name'])}-{proj['id'][:6]}"
+        files = sorted(x.relative_to(d).as_posix() for x in d.rglob("*") if x.is_file())[:60] if d.is_dir() else []
+        return {"dir": str(d), "files": files, "ready": "PROJECT.md" in files}
 
     def left(self) -> float:
         """Budget the conversation has left (its own cap, within the factory's caps)."""
@@ -395,9 +408,8 @@ class ToolBox:
                    for r in db.list_runs(limit=60) if r["status"] in ("queued", "running", "waiting")]
         projects = []
         for p in db.list_projects():
-            kdir = DATA_DIR / "knowledge" / p["id"]
             projects.append({"id": p["id"], "name": p["name"], "path": p["path"],
-                             "knowledge": (kdir / "PROJECT.md").is_file()})
+                             "knowledge": self.knowledge(p)["ready"]})
         tid = active_template()
         return json.dumps({
             "spend": {"today": round(db.spend_since(start_of_day()), 3), "daily_cap": g.get("daily_usd"),
@@ -514,6 +526,24 @@ class ToolBox:
 
     REVIEW_TASKS = ("review", "security", "code-review", "security-audit")
 
+    async def _knowledge_after_delivery(self, head: str | None) -> str:
+        """A project with no knowledge gets it after its first delivery: an onboarding task on the delivered commit,
+        not waited for, so later conversations start with context."""
+        conv = self.conv()
+        proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        if not proj or self.knowledge(proj)["ready"] or conv.get("mock"):
+            return ""
+        if any(t["task"] == "onboarding" and t.get("status") == "running" for t in conv.get("tasks") or []):
+            return ""
+        if self.left() < 0.5:
+            return ("The project has no knowledge and the budget left is too small to write it: tell the user an "
+                    "onboarding task is worth running later. ")
+        st = await self.tasks.start("onboarding", {"head": head or ""}, "knowledge del progetto", factory=True)
+        if st.get("error"):
+            return f"The knowledge could not start ({st['error']}). "
+        return ("The factory started an onboarding task (the project's knowledge, for later work); it runs on its "
+                "own, mention it in one clause. ")
+
     async def deliver(self, summary: str, claims: list[str] | None = None, criteria: list[str] | None = None,
                       open_points: list[str] | None = None, waivers: list[dict[str, Any]] | None = None,
                       answers: list[dict[str, Any]] | None = None) -> str:
@@ -620,7 +650,8 @@ class ToolBox:
             if c.get("plan"):
                 c["plan"]["status"] = "delivered"
         self._update(add)
+        note = await self._knowledge_after_delivery(head)
         failed = (gates.get("verify") or {}).get("verdict") == "fail"
         return ("delivery card shown to the user" + (" WITH the verifier's open findings: tell the user plainly which "
                                                     "claims the verifier did not accept" if failed else "") +
-                ". Close your turn with one short sentence.")
+                ". " + note + "Close your turn with one short sentence.")

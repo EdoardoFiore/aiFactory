@@ -16,6 +16,9 @@ project (English when the project has none).
 - Current working directory: `{{ workdir }}`.
 {% if project %}- Project: **{{ project.name }}** (id `{{ project.id }}`), repository `{{ project.path }}`, opened in the
   workspace `{{ conv.workspace }}` on branch `{{ conv.branch }}` (a git worktree: the user's copy is untouched).
+  {% if knowledge.ready %}Its knowledge (what earlier work learned: read PROJECT.md and AGENTS.md before changing code)
+  is in `{{ knowledge.dir }}`: {{ knowledge.files | join(", ") }}.{% else %}It has no knowledge yet: the factory writes it
+  after the first delivery (an onboarding task).{% endif %}
 {% else %}- No project is open yet. To build something new call `project_create`; to work on an existing project call
   `project_open` (`project_list` shows them; `project_clone` brings in a repository from GitHub).{% if projects %} Registered projects: {% for p in projects %}{{ p.name }} (`{{ p.id }}`){% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}
 {% endif %}

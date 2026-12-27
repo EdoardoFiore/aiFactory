@@ -2,7 +2,7 @@ title: Onboarding progetto
 category: inizia
 task:
   purpose: Study an existing project end to end (architecture, conventions, commands, risks) and write its knowledge for every later agent.
-  when: The first time the factory works on an existing project that has no knowledge yet (factory_status shows it), or after big changes.
+  when: The first time the factory works on an existing project that has no knowledge yet (factory_status shows it), or after big changes. After the first delivery of a project with no knowledge the factory starts it by itself.
   returns: PROJECT.md (Markdown)
   writes: false
   cost: "1-5 $"
@@ -15,9 +15,11 @@ description: >
   che istruisce gli agenti di ogni ruolo per i lavori futuri, una constitution proposta (Spec Kit) e un
   threat model per l'audit.
 workspace: read
+ref_input: head
 result: project_md
 inputs:
   - {name: focus, type: text, label: "Aree su cui concentrarsi (opzionale)"}
+  - {name: head, type: text, label: "Branch o commit da studiare (vuoto: il principale)"}
   - {name: concurrency, type: int, default: 4, label: "Moduli analizzati in parallelo"}
 
 steps:

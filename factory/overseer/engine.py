@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import PROMPTS_DIR, ROOT, SKILLS_DIR, role_config
+from ..config import DATA_DIR, PROMPTS_DIR, ROOT, SKILLS_DIR, role_config
 from . import store
 from .tasks import _cfg as _task_cfg, catalog_text
 from .tools import ToolBox
@@ -87,7 +87,7 @@ def system_text(conv: dict[str, Any], tb: ToolBox) -> str:
     from ..templating import render_file
     proj = tb.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
     return render_file("overseer/system.md", {
-        "conv": conv, "project": proj, "scratch": str(store.cdir(conv["id"]) / "scratch"),
+        "conv": conv, "project": proj, "knowledge": tb.knowledge(proj), "scratch": str(store.cdir(conv["id"]) / "scratch"),
         "workdir": tb.workdir(), "autonomy": conv.get("autonomy") or "guided",
         "projects": [{"id": p["id"], "name": p["name"]} for p in tb.svc.db.list_projects()][:40],
         "tasks": catalog_text(), "limits": _task_cfg(),
@@ -310,7 +310,7 @@ class RealEngine:
             if name in FILE_TOOLS:
                 c = tb.conv()
                 writes = [store.cdir(cid) / "scratch"] + ([Path(c["workspace"])] if c.get("workspace") else [])
-                reads = [SKILLS_DIR, PROMPTS_DIR.parent / "docs", store.cdir(cid) / "shots",
+                reads = [SKILLS_DIR, PROMPTS_DIR.parent / "docs", store.cdir(cid) / "shots", DATA_DIR / "knowledge",
                          *[Path(p["path"]) for p in tb.svc.db.list_projects()]]
                 why = check_path(name, args, writes, reads)
                 if why:

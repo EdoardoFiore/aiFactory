@@ -233,3 +233,24 @@ def test_telegram_palette_commands(env, monkeypatch, tmp_path):
     assert any(f"ovc:{cid}" == b[0]["callback_data"] for b in chats[3]["inline_keyboard"][:-1])
     asyncio.run(bridge.callback("t", 7, None, f"ovc:{cid}"))
     assert bridge.current(7) == cid
+
+
+def test_a_project_without_knowledge_gets_an_onboarding_after_its_first_delivery(env, tmp_path):
+    from factory import projects as P
+    svc, tb, cid, state = env
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    pid = P.register(svc.db, "Studio Prova", str(repo), {})["id"]
+    svc.update_conv(cid, lambda c: c.update(project_id=pid))
+    proj = svc.db.get_project(pid)
+    k = tb.knowledge(proj)
+    assert k["dir"].endswith(f"studio-prova-{pid[:6]}") and not k["ready"]
+    state["head"] = "b0"  # nothing changed: a delivery without gates
+    out = asyncio.run(tb.deliver("analisi"))
+    assert "onboarding" in out and state["tasks"].started[-1] == ("onboarding", {"head": "b0"})
+    (Path(k["dir"])).mkdir(parents=True, exist_ok=True)
+    (Path(k["dir"]) / "PROJECT.md").write_text("# x")
+    assert tb.knowledge(proj)["ready"]
+    n = len(state["tasks"].started)
+    asyncio.run(tb.deliver("ancora"))
+    assert len(state["tasks"].started) == n  # knowledge present: no new onboarding
