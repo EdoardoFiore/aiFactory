@@ -281,3 +281,22 @@ def test_a_message_written_in_the_panel_is_not_copied_to_telegram(env, monkeypat
     asyncio.run(bridge.on_conv("t", cid))
     texts = " ".join(s[2] or "" for s in m.sent)
     assert "rotto" in texts and "altro" not in texts
+
+
+def test_the_dev_box_of_a_quiet_conversation_is_stopped(env, monkeypatch):
+    from factory import procs
+    svc, tb, cid, state = env
+    stopped = []
+    box = svc.box(cid)
+
+    async def fake_stop():
+        stopped.append(cid)
+        procs.CONTAINERS.discard(box.name)
+    monkeypatch.setattr(box, "stop", fake_stop)
+    procs.CONTAINERS.add(box.name)
+    svc.update_conv(cid, lambda c: c.update(status="idle"))
+    assert asyncio.run(svc.reap_idle_boxes(idle_s=3600)) == []  # recent activity: kept
+    svc.update_conv(cid, lambda c: c.update(status="working"))
+    assert asyncio.run(svc.reap_idle_boxes(idle_s=-1)) == []  # still working: kept
+    svc.update_conv(cid, lambda c: c.update(status="idle"))
+    assert asyncio.run(svc.reap_idle_boxes(idle_s=-1)) == [cid] and stopped == [cid]

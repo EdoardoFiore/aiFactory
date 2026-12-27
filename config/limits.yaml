@@ -16,6 +16,7 @@ overseer:                # the chat agent (docs/OVERSEER.md)
     image: node:22-bookworm
     memory: 4g
     cpus: 4
+    idle_minutes: 30     # a conversation quiet this long loses its box (and demo); the next turn starts it again
 
 run_defaults:
   max_usd: 5             # hard stop per run

@@ -110,9 +110,20 @@ async def lifespan(app: FastAPI):
                     S.bus.publish(None, "warning", None, message=f"ripresa dei run interrotti: {e}")
             await asyncio.sleep(6 * 3600)
     sweeper = asyncio.create_task(sweep_forever())
+
+    async def idle_boxes_forever() -> None:
+        while True:
+            await asyncio.sleep(300)
+            try:
+                for cid in await S.overseer.reap_idle_boxes():
+                    S.bus.publish(None, "maintenance", None, message=f"dev box della chat {cid} spenta: inattiva")
+            except Exception as e:  # noqa: BLE001
+                S.bus.publish(None, "warning", None, message=f"spegnimento dev box inattive: {e}")
+    idler = asyncio.create_task(idle_boxes_forever())
     yield
     sweeper.cancel()
-    await asyncio.gather(sweeper, return_exceptions=True)
+    idler.cancel()
+    await asyncio.gather(sweeper, idler, return_exceptions=True)
     # stop runs and jobs, then wait for their own cleanup (containers, worktrees, wip commits)
     tasks = [t for t in S.runner.tasks.values() if not t.done()]
     S.runner.stopping = True  # their status: interrupted, resumed at the next start

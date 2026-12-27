@@ -14,6 +14,7 @@ import time
 import traceback
 from typing import Any, Callable
 
+from .. import procs
 from ..budget import BudgetExceeded, RunBudget
 from ..config import mock_enabled
 from . import store
@@ -367,6 +368,29 @@ class Overseer:
             if not t.done():
                 t.cancel()
         return self.get(cid)
+
+    async def reap_idle_boxes(self, idle_s: float | None = None) -> list[str]:
+        """Stop the dev box (with its demo) of every conversation quiet for idle_s: nothing keeps running for a
+        chat nobody is using. The next turn starts the box again (DevBox.ensure)."""
+        import time as _t
+        from ..config import limits_config
+        if idle_s is None:
+            idle_s = float(((limits_config().get("overseer") or {}).get("devbox") or {}).get("idle_minutes") or 30) * 60
+        busy = {r["conv"] for r in self.db.conn.execute(
+            "SELECT json_extract(limits, '$.conversation') AS conv FROM runs WHERE status IN "
+            "('running', 'queued', 'waiting', 'paused')").fetchall() if r["conv"]}
+        stopped = []
+        for c in store.list_all():
+            cid = c["id"]
+            box = self.box(cid)
+            if box.name not in procs.CONTAINERS:
+                continue
+            working = (cid in self._tasks and not self._tasks[cid].done()) or c.get("status") in ("working", "queued")
+            if working or cid in busy or _t.time() - float(c.get("updated_at") or 0) < idle_s:
+                continue
+            await box.stop()
+            stopped.append(cid)
+        return stopped
 
     async def delete(self, cid: str) -> None:
         await self.stop(cid)
