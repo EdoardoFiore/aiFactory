@@ -276,10 +276,29 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
     path = path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     changes += ["--change", f"ENV PATH=/node_modules/.bin:{path}",
                 *[x for k, v in TOOL_ENV.items() for x in ("--change", f"ENV {k}={v}")]]
-    c2, out2 = await _docker("commit", *changes, name, tag, timeout=300)
+    c2, out2 = await commit(name, tag, changes)
     if c2 != 0:
         return image, f"docker commit failed: {out2[-500:]}"
     return tag, None
+
+
+# Docker Desktop's containerd image store keeps one blob per layer content: two commits whose layers have the
+# same bytes (two preparations of the same dependencies, from different worktrees or processes) write the
+# same blob at once, and the second fails with "failed to commit: rename …/ingest/…/data …/blobs/…: no such
+# file or directory". Commits here run one at a time, and that collision (from another process) is retried.
+_COMMIT_LOCK = asyncio.Lock()
+COMMIT_RACE = ("failed to commit: rename", "io.containerd.content.v1.content/ingest")
+
+
+async def commit(name: str, tag: str, changes: list[str], tries: int = 3) -> tuple[int, str]:
+    code, out = 1, ""
+    for i in range(tries):
+        async with _COMMIT_LOCK:
+            code, out = await _docker("commit", *changes, name, tag, timeout=300)
+        if code == 0 or not any(m in out for m in COMMIT_RACE):
+            break
+        await asyncio.sleep(2 + 3 * i)
+    return code, out
 
 
 def _ro_mounts(cfg: dict[str, Any]) -> list[str]:
