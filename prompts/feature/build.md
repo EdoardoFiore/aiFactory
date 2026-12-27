@@ -13,6 +13,10 @@ Implement the spec below in the repository at the working directory. Round {{ ro
 {% for f in a.aggregate.findings %}- [{{ f.severity }}] {{ f.title }} — {{ f.file }} — {{ f.action }}
 {% endfor %}
 {% endif %}
+{% if a.diagnose %}
+## Diagnosis of the repeated failures (follow it)
+{{ a.diagnose }}
+{% endif %}
 {% if round > 1 and h.gates and not h.gates[-1].ok %}
 ## The gates failed last round
 {{ h.gates[-1].summary }}

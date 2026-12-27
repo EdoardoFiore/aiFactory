@@ -78,7 +78,7 @@ Output in `knowledge/research/<slug>.md`. Per la ricerca web serve `TAVILY_API_K
 3. **Approvazione umana del piano** (disattivabile).
 4. **Loop** (al massimo `max_rounds`):
    - **design** (`designer`): spec per file con firme e test da scrivere prima;
-   - **build** (`builder` in sandbox). Scalata Haiku → Sonnet → Opus quando il round precedente fallisce per implementazione;
+   - **build** (`builder` in sandbox). Scalata Haiku → Sonnet quando il round precedente fallisce per implementazione; dal terzo round una diagnosi senza tool (`build_diagnoser`, Opus) spiega al builder perché i fix non tengono;
    - **diff**, poi **gates** (test, lint, typecheck, gitleaks, semgrep se installati);
    - **revisori in parallelo**, solo se i gate passano:
      - security: diff-review della skill Cloudflare, con il baseline dell'ultimo audit se esiste;
@@ -135,7 +135,7 @@ Per aggiungerne altre basta un nuovo elemento in `config/skills.yaml`, oppure un
 | plan_critic, reviewer_bugs, cross_checker, fact_checker, sec_checker | Gemini Pro / DeepSeek V4 Pro | ~$2 / $12, ~$1.3 / $4 (da verificare) |
 | researcher | Sonnet 5.5 (alternativa: Gemini Flash) | |
 
-La scalata del builder è Haiku 5.5, poi Sonnet 5.5, poi Opus 5.5.
+La scalata del builder è Haiku 5.5, poi Sonnet; oltre, una sola chiamata Opus senza tool (`build_diagnoser`) invece di un loop agentico su Opus.
 I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthropic e gli id dei modelli vanno verificati prima dell'uso.
 
 ## 6. Limiti (`config/limits.yaml`, modificabili dalla UI)

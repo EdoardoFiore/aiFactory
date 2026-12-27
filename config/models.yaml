@@ -8,7 +8,8 @@
 #
 #   model:     primary model
 #   fallback:  tried in order when the primary fails (rate limit, outage, provider error)
-#   escalate:  ladder used by steps that set escalation_level (builder: Haiku → Sonnet → Opus)
+#   escalate:  ladder used by steps that set escalation_level (builder: Haiku → Sonnet; past that the
+#              feature pipeline asks build_diagnoser once, without tools, instead of an Opus tool loop)
 #   params:    extra provider params passed through LiteLLM (e.g. reasoning_effort)
 #   max_tokens: first output cap per call. It is not a quality limit: a reply cut by the cap is
 #               retried with a larger one up to the model's maximum (model_limits below), and a step
@@ -38,9 +39,14 @@ roles:
     fallback: [anthropic/claude-opus-5-6]
   builder:
     model: anthropic/claude-haiku-5-5
-    escalate: [anthropic/claude-sonnet-5-6, anthropic/claude-opus-5-6]
+    escalate: [anthropic/claude-sonnet-5-6]
     fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: medium}
+  build_diagnoser:      # after two failed build rounds: one call, no tools, why the fixes do not hold
+    model: anthropic/claude-opus-5-6
+    fallback: [anthropic/claude-sonnet-5-6]
+    params: {reasoning_effort: high}
+    max_tokens: 6000
   reviewer_security:    # security review of diffs (feature, code-review): stays on the strongest model
     model: anthropic/claude-opus-5-6
     fallback: [anthropic/claude-sonnet-5-6]

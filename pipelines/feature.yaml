@@ -168,7 +168,7 @@ steps:
     max_rounds: "=inputs.max_rounds"
     until: "a.aggregate.route in ['done', 'human'] or a.stall.stalled or (a.diff and a.diff.too_large)"
     reset_each_round: [diff, gates, reviews, security, sec_packet, sec_review, sec_gate, sec_comment,
-                       security_generic, bugs, tests, style, ux, stall]
+                       security_generic, bugs, tests, style, ux, stall, diagnose]
     steps:
       - id: replan
         name: Ri-pianificazione
@@ -188,6 +188,17 @@ steps:
         skills: [spec-writing]
         prompt: feature/design.md
         max_tokens: 24000
+
+      # Two failed rounds: one call to a strong model, without tools, to find why before the builder
+      # tries again (an agentic loop on the strongest model costs many times this; the builder's
+      # escalation stops at the middle model).
+      - id: diagnose
+        name: Diagnosi
+        type: llm
+        role: build_diagnoser
+        when: "round >= 3 and a.aggregate.route == 'build'"
+        prompt: feature/diagnose.md
+        max_tokens: 6000
 
       - id: build
         name: Build
