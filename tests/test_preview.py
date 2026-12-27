@@ -98,3 +98,59 @@ async def test_preview_needs_something_to_start(sample_repo, monkeypatch):
     db.add_project("pv2", "pv2", str(sample_repo), {"sandbox_image": "python:3.12-slim"})
     plan = await pv.plan(db.get_project("pv2"), None)
     assert not plan["available"] and "Comando anteprima" in plan["reason"]
+
+
+async def test_a_preview_reaches_only_the_hosts_the_project_allows(sample_repo, monkeypatch):
+    db = DB(C.DATA_DIR / "preview-egress.db")
+    bus = EventBus(db)
+    jobs = Jobs(db, bus)
+    pv = PV.Previews(db, bus, jobs)
+    (sample_repo / "Procfile").write_text("web: python -m http.server $PORT\n")
+    subprocess.run(["git", "add", "-A"], cwd=sample_repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "procfile"], cwd=sample_repo,
+                   check=True)
+    db.add_project("pv2", "pv2", str(sample_repo), {"sandbox_image": "python:3.12-slim",
+                                                     "sandbox_egress": "fonts.googleapis.com\nfonts.gstatic.com"})
+    db.insert_run("rpv2", "pv2", "feature", {}, {})
+    calls: list[tuple] = []
+    held: list[list[str]] = []
+
+    async def docker(*args, timeout=120):
+        calls.append(args)
+        return (0, "true") if args[:2] == ("inspect", "-f") else (0, "")
+
+    async def prepared(ws, cfg, on_line=None, announce_ready=True):
+        return "aifactory-prep:x", None
+
+    async def acquire(allow):
+        held.append(allow)
+        return "factory-egressnet-k", ["HTTPS_PROXY=http://egress:3128"]
+
+    async def release(allow):
+        held.remove(allow)
+
+    async def is_ready(url):
+        return True
+
+    from factory import egress, sandbox
+    monkeypatch.setattr(PV, "_docker", docker)
+    monkeypatch.setattr(PV, "_ready", is_ready)
+    monkeypatch.setattr(sandbox, "prepared_image", prepared)
+    monkeypatch.setattr(sandbox, "docker_available", lambda: True)
+    monkeypatch.setattr(egress, "acquire", acquire)
+    monkeypatch.setattr(egress, "release", release)
+    monkeypatch.setattr(PV, "_cfg", lambda: {"max_minutes": 30, "max_concurrent": 1, "ready_timeout_s": 30,
+                                              "proxy_image": "alpine/socat:1.8.0.3"})
+    job = await pv.start(db.get_project("pv2"), None, "rpv2")
+    for _ in range(200):
+        if (F.load("rpv2").get("preview") or {}).get("status") == "ready":
+            break
+        await asyncio.sleep(0.05)
+    assert held == [["fonts.googleapis.com", "fonts.gstatic.com"]]
+    app = next(c for c in calls if c[0] == "run" and "--network-alias" in c)
+    assert "HTTPS_PROXY=http://egress:3128" in app
+    name = app[app.index("--name") + 1]
+    assert ("network", "connect", "factory-egressnet-k", name) in calls
+    jobs.cancel(job["id"])
+    await asyncio.gather(*list(jobs.tasks.values()), return_exceptions=True)
+    assert held == []  # the proxy is released with the preview

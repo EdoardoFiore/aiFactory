@@ -160,6 +160,10 @@ class Previews:
         host_port = _free_port()
         url = f"http://127.0.0.1:{host_port}/"
         w = None
+        # the hosts the project lets its commands reach (sandbox_egress: e.g. the fonts a build downloads) are
+        # reachable from the preview too, through the same egress proxy; nothing else is
+        from . import egress
+        allow, penv, enet = sandbox._egress(scfg), [], None
         try:
             job.step(f"copia separata di {plan['ref']} (sola lettura)")
             w = await W.create(f"preview-{job.id}", Path(project["path"]), "read", plan["ref"] if plan["ref"] != "HEAD" else None)
@@ -171,12 +175,16 @@ class Previews:
             if code:
                 raise RuntimeError(f"rete dell'anteprima: {out[-300:]}")
             procs.NETWORKS.add(net)
-            job.step(f"avvio: {plan['command']} (da {plan['source']}, porta {plan['port']}, senza rete verso l'esterno)")
+            if allow:
+                enet, penv = await egress.acquire(allow)
+            outside = (f"rete verso l'esterno solo per {', '.join(allow[:4])}{' …' if len(allow) > 4 else ''}"
+                       if allow else "senza rete verso l'esterno")
+            job.step(f"avvio: {plan['command']} (da {plan['source']}, porta {plan['port']}, {outside})")
             run_args = ["run", "-d", "--name", app, *procs.LABELS, "--network", net, "--network-alias", "app",
                         "--memory", str(scfg.get("memory", "2g")), "--cpus", str(scfg.get("cpus", 2)),
                         "--pids-limit", "512", "--security-opt", "no-new-privileges",
                         "-v", f"{w['ws']}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", f"PORT={plan['port']}",
-                        "-e", "HOST=0.0.0.0", "-e", "CI=1"]
+                        "-e", "HOST=0.0.0.0", "-e", "CI=1", *[x for e in penv for x in ("-e", e)]]
             import os
             if hasattr(os, "getuid"):
                 run_args += ["--user", f"{os.getuid()}:{os.getgid()}"]
@@ -184,6 +192,10 @@ class Previews:
             code, out = await _docker(*run_args, "--entrypoint", "sh", image, "-c", plan["command"])
             if code:
                 raise RuntimeError(f"avvio non riuscito: {out[-400:]}")
+            if enet:
+                code, out = await _docker("network", "connect", enet, app)
+                if code:
+                    raise RuntimeError(f"rete verso gli host consentiti: {out[-300:]}")
             procs.CONTAINERS.add(proxy)
             code, out = await _docker("run", "-d", "--name", proxy, *procs.LABELS, "-p", f"127.0.0.1:{host_port}:8080",
                                       "--memory", "64m", "--pids-limit", "64", "--security-opt", "no-new-privileges",
@@ -220,6 +232,8 @@ class Previews:
                 await procs.docker_kill(name, remove=True)
                 procs.CONTAINERS.discard(name)
             await _docker("network", "rm", net, timeout=30)
+            if enet:
+                await asyncio.shield(egress.release(allow))
             procs.NETWORKS.discard(net)
             if w:
                 await W.remove(w["ws"], w["source"])
