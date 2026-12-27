@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,35 @@ from .config import DATA_DIR
 
 GIT_ID = ["-c", "user.name=aiFactory", "-c", "user.email=factory@localhost", "-c", "commit.gpgsign=false"]
 FRONTEND_EXT = {".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html"}
+# Words in a changed path that mark code where a security mistake is likely and costly (generic: names any
+# stack uses for authentication, secrets, crypto, permissions, input handling, payments, infrastructure).
+# A change touching them gets the strongest models for its security review and approval.
+SENSITIVE_WORDS = {
+    "auth", "authn", "authz", "login", "logout", "signin", "signup", "session", "sessions", "token", "tokens", "jwt",
+    "oauth", "oidc", "saml", "sso", "password", "passwords", "passwd", "secret", "secrets", "credential",
+    "credentials", "crypto", "cipher", "encrypt", "decrypt", "hmac", "signature", "permission", "permissions",
+    "acl", "rbac", "policy", "policies", "middleware", "csrf", "cors", "sanitize", "sanitizer", "upload",
+    "uploads", "payment", "payments", "billing", "checkout", "admin", "migration", "migrations", "webhook",
+    "webhooks", "security", "firewall", "dockerfile", "nginx", "sudoers", "iam", "keys", "certs",
+}
+# Constructs in added lines that often carry injection or deserialization risks, in any of the usual stacks.
+SENSITIVE_CODE = re.compile(r"\b(eval|exec|system|popen|shell_exec|passthru)\s*\(|shell\s*=\s*True|subprocess\.|"
+                            r"child_process|pickle\.loads?|yaml\.load\(|unserialize\(|innerHTML|dangerouslySetInnerHTML|"
+                            r"\b(SELECT|INSERT|UPDATE|DELETE)\b.+\b(FROM|INTO|SET|WHERE)\b|\braw\s*\(|unsafe\s*\{")
+
+
+def sensitive_paths(paths: list[str], text: str = "") -> list[str]:
+    """The changed paths whose names mark security-relevant code, plus `(code)` when added lines use constructs
+    that often carry injection risks."""
+    out = []
+    for p in paths:
+        words = {w.lower() for w in re.split(r"[/_.\-\s]+|(?<=[a-z])(?=[A-Z])", p) if w}
+        if words & SENSITIVE_WORDS:
+            out.append(p)
+    added = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+    if SENSITIVE_CODE.search(added):
+        out.append("(code)")
+    return out
 COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
                                      ".next", "target", ".mypy_cache", ".pytest_cache")
 
@@ -121,7 +151,8 @@ async def diff(ws: Path, base: str, max_chars: int = 200000) -> dict[str, Any]:
     return {
         "text": text[:max_chars] + ("\n… [diff truncated]" if truncated else ""),
         "stats": {"files": files, "added": added, "removed": removed, "changed": len(files),
-                  "frontend": frontend, "truncated": truncated},
+                  "frontend": frontend, "truncated": truncated,
+                  "sensitive": sensitive_paths([f["path"] for f in files], text)},
         "empty": not files,
     }
 

@@ -366,13 +366,26 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
   a real PROJECT.md it found all 7 in three runs at under a cent each; Gemini 3.1 Pro found 3, Gemini 3.8
   Flash 6 (its fallback). It also reads the owner's setup, installation, configuration, deployment and
   operations docs in full, like architecture docs.
-- The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort); the security
-  review of diffs (`reviewer_security`) stays on Opus.
+- The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort).
+- **Opus where it pays.** A role can name a cheaper `light` model that steps use when their `light_if`
+  holds. `feature` writes spec and plan on Sonnet unless the feature is XL; a plan Sonnet sizes *large*
+  is then revised on Opus. The security review of diffs (`feature`, `code-review`) and the approver use
+  Sonnet for a diff under `strong_review_lines` (300) changed lines that touches no security-relevant
+  code (paths naming authentication, sessions, tokens, secrets, crypto, permissions, uploads, payments,
+  migrations, infrastructure, or added lines with `eval`/`exec`/shell calls, raw SQL, unsafe HTML,
+  unsafe deserialization), and Opus otherwise. `light_models: false` in a run's limits keeps every step
+  on the role's model, to compare the two on the same request.
+- **Builder escalation ends at Sonnet.** A change sent back to the builder climbs Haiku → Sonnet; from
+  the third round one `build_diagnoser` call (Opus, no tools) reads every round's findings, the failing
+  gates and the last diff and tells the builder the root cause, instead of a tool loop on Opus.
+- **Context below price tiers.** An agent's conversation is condensed past `context_soft_limit_chars`
+  (250000) or, for a model whose price rises past a prompt size, at 80% of that size (Haiku 5.5: 5x past
+  100K tokens, so 200000 characters). The count includes tool-call arguments and tool definitions.
 - Summaries and small checks stay on Haiku 5.5: at $0.10/$0.50 it costs less than DeepSeek Flash.
 - `feature`: the plan critique (`plan_critic`) moved from Gemini 3.1 Pro to Sonnet (medium effort): on a
   Next.js site Gemini asserted a wrong build path, which the planner had to reject. Applying the critique
   (`plan_reviser`) runs on Sonnet too: the plan is already written, the revision accepts or rejects a few
-  points (Opus with `xl`). Spec and plan stay on Opus.
+  points (Opus with `xl` or a plan sized large).
 
 Prices can depend on the prompt's size (Gemini Pro above 200K tokens, Haiku above 100K), the hour
 (DeepSeek's off-peak half price) and the date (an announced change): `prices` in `config/models.yaml`
@@ -820,7 +833,7 @@ log (one line a second).
 
 ## Interviews: questions before the work
 
-A pipeline can stop to ask instead of guessing. An `ask` step lets the `interviewer` role (Opus 5.6)
+A pipeline can stop to ask instead of guessing. An `ask` step lets the `interviewer` role (Sonnet 5.6)
 check a list of coverage areas (scope, users, journeys, data, integrations, non-functional
 requirements, constraints, edge cases, success criteria; a step can name its own) against what it
 was given, then ask a round of questions: choices with a recommended option, multiple choice, free

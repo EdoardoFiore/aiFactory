@@ -128,9 +128,9 @@ Per aggiungerne altre basta un nuovo elemento in `config/skills.yaml`, oppure un
 
 | Ruolo | Modello | Prezzo per 1M token (in/out) |
 |---|---|---|
-| planner, approver, reviewer_security, sec_cross_unit | Claude Opus 5.5 | $4 / $20 |
+| planner, approver, reviewer_security, build_diagnoser, sec_cross_unit | Claude Opus 5.6 (planner, approver e reviewer_security passano a Sonnet per lavoro piccolo e non sensibile: `light`/`light_if`) | $4 / $20 |
 | planner_xl | Claude Fable 5.2 | $8 / $40 |
-| designer, aggregator, synthesizer, reviewer_tests, reviewer_ux, sec_unit_reviewer | Claude Sonnet 5.5 | $2 / $10 |
+| designer, aggregator, interviewer, reviewer_tests, reviewer_ux, sec_unit_reviewer | Claude Sonnet 5.6 | $2 / $10 |
 | builder, summarizer, reviewer_style | Claude Haiku 5.5 | $0.10 / $0.50 |
 | plan_critic, reviewer_bugs, cross_checker, fact_checker, sec_checker | Gemini Pro / DeepSeek V4 Pro | ~$2 / $12, ~$1.3 / $4 (da verificare) |
 | researcher | Sonnet 5.5 (alternativa: Gemini Flash) | |

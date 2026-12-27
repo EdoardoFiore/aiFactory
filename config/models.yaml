@@ -10,6 +10,9 @@
 #   fallback:  tried in order when the primary fails (rate limit, outage, provider error)
 #   escalate:  ladder used by steps that set escalation_level (builder: Haiku → Sonnet; past that the
 #              feature pipeline asks build_diagnoser once, without tools, instead of an Opus tool loop)
+#   light:     cheaper model for the steps whose `light_if` holds (small, non-sensitive work: e.g. a plan
+#              the planner did not size large, a diff touching no security-relevant code); run limit
+#              light_models: false keeps every step on the role's model
 #   params:    extra provider params passed through LiteLLM (e.g. reasoning_effort)
 #   max_tokens: first output cap per call. It is not a quality limit: a reply cut by the cap is
 #               retried with a larger one up to the model's maximum (model_limits below), and a step
@@ -21,6 +24,8 @@ mock_all: false
 roles:
   planner:
     model: anthropic/claude-opus-5-6
+    light: anthropic/claude-sonnet-5-6   # feature spec and plan unless the feature is XL; a plan sized large
+                                         # is then revised on the role's model
     fallback: [anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: high}
   planner_xl:
@@ -47,8 +52,9 @@ roles:
     fallback: [anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: high}
     max_tokens: 6000
-  reviewer_security:    # security review of diffs (feature, code-review): stays on the strongest model
-    model: anthropic/claude-opus-5-6
+  reviewer_security:    # security review of diffs (feature, code-review): the strongest model for large diffs
+    model: anthropic/claude-opus-5-6     # and diffs touching security-relevant code (workspace.SENSITIVE_WORDS)
+    light: anthropic/claude-sonnet-5-6
     fallback: [anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: high}
   threat_modeler:       # onboarding threat model: a document from the evidence, not a review of a change
@@ -67,8 +73,10 @@ roles:
     model: anthropic/claude-sonnet-5-6
   aggregator:
     model: anthropic/claude-sonnet-5-6
-  approver:
+  approver:             # final go/no-go: claims are checked against observed proof (ledger) either way
     model: anthropic/claude-opus-5-6
+    light: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-sonnet-5-6]
   summarizer:
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: low}
@@ -86,8 +94,8 @@ roles:
   researcher:
     model: anthropic/claude-sonnet-5-6
   interviewer:          # ask steps: finds what is unclear and asks the human, round by round
-    model: anthropic/claude-opus-5-6
-    fallback: [anthropic/claude-sonnet-5-6]
+    model: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-opus-5-6]
     params: {reasoning_effort: medium}
   detector:             # sandbox settings when the rule-based detection finds no test command
     model: anthropic/claude-haiku-5-5

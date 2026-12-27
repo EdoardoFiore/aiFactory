@@ -75,6 +75,7 @@ steps:
     name: Specifica (Spec Kit)
     type: llm
     role: planner
+    light_if: "not inputs.xl"
     skills: [spec-kit]
     style: full
     prompt: feature/specify.md
@@ -84,6 +85,7 @@ steps:
     name: Piano
     type: llm
     role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
+    light_if: "not inputs.xl"
     skills: [spec-writing]
     prompt: feature/plan.md
     schema: shared/plan.schema.json
@@ -123,8 +125,9 @@ steps:
   - id: plan_revised
     name: Piano rivisto
     type: llm
-    role: "{{ 'planner' if inputs.xl else 'plan_reviser' }}"
-    when: "a.plan_critique.verdict == 'revise'"
+    # a plan the (light) planner sized large is revised on the planner's own model, critique or not
+    role: "{{ 'planner' if (inputs.xl or a.plan.size == 'large') else 'plan_reviser' }}"
+    when: "a.plan_critique.verdict == 'revise' or a.plan.size == 'large'"
     skills: [spec-writing]
     prompt: feature/plan_revise.md
     schema: shared/plan.schema.json
@@ -175,6 +178,7 @@ steps:
         type: llm
         role: "{{ 'planner_xl' if inputs.xl else 'planner' }}"
         when: "round > 1 and a.aggregate.route == 'plan'"
+        light_if: "not inputs.xl and a.plan.size != 'large'"
         skills: [spec-writing]
         prompt: feature/plan_revise.md
         schema: shared/plan.schema.json
@@ -242,6 +246,7 @@ steps:
               - id: sec_review
                 type: agent
                 role: reviewer_security
+                light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
                 when: "a.sec_packet.code == 0"
                 no_brief: true
                 system_text: "You are a read-only security reviewer following a review packet."
@@ -274,6 +279,7 @@ steps:
             name: Security (generico)
             type: agent
             role: reviewer_security
+            light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
             tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
             max_steps: 20
             when: "not (skills.get('security-audit') and has('node'))"
@@ -341,6 +347,7 @@ steps:
     name: Approver
     type: llm
     role: approver
+    light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
     when: "a.aggregate.route == 'done' and not a.diff.empty"
     prompt: feature/approve.md
     schema: shared/approve.schema.json

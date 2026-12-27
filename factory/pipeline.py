@@ -633,8 +633,15 @@ def _role(step: dict, tc: dict) -> str | None:
 
 
 def _model_override(step: dict, tc: dict, role: str) -> str | None:
+    """The model a step uses instead of its role's: the step's own `model`; the role's `light` model when the
+    step's `light_if` holds (small, non-sensitive work; run limit light_models: false turns it off); or a rung of
+    the role's `escalate` ladder (escalation_level)."""
     if step.get("model"):
         return render(step["model"], tc).strip() or None
+    light = role_config(role).get("light")
+    if light and step.get("light_if") and (tc.get("limits") or {}).get("light_models", True) is not False \
+            and _truthy(evaluate(step["light_if"], tc)):
+        return light
     lvl = step.get("escalation_level")
     if lvl is None:
         return None
@@ -869,7 +876,7 @@ class Engine:
         max_steps = int(render_value(step.get("max_steps", ad.get("max_steps", 40)), tc))
         override = _model_override(step, tc, role)
         if override:
-            ctx.bus.publish(ctx.run_id, "log", sid, message=f"escalated {role} to {override}")
+            ctx.bus.publish(ctx.run_id, "log", sid, message=f"{role}: model {override} for this step")
         if "webask" in groups and _truthy(render_value(step.get("web", True), tc)):
             from . import webserver
             if webserver.settings_for(ctx.project)["mode"] != "off":

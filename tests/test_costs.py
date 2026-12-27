@@ -181,3 +181,36 @@ async def test_install_goes_through_the_proxy_with_the_registry_allowlist(tmp_pa
         clean_settings({"sandbox_install_network": "host"})
     with pytest.raises(ValueError):
         clean_settings({"sandbox_install_egress": "not a host"})
+
+
+def test_sensitive_diffs_are_flagged_from_paths_and_added_code():
+    from factory.workspace import sensitive_paths
+    assert sensitive_paths(["src/auth/login.py", "docs/README.md", "web/src/UserSession.tsx", "app/payments.go"]) == \
+        ["src/auth/login.py", "web/src/UserSession.tsx", "app/payments.go"]
+    assert sensitive_paths(["docs/design.md", "src/signal.py", "src/tokenizer_test_data.txt"]) == []
+    assert sensitive_paths(["a.py"], "+++ b/a.py\n+subprocess.run(cmd, shell=True)\n") == ["(code)"]
+    assert sensitive_paths(["a.py"], "-os.system(x)\n+print(x)\n") == []  # removed lines do not count
+
+
+def test_light_models_for_small_safe_work_and_the_strong_model_otherwise():
+    p = load_pipeline("feature")
+    plan, revised = _step(p["steps"], "plan"), _step(p["steps"], "plan_revised")
+    spec, approve, sec = _step(p["steps"], "spec"), _step(p["steps"], "approve"), _step(p["steps"], "security_generic")
+    light, strong = role_config("planner")["light"], role_config("planner")["model"]
+    lim = {"light_models": True, "strong_review_lines": 300}
+    assert _model_override(plan, {"inputs": {"xl": False}, "limits": lim}, "planner") == light
+    assert _model_override(spec, {"inputs": {"xl": False}, "limits": lim}, "planner") == light
+    assert _model_override(spec, {"inputs": {"xl": True}, "limits": lim}, "planner") is None  # XL: the role's model
+    assert _model_override(plan, {"inputs": {"xl": False}, "limits": {**lim, "light_models": False}}, "planner") is None
+    # a plan the light planner sized large is revised on the strong one, even without a critique
+    tc = {"inputs": {"xl": False}, "a": {"plan": {"size": "large"}, "plan_critique": {"verdict": "approve"}}, "limits": lim}
+    assert evaluate(revised["when"], tc)
+    from factory.templating import render
+    assert render(revised["role"], tc).strip() == "planner" and role_config("planner")["model"] == strong
+    small = {"a": {"diff": {"stats": {"sensitive": [], "added": 40, "removed": 5}}}, "limits": lim}
+    big = {"a": {"diff": {"stats": {"sensitive": [], "added": 400, "removed": 5}}}, "limits": lim}
+    risky = {"a": {"diff": {"stats": {"sensitive": ["src/auth.py"], "added": 4, "removed": 0}}}, "limits": lim}
+    for step, role in ((approve, "approver"), (sec, "reviewer_security")):
+        assert _model_override(step, small, role) == role_config(role)["light"]
+        assert _model_override(step, big, role) is None and _model_override(step, risky, role) is None
+    assert "opus" not in role_config("interviewer")["model"]

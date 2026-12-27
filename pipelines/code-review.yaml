@@ -54,6 +54,7 @@ steps:
           - id: sec_review
             type: agent
             role: reviewer_security
+            light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
             when: "a.sec_packet.code == 0"
             no_brief: true
             system_text: "You are a read-only security reviewer following a review packet."
@@ -83,6 +84,7 @@ steps:
       - id: security_generic
         type: agent
         role: reviewer_security
+        light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
         tools: "=['read', 'search'] if (inputs.web and web_ok) else ['read']"
         max_steps: 20
         when: "not (skills.get('security-audit') and has('node'))"
