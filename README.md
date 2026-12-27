@@ -888,6 +888,15 @@ skill's outline without them.
    that every FR has a task and counts open `[NEEDS CLARIFICATION]` marks; the plan approval shows it.
 4. In the build loop the aggregator treats an FR the diff does not implement as a `build` finding
    (Spec Kit's converge), and the approver checks the spec's criteria.
+   **Hidden scenarios** («Scenari di accettazione nascosti», default on), after StrongDM's software
+   factory: once the plan is approved, `scenario_writer` (Sonnet) writes up to `holdout_scenarios` (6)
+   acceptance scenarios from spec and plan (input, expected result, how to observe it). They never enter
+   the builder's prompts or read roots. Each round whose gates pass, `scenario_judge` (Haiku) exercises
+   them in the sandbox: a `scratch` agent step, so each command runs on a throwaway copy of the workspace
+   and nothing it writes reaches the branch. The aggregator gets only each scenario's title, status and
+   the observed behaviour, and turns a failure into a `build` finding; the builder sees that finding, not
+   the scenario. This catches a change that passes its own tests but not the request before the
+   reviewers' rounds pile up. The approver and the report list the results.
 5. With «Salva spec, plan e tasks nel branch» (default on), `specs/NNN-slug/spec.md`, `plan.md` and
    `tasks.md` (ticked when the change is approved) are committed with the change. If the repository
    has no `.specify/memory/constitution.md` but the onboarding proposed one, it goes into the same

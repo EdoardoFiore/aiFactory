@@ -77,6 +77,14 @@ roles:
     model: anthropic/claude-opus-5-6
     light: anthropic/claude-sonnet-5-6
     fallback: [anthropic/claude-sonnet-5-6]
+  scenario_writer:      # feature: hidden acceptance scenarios from spec and plan, once per run, no tools
+    model: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-opus-5-6]
+    params: {reasoning_effort: medium}
+  scenario_judge:       # checks each build against the hidden scenarios (read + sandbox commands on a copy)
+    model: anthropic/claude-haiku-5-5
+    fallback: [anthropic/claude-sonnet-5-6]
+    params: {reasoning_effort: medium}
   summarizer:
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: low}

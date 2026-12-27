@@ -75,7 +75,8 @@ Output in `knowledge/research/<slug>.md`. Per la ricerca web serve `TAVILY_API_K
 
 1. Repo-map e knowledge.
 2. **Piano** (`planner`, oppure `planner_xl` con Fable per le feature grandi), poi **critica** (`plan_critic`, altro provider), poi revisione.
-3. **Approvazione umana del piano** (disattivabile).
+3. **Approvazione umana del piano** (disattivabile), poi **scenari nascosti** (`scenario_writer`): scenari di
+   accettazione scritti da spec e piano, fuori dai prompt e dalle cartelle leggibili del builder.
 4. **Loop** (al massimo `max_rounds`):
    - **design** (`designer`): spec per file con firme e test da scrivere prima;
    - **build** (`builder` in sandbox). Scalata Haiku → Sonnet quando il round precedente fallisce per implementazione; dal terzo round una diagnosi senza tool (`build_diagnoser`, Opus) spiega al builder perché i fix non tengono;
@@ -86,6 +87,8 @@ Output in `knowledge/research/<slug>.md`. Per la ricerca web serve `TAVILY_API_K
      - test;
      - stile;
      - UX, se il diff tocca il frontend;
+     - scenari nascosti (`scenario_judge`): li esercita nella sandbox su una copia del workspace; al builder
+       arrivano solo il titolo degli scenari falliti e il comportamento osservato;
    - **controllo di stallo**: stessi findings del round precedente → umano;
    - **aggregatore**: `route = done | build | design | plan | human`.
 5. **Approver**: `approve` porta al commit sul branch `factory/<run>`, `escalate` porta all'approvazione umana.
@@ -130,8 +133,8 @@ Per aggiungerne altre basta un nuovo elemento in `config/skills.yaml`, oppure un
 |---|---|---|
 | planner, approver, reviewer_security, build_diagnoser, sec_cross_unit | Claude Opus 5.6 (planner, approver e reviewer_security passano a Sonnet per lavoro piccolo e non sensibile: `light`/`light_if`) | $4 / $20 |
 | planner_xl | Claude Fable 5.2 | $8 / $40 |
-| designer, aggregator, interviewer, reviewer_tests, reviewer_ux, sec_unit_reviewer | Claude Sonnet 5.6 | $2 / $10 |
-| builder, summarizer, reviewer_style | Claude Haiku 5.5 | $0.10 / $0.50 |
+| designer, aggregator, interviewer, scenario_writer, reviewer_tests, reviewer_ux, sec_unit_reviewer | Claude Sonnet 5.6 | $2 / $10 |
+| builder, summarizer, scenario_judge, reviewer_style | Claude Haiku 5.5 | $0.10 / $0.50 |
 | plan_critic, reviewer_bugs, cross_checker, fact_checker, sec_checker | Gemini Pro / DeepSeek V4 Pro | ~$2 / $12, ~$1.3 / $4 (da verificare) |
 | researcher | Sonnet 5.5 (alternativa: Gemini Flash) | |
 

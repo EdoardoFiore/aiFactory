@@ -1,0 +1,47 @@
+{
+ "type": "object",
+ "properties": {
+  "results": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pass",
+       "fail",
+       "unverified"
+      ]
+     },
+     "observed": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "status",
+     "observed",
+     "evidence"
+    ]
+   }
+  },
+  "summary": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "results",
+  "summary"
+ ]
+}

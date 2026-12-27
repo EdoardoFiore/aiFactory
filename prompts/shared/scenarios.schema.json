@@ -1,0 +1,47 @@
+{
+ "type": "object",
+ "properties": {
+  "scenarios": {
+   "type": "array",
+   "minItems": 1,
+   "maxItems": 10,
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "covers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "steps": {
+      "type": "string"
+     },
+     "expected": {
+      "type": "string"
+     },
+     "how_to_check": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "covers",
+     "steps",
+     "expected",
+     "how_to_check"
+    ]
+   }
+  }
+ },
+ "required": [
+  "scenarios"
+ ]
+}

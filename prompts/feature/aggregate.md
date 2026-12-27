@@ -35,6 +35,11 @@ You are the aggregator of round {{ round }}. Decide what happens next to this ch
 {{ a[name] | tojson | trunc(12000) }}
 {% endif %}{% endfor %}
 {% if not a.gates.ok %}(Reviews did not run because the gates failed.){% endif %}
+{% if a.holdout and a.holdout.results %}
+## Hidden acceptance scenarios (checked by another agent; the builder never sees them)
+{% for r in a.holdout.results %}- [{{ r.status }}] {{ r.title }}{% if r.status != 'pass' %}: {{ r.observed | trunc(600) }}{% endif %}
+{% endfor %}
+{% endif %}
 
 {% if h.aggregate and h.aggregate | length > 0 %}
 ## Your decision last round
@@ -50,4 +55,7 @@ Rules:
    - `plan`: the plan misses requirements (an FR of the specification that no task implements) or chose a wrong approach.
    - an FR of the specification that the plan covers but the diff does not implement is a `build` finding, not `done`.
    - `human`: a decision needs the owner (product choice, risky migration, conflicting requirements), or the diff is empty or unrelated after round 2.
-3. `instructions`: concrete, ordered instructions for the next agent; name files and functions.
+3. A failed hidden scenario is a `build` finding (source `holdout`, severity medium or above), titled by the
+   scenario's title, with the observed behaviour as the action; an `unverified` one is not a finding. You do not
+   know the scenarios' steps or expected values: do not guess them in findings or instructions.
+4. `instructions`: concrete, ordered instructions for the next agent; name files and functions.

@@ -865,11 +865,19 @@ class Engine:
         protect = limits_config().get("safety", {}).get("write_protect", [])
         written: list[str] = []
         reads: dict[str, list] = {}
+        scfg, sboxes = ctx.sandbox_cfg(), ctx.sandboxes()
+        scratch = _truthy(render_value(step.get("scratch", False), tc))
+        if scratch:  # each command on a throwaway copy of the workspace: what it writes never reaches the run
+            scfg = {**scfg, "copy_in": True}
+            sboxes = {k: {**v, "copy_in": True} for k, v in sboxes.items()}
+            if "exec" in groups and scfg.get("mode", "docker") != "docker":  # only docker runs on a copy
+                groups.remove("exec")
+                ctx.bus.publish(ctx.run_id, "log", sid, message="scratch step without a docker sandbox: no commands")
         tctx = T.ToolContext(
             ws=None if isolated else ctx.ws, read_roots=read_roots, read="read" in groups,
             write="write" in groups, exec="exec" in groups, search="search" in groups, web=isolated,
             web_quota=ctx.web_quota, mock=bool(ctx.limits.get("mock")), skills=ctx.skills, allowed_skills=skills, protect=protect,
-            sandbox_cfg=ctx.sandbox_cfg(), sandboxes=ctx.sandboxes(), command_timeout=int(ad.get("command_timeout_s", 300)),
+            sandbox_cfg=scfg, sandboxes=sboxes, command_timeout=int(ad.get("command_timeout_s", 300)),
             max_output=int(ad.get("max_tool_output_chars", 20000)), on_write=written.append, http=gate,
             on_read=lambda p, a, b, n: reads.setdefault(p, [n, set()])[1].update(range(a, b + 1)),
         )
@@ -881,14 +889,15 @@ class Engine:
             from . import webserver
             if webserver.settings_for(ctx.project)["mode"] != "off":
                 tctx.web_ask = lambda q: webserver.ask(ctx, q, sid)
-        session = sandbox.Session(ctx.ws, ctx.sandbox_cfg()) if ("exec" in groups and ctx.ws is not None
+        session = sandbox.Session(ctx.ws, ctx.sandbox_cfg()) if ("exec" in groups and ctx.ws is not None and not scratch
                                                                  and _truthy(render_value(step.get("warm", False), tc))) else None
         tctx.session = session
         engine = str(render_value(step.get("engine", "native"), tc) or "native")
         model = override or role_config(role)["model"]
         mock = bool(ctx.limits.get("mock")) or mock_enabled() or model.startswith("mock/")
         from . import sdk_agent
-        use_sdk = not mock and ctx.ws is not None and (engine == "sdk" or (engine == "auto" and sdk_agent.wants_sdk(model)))
+        use_sdk = not mock and ctx.ws is not None and not scratch and (
+            engine == "sdk" or (engine == "auto" and sdk_agent.wants_sdk(model)))  # the SDK writes to the workspace
         if engine == "sdk" and not sdk_agent.available():
             raise StepFailed("engine sdk: the Claude Agent SDK is not installed (pip install claude-agent-sdk)")
         try:

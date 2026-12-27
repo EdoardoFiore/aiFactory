@@ -17,7 +17,7 @@ STEP_KEYS = {
     "id", "name", "type", "when", "vars", "output", "save_as", "allow_repo_write", "continue_on_error", "no_cache",
     "role", "model", "engine", "prompt", "prompt_text", "system", "system_text", "schema", "max_tokens", "style",
     "context", "context_tokens", "no_brief", "skills", "tools", "max_steps", "web", "read_roots", "coverage",
-    "requires", "allow_writes", "connections", "areas", "escalation_level", "light_if", "warm", "run", "cwd", "sandbox",
+    "requires", "allow_writes", "connections", "areas", "escalation_level", "light_if", "warm", "scratch", "run", "cwd", "sandbox",
     "timeout_s", "ok_codes", "allow_fail", "steps", "step", "items", "as", "concurrency", "max_rounds", "until",
     "per_round", "reset_each_round", "message", "on_reject", "auto_approve_if", "scope", "questions",
     "auto_answer_if", "summary", "path", "content", "fn", "args", "pipeline", "inputs", "fold", "limit", "title",

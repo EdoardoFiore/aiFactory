@@ -14,6 +14,11 @@ Final approval of this change before it is committed to the branch `{{ branch }}
 ## Gates
 {{ a.gates.summary }}
 
+{% if a.holdout and a.holdout.results %}## Hidden acceptance scenarios (checked by another agent, last round)
+{% for r in a.holdout.results %}- [{{ r.status }}] {{ r.title }} — {{ r.observed | trunc(400) }} (evidence: {{ r.evidence | trunc(300) }})
+{% endfor %}
+A failed scenario is an unmet criterion.
+{% endif %}
 {% include 'shared/ledger.md' %}
 
 ## Diff

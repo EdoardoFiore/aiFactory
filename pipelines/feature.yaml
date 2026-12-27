@@ -19,6 +19,7 @@ inputs:
   - {name: xl, type: bool, default: false, label: "Feature grande (planner Fable)"}
   - {name: approve_plan, type: bool, default: true, label: "Chiedi approvazione del piano"}
   - {name: max_rounds, type: int, default: 3, label: "Round massimi build/review"}
+  - {name: holdout, type: bool, default: true, label: "Scenari di accettazione nascosti al builder (verificati a ogni round da un altro agente)"}
   - {name: semgrep, type: bool, default: false, label: "Esegui semgrep nei gate (scarica regole)"}
   - {name: web, type: bool, default: true, label: "Ricerca web (fatti del piano, critica, advisory nelle review di sicurezza)"}
   - {name: connections, type: connections, label: "Sistemi esterni coinvolti (connessioni)"}
@@ -165,6 +166,18 @@ steps:
       {% endfor %}
       Dimensione: {{ a.plan.size }}. Rischi: {{ a.plan.risks | join('; ') }}
 
+  # Holdout scenarios (StrongDM's software factory, Attractor): acceptance scenarios written from spec and
+  # plan by another model, kept out of the builder's prompts and read roots, checked after every build.
+  # The builder learns only the failed titles and the observed behaviour, so it cannot fit the code to them.
+  - id: scenarios
+    name: Scenari nascosti
+    type: llm
+    role: scenario_writer
+    when: "inputs.holdout and not inputs.plan_only"
+    prompt: feature/scenarios.md
+    schema: shared/scenarios.schema.json
+    continue_on_error: true
+
   - id: build_loop
     name: Build / review
     type: loop
@@ -172,7 +185,7 @@ steps:
     max_rounds: "=inputs.max_rounds"
     until: "a.aggregate.route in ['done', 'human'] or a.stall.stalled or (a.diff and a.diff.too_large)"
     reset_each_round: [diff, gates, reviews, security, sec_packet, sec_review, sec_gate, sec_comment,
-                       security_generic, bugs, tests, style, ux, stall, diagnose]
+                       security_generic, bugs, tests, style, ux, stall, diagnose, holdout]
     steps:
       - id: replan
         name: Ri-pianificazione
@@ -326,6 +339,18 @@ steps:
             schema: shared/review.schema.json
             continue_on_error: true
 
+          - id: holdout
+            name: Scenari nascosti (verifica)
+            type: agent
+            role: scenario_judge
+            when: "a.scenarios and a.scenarios.scenarios"
+            tools: [read, exec]
+            scratch: true        # commands on a throwaway copy: nothing the judge writes reaches the builder
+            max_steps: 30
+            prompt: feature/holdout.md
+            schema: shared/holdout.schema.json
+            continue_on_error: true
+
       - id: aggregate
         name: Aggregatore
         type: llm
@@ -455,7 +480,10 @@ steps:
       {{ a.gates.summary }}
       - Diff: {{ a.diff.stats.changed }} file, +{{ a.diff.stats.added }} / -{{ a.diff.stats.removed }}
 
-      {% if a.ledger %}## Requisiti
+      {% if a.holdout and a.holdout.results %}## Scenari nascosti (ultimo round)
+      {% for r in a.holdout.results %}- **{{ r.status }}** {{ r.title }}{% if r.status != 'pass' %} — {{ r.observed }}{% endif %}
+      {% endfor %}
+      {% endif %}{% if a.ledger %}## Requisiti
       {{ a.ledger.summary }}
       {% for r in a.ledger.clauses %}- {{ r.clause }}: **{{ r.state }}**{% if r.evidence %} — prove: {{ r.evidence | join(', ') }}{% endif %}{% if r.note %} — {{ r.note }}{% endif %}
       {% endfor %}

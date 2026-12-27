@@ -24,6 +24,7 @@ run_defaults:
   # strong_review_lines changed lines that touch no security-relevant code. false: always the role's model.
   light_models: true
   strong_review_lines: 300
+  holdout_scenarios: 6            # feature: most hidden acceptance scenarios the scenario writer writes
 
 # Per-pipeline overrides of run_defaults
 pipelines:
