@@ -75,6 +75,28 @@ class ToolBox:
             m.append(Path(proj["path"]) / ".git")  # the worktree's git directory: git works in the box
         return m
 
+    async def ensure_workspace(self) -> str | None:
+        """The conversation's worktree, back on its branch if it went missing (a cleanup, a crash): the work is in
+        the branch's commits; what was never committed (node_modules, local databases) has to be rebuilt."""
+        conv = self.conv()
+        ws, branch = conv.get("workspace"), conv.get("branch")
+        if not ws or Path(ws).is_dir() or not branch:
+            return None
+        proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        if not proj:
+            return "the conversation's project is no longer registered"
+        repo = Path(proj["path"])
+        await W.git("worktree", "prune", cwd=repo, check=False)
+        try:
+            await W.git("worktree", "add", ws, branch, cwd=repo)
+        except Exception as e:  # noqa: BLE001 - reported to the agent
+            return f"could not restore the worktree: {e}"
+        await self.box.stop()  # its bind mount points at the removed directory: start it again on the new one
+        self._update(lambda c: c.update(demo=None))
+        self._update(lambda c: store.add_item(c, "error", text="La copia di lavoro era stata rimossa: ripristinata "
+                                              f"dal branch {branch} (da reinstallare le dipendenze)."))
+        return "restored"
+
     async def ensure_box(self) -> str | None:
         conv = self.conv()
         proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None

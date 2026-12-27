@@ -35,6 +35,8 @@ class Overseer:
         self._boxes: dict[str, DevBox] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._lock = threading.RLock()
+        from .devbox import adopt_running
+        adopt_running({c["id"] for c in store.list_all()})
         for c in store.list_all():  # a turn cannot survive a restart: say so, the next message resumes the session
             if c.get("status") == "working":
                 self.update_conv(c["id"], lambda x: (x.update(status="interrupted"),
@@ -237,6 +239,12 @@ class Overseer:
 
         try:
             await budget.gate(0.05)
+            restored = await tb.ensure_workspace()
+            if restored and restored != "restored":
+                raise RuntimeError(restored)
+            if restored:
+                text = ("(nota della factory: la copia di lavoro è stata ripristinata dal branch; file non versionati "
+                        "come node_modules e database locali vanno ricreati)\n\n" + text)
             conv["turn_cap"] = self.turn_cap(conv)
             res = await self.engine(conv).run(conv, text, tb, emit)
             cost = float(res.get("cost") or 0)
@@ -283,8 +291,36 @@ class Overseer:
                 c["error"] = err
             self.update_conv(cid, end)
             nxt = store.load(cid).get("queue") or []
+            nudge = self._nudge(cid) if status == "idle" and not nxt else None
             if nxt and status != "error":
                 self.update_conv(cid, lambda c: c.update(queue=[]))
                 self._start(cid, "\n\n".join(nxt))
+            elif nudge:
+                self._start(cid, nudge)
             else:
                 self._tasks.pop(cid, None)
+
+    NUDGE = ("(messaggio automatico della factory) Hai chiuso il turno senza consegnare e senza fare domande. "
+             "Nulla continua dopo la fine del turno: niente in background, nessun risveglio. Se il lavoro non è "
+             "finito, continualo ora; se è finito, verifica e chiama deliver; se sei bloccato, spiega perché "
+             "e chiedi con ask_user.")
+
+    def _nudge(self, cid: str) -> str | None:
+        """In delegated mode a turn that ends with neither a delivery nor a question, after a user message, gets one
+        automatic «go on» (the agent may have stopped to wait for something that cannot come)."""
+        if cid in self._stopping:
+            return None
+        c = store.load(cid)
+        if c.get("autonomy") != "delegated" or c.get("status") != "idle":
+            return None
+        since = []
+        for it in reversed(c["items"]):
+            if it["kind"] == "user":
+                if it.get("auto"):
+                    return None  # already nudged since the user's last message
+                break
+            since.append(it["kind"])
+        if not since or "delivery" in since or "card" in since or "error" in since:
+            return None
+        self.update_conv(cid, lambda x: store.add_item(x, "user", text=self.NUDGE, auto=True))
+        return self.NUDGE

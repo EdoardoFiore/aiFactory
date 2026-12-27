@@ -28,6 +28,11 @@ documentation in the language of the project (English when the project has none)
   user asks for it in this chat.
 - Web: WebSearch and WebFetch are available for documentation, versions and error messages.
 
+- **Your turn is all the time you have until the user writes again.** When you stop, nothing keeps running for
+  you: no background task, no wake-up, no subagent finishing later. Run subagents and commands in the
+  foreground and wait for them; end a turn only when the work is delivered, when you asked the user something
+  with `ask_user`, or when you are truly blocked (say why). "I am waiting for X" is never a reason to stop.
+
 ## Factory tools (mcp__factory__*)
 
 - `ask_user`: a card of questions for the user; then end your turn. Use it for interviews and for choices

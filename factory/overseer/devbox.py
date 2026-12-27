@@ -12,7 +12,9 @@ procs.CONTAINERS / procs.NETWORKS, so the janitor removes what a stopped server 
 from __future__ import annotations
 
 import asyncio
+import re
 import shlex
+import subprocess
 import socket
 import time
 from pathlib import Path
@@ -59,11 +61,35 @@ class DevBox:
         code, out = await docker("inspect", "-f", "{{.State.Running}}", self.name, timeout=30)
         return code == 0 and out.strip() == "true"
 
+    async def _adopt(self) -> None:
+        """A box left running by a previous server process: learn its mounts, image and published ports, so it is
+        kept (with its running demo) when they still match."""
+        code, out = await docker("inspect", "-f", "{{.Config.Image}}|{{range .Mounts}}{{.Destination}} {{end}}",
+                                 self.name, timeout=30)
+        if code:
+            return
+        img, _, mounts = out.strip().partition("|")
+        self.image, self.mounts = img, sorted(mounts.split())
+        code, out = await docker("ps", "--filter", f"name=factory-devfwd-{self.cid}-", "--format",
+                                 "{{.Names}} {{.Ports}}", timeout=30)
+        for line in out.splitlines() if not code else []:
+            name, _, ports = line.partition(" ")
+            m = re.search(r"127\.0\.0\.1:(\d+)->", ports)
+            try:
+                port = int(name.rsplit("-", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            if m:
+                self.exposed[port] = (name, int(m.group(1)))
+                procs.CONTAINERS.add(name)
+
     async def ensure(self, mounts: list[Path], image: str | None = None) -> str | None:
         """Start the box (or restart it with new mounts or image). Returns an error, or None."""
         want = sorted({str(Path(m).resolve()) for m in mounts if m and Path(m).exists()})
         img = image or _cfg()["image"]
         async with self._lock:
+            if not self.mounts and self.name in procs.CONTAINERS:
+                await self._adopt()
             if self.mounts == want and self.image == img and await self.running():
                 return None
             await self._remove()
@@ -173,3 +199,23 @@ class DevBox:
                 return True, last[-3:]
             await asyncio.sleep(3)
         return False, last
+
+
+def adopt_running(cids: set[str]) -> None:
+    """At server start, before the janitor's first sweep: the dev boxes, forwarders and networks of known
+    conversations are ours again (the janitor removes only what no conversation owns)."""
+    try:
+        out = subprocess.run(["docker", "ps", "-a", "--filter", f"label=aifactory.data={procs.DATA_ID}", "--format",
+                              "{{.Names}}"], capture_output=True, text=True, timeout=30).stdout
+        nets = subprocess.run(["docker", "network", "ls", "--filter", f"label=aifactory.data={procs.DATA_ID}",
+                               "--format", "{{.Name}}"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    for name in out.split():
+        m = re.match(r"factory-dev(?:fwd)?-([a-f0-9]+)", name)
+        if m and m.group(1) in cids:
+            procs.CONTAINERS.add(name)
+    for name in nets.split():
+        m = re.match(r"factory-devnet-([a-f0-9]+)$", name)
+        if m and m.group(1) in cids:
+            procs.NETWORKS.add(name)

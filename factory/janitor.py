@@ -94,6 +94,14 @@ def _owned(name: str, runs: Active, jobs: Active) -> bool:
     return False
 
 
+def _overseer_owned(name: str) -> bool:
+    """ov-<id>: the worktree of an overseer conversation, kept as long as the conversation exists (deleting the
+    conversation releases it)."""
+    if not name.startswith("ov-"):
+        return False
+    return (DATA_DIR / "overseer" / name[3:] / "conv.json").exists()
+
+
 def stray_workspaces(active_runs: Active, active_jobs: Active) -> list[dict[str, Any]]:
     root = DATA_DIR / "workspaces"
     if not root.is_dir():
@@ -107,7 +115,7 @@ def stray_workspaces(active_runs: Active, active_jobs: Active) -> list[dict[str,
             young = time.time() - ws.stat().st_mtime < MIN_AGE_S
         except OSError:
             continue
-        if young or _owned(name, active_runs, active_jobs):
+        if young or _owned(name, active_runs, active_jobs) or _overseer_owned(name):
             continue
         src = _source_of(ws)
         out.append({"name": name, "path": str(ws), "source": str(src) if src else None})

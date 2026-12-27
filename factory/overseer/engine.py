@@ -23,6 +23,11 @@ SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|WEBHOOK|CREDENTIAL", re.I)
 FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit", "NotebookRead", "LS"}
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATH_KEYS = ("file_path", "path", "notebook_path")
+# Claude Code tools that do not fit a turn of the overseer: waking up later, background watchers, the CLI's own
+# question dialog (questions go through ask_user cards), worktrees and plan mode of the CLI.
+DISALLOWED = ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "Monitor",
+              "PushNotification", "AskUserQuestion", "EnterWorktree", "ExitWorktree", "EnterPlanMode",
+              "ExitPlanMode", "SendMessage", "TaskStop", "KillShell"]
 Emit = Callable[[str, dict[str, Any]], None]
 
 
@@ -63,7 +68,9 @@ def _env(cfg_dir: Path) -> dict[str, str]:
     env.update(CLAUDE_CONFIG_DIR=str(cfg_dir), CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", DISABLE_TELEMETRY="1",
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1", DISABLE_ERROR_REPORTING="1",
                CLAUDE_AGENT_SDK_CLIENT_APP="aiFactory", BASH_DEFAULT_TIMEOUT_MS="600000",
-               BASH_MAX_TIMEOUT_MS="1800000")
+               BASH_MAX_TIMEOUT_MS="1800000",
+               # a turn ends when the agent stops: nothing may wait in the background or wake it later
+               CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", CLAUDE_CODE_DISABLE_CRON="1")
     return env
 
 
@@ -233,6 +240,7 @@ class RealEngine:
         opts = ClaudeAgentOptions(
             system_prompt={"type": "preset", "preset": "claude_code", "append": system_text(conv, tb)},
             model=model, fallback_model=fallback, cwd=tb.workdir(), permission_mode="bypassPermissions",
+            disallowed_tools=DISALLOWED,
             setting_sources=[], plugins=[{"type": "local", "path": str(p)} for p in plugin_dirs()],
             agents=agents, mcp_servers={"factory": server}, resume=conv.get("sdk_session") or None,
             max_turns=600, max_budget_usd=round(left, 3), env=_env(cfg_dir), effort="high",
@@ -244,9 +252,16 @@ class RealEngine:
             self.clients[cid] = client
             try:
                 await client.query(text)
-                async for m in client.receive_response():
+                seen = False
+                async for m in client.receive_messages():
+                    if isinstance(m, AssistantMessage):
+                        seen = True
+                    if isinstance(m, ResultMessage) and not seen and stale(m):
+                        continue  # a resumed session first replays the previous turn's result: not this turn's end
                     result = self._handle(m, emit, result, AssistantMessage, TextBlock, ToolUseBlock, SystemMessage,
                                           ResultMessage)
+                    if isinstance(m, ResultMessage):
+                        break
             finally:
                 self.clients.pop(cid, None)
         if result is None:
@@ -289,6 +304,14 @@ class RealEngine:
         elif isinstance(m, ResultMessage):
             result = m
         return result
+
+
+def stale(result: Any) -> bool:
+    """A successful result with no tokens at all: replayed from the transcript, not produced by this turn."""
+    u = getattr(result, "usage", None) or {}
+    used = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                             "cache_creation_input_tokens"))
+    return getattr(result, "subtype", "") == "success" and used == 0
 
 
 def _deny(why: str) -> dict[str, Any]:

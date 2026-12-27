@@ -182,6 +182,7 @@ export interface OvItem {
   ts: number;
   text?: string;
   queued?: boolean;
+  auto?: boolean;
   tool?: string;
   target?: string;
   sub?: boolean;

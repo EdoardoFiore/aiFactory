@@ -160,3 +160,54 @@ def test_the_overseer_loads_its_workflows_and_the_vendored_plugins_as_skills():
     for n in ("aifactory:new-product", "aifactory:feature", "aifactory:review", "aifactory:demo",
               "aifactory:deliver"):
         assert listed[n]["plugin"] == "aifactory" and listed[n]["description"]
+
+
+def test_a_delegated_turn_that_stops_without_delivering_is_nudged_once(tmp_path):
+    class Stops(MockEngine):
+        def __init__(self):
+            self.texts = []
+
+        async def run(self, conv, text, tb, emit):
+            self.texts.append(text)
+            emit("text", {"text": "aspetto il revisore"})
+            return {"cost": 0, "session_id": "s", "subtype": "success", "is_error": False, "model": "m"}
+
+    async def go():
+        eng = Stops()
+        svc = _svc(tmp_path, eng)
+        conv = store.new("x")
+        svc.settings(conv["id"], autonomy="delegated")
+        svc.post(conv["id"], "costruisci")
+        c = await _idle(svc, conv["id"])
+        assert len(eng.texts) == 2 and "messaggio automatico" in eng.texts[1]  # one nudge, not a loop
+        assert [i for i in c["items"] if i["kind"] == "user"][-1].get("auto")
+        svc.settings(conv["id"], autonomy="guided")
+        svc.post(conv["id"], "altro")
+        await _idle(svc, conv["id"])
+        assert len(eng.texts) == 3  # guided: the user decides what happens next
+    asyncio.run(go())
+
+
+def test_the_janitor_keeps_the_worktree_of_a_live_conversation(tmp_path):
+    import os
+    import time as _t
+
+    from factory import janitor
+    from factory.config import DATA_DIR
+    conv = store.new("x")
+    live, gone = DATA_DIR / "workspaces" / f"ov-{conv['id']}", DATA_DIR / "workspaces" / "ov-deadbeef00"
+    for d in (live, gone):
+        d.mkdir(parents=True, exist_ok=True)
+        old = _t.time() - 7 * 86400
+        os.utime(d, (old, old))
+    names = {w["name"] for w in janitor.stray_workspaces(set(), set())}
+    assert live.name not in names and gone.name in names
+
+
+def test_a_replayed_result_is_not_the_end_of_the_turn():
+    from types import SimpleNamespace as NS
+
+    from factory.overseer.engine import stale
+    assert stale(NS(subtype="success", usage={"input_tokens": 0, "output_tokens": 0}))
+    assert not stale(NS(subtype="success", usage={"input_tokens": 3, "output_tokens": 10}))
+    assert not stale(NS(subtype="error_during_execution", usage={}))  # errors end the turn even without tokens

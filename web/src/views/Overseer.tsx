@@ -235,6 +235,12 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
         const it = b;
         switch (it.kind) {
           case "user":
+            if (it.auto)
+              return (
+                <div key={it.id} className="ov-sys" title={it.text}>
+                  la factory ha chiesto all'agente di proseguire (aveva chiuso il turno senza consegnare)
+                </div>
+              );
             return (
               <div key={it.id} className="ov-user">
                 <div className="ov-user__text">{it.text}</div>
