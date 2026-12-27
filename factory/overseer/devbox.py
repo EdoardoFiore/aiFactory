@@ -83,9 +83,13 @@ class DevBox:
                 self.exposed[port] = (name, int(m.group(1)))
                 procs.CONTAINERS.add(name)
 
-    async def ensure(self, mounts: list[Path], image: str | None = None) -> str | None:
-        """Start the box (or restart it with new mounts or image). Returns an error, or None."""
-        want = sorted({str(Path(m).resolve()) for m in mounts if m and Path(m).exists()})
+    async def ensure(self, mounts: list[Path], image: str | None = None, ro: list[Path] | None = None) -> str | None:
+        """Start the box (or restart it with new mounts or image). `ro`: directories mounted read-only at their
+        host path (the other registered projects, so commands can read them). Returns an error, or None."""
+        rw = sorted({str(Path(m).resolve()) for m in mounts if m and Path(m).exists()})
+        ro_paths = sorted({str(Path(m).resolve()) for m in ro or [] if m and Path(m).is_dir()} - set(rw))
+        ro_paths = [p for p in ro_paths if not any(p.startswith(r + "/") or r.startswith(p + "/") for r in rw)]
+        want = sorted(rw + ro_paths)
         img = image or _cfg()["image"]
         async with self._lock:
             if not self.mounts and self.name in procs.CONTAINERS:
@@ -109,10 +113,12 @@ class DevBox:
                     "-e", "GIT_COMMITTER_NAME=aiFactory", "-e", "GIT_COMMITTER_EMAIL=factory@localhost",
                     "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
                     "-e", "GIT_CONFIG_VALUE_0=*"]
-            for m in want:
+            for m in rw:
                 args += ["-v", f"{m}:{m}"]
-            if want:
-                args += ["-w", want[0]]
+            for m in ro_paths:
+                args += ["-v", f"{m}:{m}:ro"]
+            if rw:
+                args += ["-w", rw[0]]
             procs.CONTAINERS.add(self.name)
             code, out = await docker(*args, "--entrypoint", "sh", img, "-c",
                                      "trap 'exit 0' TERM; while :; do sleep 3600 & wait; done", timeout=900)

@@ -22,7 +22,8 @@ documentation in the language of the project (English when the project has none)
   next command, use absolute paths or `cd <dir> && …`. Long-running servers: start them with the `demo` tool,
   not with Bash (a Bash command must end).
 - File tools (Read, Write, Edit, Glob, Grep) work on the workspace and the scratch directory; other registered
-  projects and the skills can be read, not written.
+  projects and the skills can be read, not written. The other registered projects are also mounted read-only in
+  the dev box at their paths, so `grep`, `git log` and scripts can read them there (no need to copy them).
 - Git works in the dev box on the workspace. Commit your work on the conversation's branch with clear messages
   (one commit per meaningful step is fine). **Never push, open pull requests, publish or deploy** unless the
   user asks for it in this chat.

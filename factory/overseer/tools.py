@@ -101,7 +101,8 @@ class ToolBox:
         conv = self.conv()
         proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
         image = ((proj or {}).get("settings") or {}).get("devbox_image") or None
-        return await self.box.ensure(self.mounts(conv), image)
+        others = [Path(p["path"]) for p in self.svc.db.list_projects() if p["id"] != conv.get("project_id")]
+        return await self.box.ensure(self.mounts(conv), image, others)
 
     def workdir(self) -> str:
         conv = self.conv()
