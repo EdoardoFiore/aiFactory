@@ -653,6 +653,7 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
   const [items, setItems] = useState<LocalModel[]>([]);
   const [dirty, setDirty] = useState(false);
   const [probe, setProbe] = useState<Record<number, { ok: boolean; message: string; models: string[] }>>({});
+  const [testing, setTesting] = useState<number | null>(null);
 
   useEffect(() => {
     api.localModels().then((j) => {
@@ -738,13 +739,25 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
           <div className="localsrv__actions">
             <button
               className="btn btn--small"
+              disabled={testing !== null}
               onClick={async () => {
-                const r = await api.testLocalModel(it);
-                setProbe({ ...probe, [i]: r });
-                if (r.ok && !it.model && r.models[0]) set(i, { model: r.models[0] });
+                setTesting(i);
+                setProbe((p) => {
+                  const { [i]: _, ...rest } = p;
+                  return rest;
+                });
+                try {
+                  const r = await api.testLocalModel(it);
+                  setProbe((p) => ({ ...p, [i]: r }));
+                  if (r.ok && !it.model && r.models[0]) set(i, { model: r.models[0] });
+                } catch (e) {
+                  setProbe((p) => ({ ...p, [i]: { ok: false, message: `prova non riuscita: ${String(e)}`, models: [] } }));
+                } finally {
+                  setTesting(null);
+                }
               }}
             >
-              Prova
+              {testing === i ? "Prova in corso…" : "Prova"}
             </button>
             <button
               className="btn btn--small"
