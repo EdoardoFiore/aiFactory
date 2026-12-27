@@ -46,6 +46,37 @@ Without the global switch, a single run can be simulated: tick «Simulazione» i
 (API: `"simulate": true` in `POST /api/runs`). Simulated runs carry a `sim` badge and are
 skipped by notifications when «Non avvisare per i run simulati» is on.
 
+### Real models at no cost: a local model server
+
+Mock replies show the flow, not what a model would write. For realistic output at no cost per token,
+run a model on a machine of yours (e.g. a PC with a consumer GPU) and point the factory at it:
+
+1. Serve the model with an OpenAI-compatible API: Unsloth Studio (`/v1/chat/completions`, with an
+   API key from its Settings → API; bind it to `0.0.0.0` to reach it from another machine), llama.cpp
+   `llama-server --jinja` (tool calls need the chat template), vLLM or LM Studio; or Ollama.
+2. Panel → Impostazioni → Modelli → **Modelli locali**: add a server (name `local`, kind, address such as
+   `http://192.168.1.20:8888/v1`, or `http://host:11434` for Ollama), «Prova» lists the models it serves;
+   set the default model and the **context it was started with**. A key, if needed, goes in Chiavi API →
+   Modelli locali (`LOCAL_LLM_API_KEY`), never in the address.
+3. Pick the **Profilo modelli**: «Tutto locale» puts every role on `local`, «Ibrido» only the roles that
+   write and summarize (planning and reviews stay on the production models and cost money);
+   «Produzione» is the table as written. The run form can choose a profile for one run only, and a run
+   keeps the profile it started with. The top bar shows `modelli: <profilo>` when it is not production.
+
+A model `<server>/<model>` costs nothing per token (time and call limits still apply). Under a profile
+a role loses its fallback, `light` and `escalate` models unless the profile lists its own, so a local
+run never falls back to a paid provider. Calls to the server queue up to its «chiamate in parallelo»
+(one GPU serves one or two at a time) with its own timeout. Prompt budgets and the agent compaction
+shrink to the server's context (half of it for a prompt, 60% for an agent's conversation); an input that
+still does not fit fails the step instead of being cut silently. Server-side web search (`web_helper`)
+needs an Anthropic model and is off under a local profile.
+
+Small models follow long JSON schemas and tool loops less reliably than the production ones: with
+10-16 GB of GPU memory a 7-14B instruct model at 32-64K tokens of context is the practical size, so
+expect more repaired or failed steps and treat the results as realistic sample data, not as a measure
+of the production models. Profiles are `profiles` in `config/models.yaml` (`default`, `roles`, `keep`,
+`fallback`, `params`); add one there, e.g. one with a second local server for the builder.
+
 ### Guided tour and demo project
 
 On first visit the panel opens a guided tour (16 steps, keyboard: → ← Esc) through keys,

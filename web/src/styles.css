@@ -722,3 +722,11 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
   background: var(--panel); border: 1px solid var(--rule); padding: 4px; display: flex; flex-direction: column; gap: 2px; }
 .decmenu__item { text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 4px 6px; cursor: pointer; }
 .decmenu__item:hover, .decmenu__item:focus-visible { background: var(--raise); outline: none; }
+
+/* ── models: profiles and local servers, stacked panes at their natural height ── */
+.stack-panes { height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 1.3rem; padding-top: 0.8rem; }
+.stack-panes > .pane { flex: none; }
+.stack-panes > .pane .pane__body { overflow: visible; }
+.localsrv { border: 1px solid var(--rule); padding: 0.6rem 1ch; margin: 0 0 0.8rem; }
+.localsrv__grid { display: grid; gap: 0.6rem 1.5ch; grid-template-columns: repeat(auto-fill, minmax(26ch, 1fr)); }
+.localsrv__actions { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }

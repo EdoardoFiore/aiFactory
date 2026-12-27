@@ -86,6 +86,8 @@ async def ask(ctx: Any, question: str, step_id: str | None = None) -> str:
     if not key:
         return "error: web access needs ANTHROPIC_API_KEY (Impostazioni → Chiavi API)"
     rc = role_config(ROLE)
+    if not rc["model"].startswith("anthropic/"):  # e.g. a local model profile: no server-side web tools there
+        return f"error: web access needs an Anthropic model for role {ROLE} (now {rc['model']})"
     model = rc["model"].removeprefix("anthropic/")
     est = 0.03 + SEARCH_USD * searches
     await ctx.budget.gate(est)

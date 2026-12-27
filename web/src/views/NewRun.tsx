@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Connection, type FactoryState, type Json, type Pipeline, type Project, type Skill, type Use } from "../api";
+import { api, type Connection, type FactoryState, type Json, type Pipeline, type Profiles, type Project, type Skill, type Use } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { useKeys } from "../hooks";
 import { Readiness } from "./Connections";
@@ -28,6 +28,8 @@ export default function NewRunView(props: {
   const [busy, setBusy] = useState(false);
   const [simulate, setSimulate] = useState(false);
   const [conns, setConns] = useState<Connection[]>([]);
+  const [profiles, setProfiles] = useState<Profiles | null>(null);
+  const [profile, setProfile] = useState("");  // "" = the panel's active profile
 
   const [tab, setTab] = useState<"start" | "how" | "yaml">("start");
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -39,6 +41,7 @@ export default function NewRunView(props: {
       .catch((e) => props.notify(String(e), "bad"));
     api.skills().then(setSkills).catch(() => setSkills([]));
     api.connections().then((i) => setConns(i.connections)).catch(() => setConns([]));
+    api.profiles().then(setProfiles).catch(() => setProfiles(null));
   }, []);
   useEffect(() => {
     if (!projectId && props.projects.length) setProjectId(props.projects[0].id);
@@ -87,6 +90,7 @@ export default function NewRunView(props: {
     try {
       const lim: Json = {};
       for (const [k, v] of Object.entries(limits)) if (v !== "" && v !== undefined) lim[k] = k === "output_style" ? v : Number(v);
+      if (profile) lim.model_profile = profile;
       const r = await api.startRun({
         project_id: p.needs_project || projectId ? projectId || null : null,
         pipeline: p.name,
@@ -288,6 +292,24 @@ export default function NewRunView(props: {
                 <span className="dim small"> · per provare il flusso, non conta nei limiti</span>
               </span>
             </label>
+            {profiles && profiles.profiles.length > 1 && (
+              <label className="field">
+                <span>Modelli di questo run</span>
+                <select value={profile} onChange={(e) => setProfile(e.target.value)} aria-label="Profilo modelli del run">
+                  <option value="">
+                    come il pannello: {profiles.profiles.find((x) => x.name === profiles.active)?.label || profiles.active}
+                  </option>
+                  {profiles.profiles
+                    .filter((x) => x.name !== profiles.active)
+                    .map((x) => (
+                      <option key={x.name} value={x.name} disabled={!simulate && x.problems.length > 0}>
+                        {x.label}
+                        {x.problems.length ? " (non configurato)" : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             <fieldset className="limits">
               <legend>Limiti di questo run (vuoto = predefinito, in grigio · si cambiano in 6 Impostazioni → Limiti)</legend>
               {([

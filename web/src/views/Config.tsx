@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type Pipeline, type Project, type Skill } from "../api";
+import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type Pipeline, type Profiles, type Project, type Skill } from "../api";
 import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
@@ -585,26 +585,246 @@ export function KnowledgeView(props: { projects: Project[]; notify: Notify }) {
 
 /* ---------------------------------------------------------------- Models */
 
+/** Model profiles (models.yaml `profiles`): which models the roles use. The run form can pick one per run. */
+function ProfilesPane(props: { profiles: Profiles | null; onChange: (p: Profiles) => void; notify: Notify }) {
+  const p = props.profiles;
+  if (!p) return null;
+  return (
+    <Pane title="Profilo modelli">
+      <p className="lead">
+        Il profilo decide quali modelli usano i ruoli. «Produzione» sono i modelli della tabella sotto; gli altri profili
+        (definiti in <code>profiles</code> di models.yaml) li sostituiscono, per esempio con un modello locale a costo zero.
+        Un run tiene il profilo con cui è partito; nel modulo del run puoi sceglierne un altro solo per quel run.
+      </p>
+      <table className="table">
+        <tbody>
+          {p.profiles.map((pr) => (
+            <tr key={pr.name}>
+              <td>
+                <label className="field field--check">
+                  <input
+                    type="radio"
+                    name="model-profile"
+                    checked={p.active === pr.name}
+                    disabled={pr.problems.length > 0 && p.active !== pr.name}
+                    onChange={async () => {
+                      try {
+                        props.onChange(await api.setProfile(pr.name));
+                        props.notify(`profilo modelli: ${pr.label}`, "ok");
+                      } catch (e) {
+                        props.notify(String(e), "bad");
+                      }
+                    }}
+                  />
+                  <span>
+                    <strong>{pr.label}</strong> <span className="dim">({pr.name})</span>
+                  </span>
+                </label>
+              </td>
+              <td>
+                {pr.description}
+                {pr.name !== "prod" && (
+                  <div className="dim small">
+                    {pr.changed.length ? `${pr.changed.length} ruoli cambiano modello` : "nessun ruolo cambia"}
+                  </div>
+                )}
+                {pr.problems.map((x) => (
+                  <div key={x} className="warn small">
+                    {x}
+                  </div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Pane>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = {
+  openai: "compatibile OpenAI (Unsloth Studio, llama.cpp, vLLM, LM Studio)",
+  ollama: "Ollama",
+};
+
+/** Local model servers: a model "<name>/<model>" runs there, at no cost per token. */
+function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
+  const [info, setInfo] = useState<LocalModels | null>(null);
+  const [items, setItems] = useState<LocalModel[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [probe, setProbe] = useState<Record<number, { ok: boolean; message: string; models: string[] }>>({});
+
+  useEffect(() => {
+    api.localModels().then((j) => {
+      setInfo(j);
+      setItems(j.items);
+    });
+  }, []);
+  if (!info) return null;
+  const blank = (): LocalModel => ({
+    name: items.some((i) => i.name === "local") ? `local${items.length + 1}` : "local",
+    kind: "openai",
+    base_url: "http://192.168.1.20:8888/v1",
+    model: "",
+    context: Number(info.defaults.context ?? 32768),
+    output: Number(info.defaults.output ?? 8192),
+    concurrency: Number(info.defaults.concurrency ?? 1),
+    timeout_s: Number(info.defaults.timeout_s ?? 1800),
+  });
+  const set = (i: number, patch: Partial<LocalModel>) => {
+    setItems(items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+    setDirty(true);
+  };
+  const num = (i: number, k: keyof LocalModel, label: string, title: string) => (
+    <label className="field" title={title}>
+      <span>{label}</span>
+      <input
+        type="number"
+        value={Number(items[i][k])}
+        onChange={(e) => set(i, { [k]: Number(e.target.value) } as Partial<LocalModel>)}
+      />
+    </label>
+  );
+
+  return (
+    <Pane title="Modelli locali">
+      <p className="lead">
+        Un server di modelli sulla tua rete (es. un PC con GPU). Unsloth Studio, llama.cpp (<code>llama-server</code>), vLLM e LM
+        Studio espongono un'API compatibile OpenAI: l'indirizzo finisce di solito con <code>/v1</code>. Per Ollama usa{" "}
+        <code>http://host:11434</code>. Un ruolo usa il server con il modello <code>nome/modello</code>, o con il solo{" "}
+        <code>nome</code> nei profili (il suo modello predefinito). Costo per token: zero; i limiti di tempo e chiamate del run restano.
+        {info.key_set ? " API key impostata." : " Se il server chiede una API key (Unsloth Studio: Settings → API) impostala in Chiavi API → Modelli locali."}
+      </p>
+      {items.map((it, i) => (
+        <div key={i} className="localsrv">
+          <div className="localsrv__grid">
+            <label className="field">
+              <span>Nome</span>
+              <input value={it.name} onChange={(e) => set(i, { name: e.target.value.toLowerCase() })} />
+            </label>
+            <label className="field">
+              <span>Tipo</span>
+              <select value={it.kind} onChange={(e) => set(i, { kind: e.target.value })}>
+                {info.kinds.map((k) => (
+                  <option key={k} value={k}>
+                    {KIND_LABEL[k] || k}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Indirizzo</span>
+              <input value={it.base_url} onChange={(e) => set(i, { base_url: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Modello predefinito</span>
+              <input
+                value={it.model}
+                list={`local-models-${i}`}
+                placeholder="es. qwen3-14b (usa «Prova» per l'elenco)"
+                onChange={(e) => set(i, { model: e.target.value })}
+              />
+              <datalist id={`local-models-${i}`}>
+                {(probe[i]?.models || []).map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </label>
+            {num(i, "context", "Contesto (token)", "il contesto con cui il server carica il modello: i prompt e la compattazione si adeguano")}
+            {num(i, "output", "Output massimo (token)", "al massimo metà del contesto")}
+            {num(i, "concurrency", "Chiamate in parallelo", "una GPU ne serve una o due alla volta; le altre aspettano in coda")}
+            {num(i, "timeout_s", "Timeout per chiamata (s)", "un modello locale lento può impiegare minuti per una risposta lunga")}
+          </div>
+          <div className="localsrv__actions">
+            <button
+              className="btn btn--small"
+              onClick={async () => {
+                const r = await api.testLocalModel(it);
+                setProbe({ ...probe, [i]: r });
+                if (r.ok && !it.model && r.models[0]) set(i, { model: r.models[0] });
+              }}
+            >
+              Prova
+            </button>
+            <button
+              className="btn btn--small"
+              onClick={() => {
+                setItems(items.filter((_, j) => j !== i));
+                setDirty(true);
+              }}
+            >
+              Rimuovi
+            </button>
+            {probe[i] && (
+              <span className={probe[i].ok ? "ok" : "bad"}>
+                {probe[i].message}
+                {probe[i].ok && probe[i].models.length ? `: ${probe[i].models.slice(0, 8).join(", ")}` : ""}
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+      <div className="localsrv__actions">
+        <button
+          className="btn btn--small"
+          onClick={() => {
+            setItems([...items, blank()]);
+            setDirty(true);
+          }}
+        >
+          Aggiungi server
+        </button>
+        {dirty && (
+          <button
+            className="btn btn--small btn--primary"
+            onClick={async () => {
+              try {
+                const j = await api.saveLocalModels(items);
+                setInfo(j);
+                setItems(j.items);
+                setDirty(false);
+                props.onSaved();
+                props.notify("modelli locali salvati", "ok");
+              } catch (e) {
+                props.notify(String(e), "bad");
+              }
+            }}
+          >
+            Salva
+          </button>
+        )}
+      </div>
+    </Pane>
+  );
+}
+
 export function ModelsView(props: { state: FactoryState | null; notify: Notify }) {
   const [data, setData] = useState<Json | null>(null);
   const [yaml, setYaml] = useState("");
   const [raw, setRaw] = useState(false);
   const [edit, setEdit] = useState<Json>({});
+  const [profiles, setProfiles] = useState<Profiles | null>(null);
 
   const load = () =>
     api.config("models").then((c) => {
       setData(c.data);
       setYaml(c.yaml);
     });
+  const loadProfiles = () => api.profiles().then(setProfiles);
   useEffect(() => {
     load();
+    loadProfiles();
   }, []);
+  const active = profiles?.profiles.find((p) => p.name === profiles.active);
+  const effective = active && active.name !== "prod" ? active.models : null;
 
   const roles: [string, Json][] = Object.entries(data?.roles || {}).map(([k, v]) => [k, typeof v === "string" ? { model: v } : (v as Json)]);
   const prices: Json = data?.prices || {};
 
   return (
-    <div className="grid-one">
+    <div className="stack-panes">
+      <ProfilesPane profiles={profiles} onChange={setProfiles} notify={props.notify} />
+      <LocalModelsPane notify={props.notify} onSaved={loadProfiles} />
       <Pane
         title="Modelli per ruolo"
         focused
@@ -640,6 +860,7 @@ export function ModelsView(props: { state: FactoryState | null; notify: Notify }
                   <th>ruolo</th>
                   <th>modello</th>
                   <th>fallback</th>
+                  {effective && <th>con «{active?.label}»</th>}
                   <th className="num">$/M in</th>
                   <th className="num">$/M out</th>
                   <th />
@@ -672,6 +893,17 @@ export function ModelsView(props: { state: FactoryState | null; notify: Notify }
                           aria-label={`Fallback per ${role}`}
                         />
                       </td>
+                      {effective && (
+                        <td className="cell-with-icon">
+                          {effective[role] && effective[role] !== rc.model ? (
+                            <>
+                              <ProviderIcon model={effective[role]} /> {effective[role]}
+                            </>
+                          ) : (
+                            <span className="dim">uguale</span>
+                          )}
+                        </td>
+                      )}
                       <td className="num" title={tiers}>
                         {price ? price[0] : <span className="warn">?</span>}
                         {tiers && <span className="dim">*</span>}

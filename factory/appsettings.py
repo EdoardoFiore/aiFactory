@@ -17,7 +17,8 @@ from typing import Any
 
 import httpx
 
-from .config import DATA_DIR, save_text_atomic
+from .config import (DATA_DIR, ENDPOINT_DEFAULTS, ENDPOINT_KINDS, ENDPOINT_NAME, LOCAL_KEY, PROD,
+                     RESERVED_ENDPOINTS, save_text_atomic)
 
 KEYS: list[dict[str, Any]] = [
     {"name": "ANTHROPIC_API_KEY", "label": "Anthropic", "provider": "anthropic", "group": "llm",
@@ -32,6 +33,8 @@ KEYS: list[dict[str, Any]] = [
      "url": "https://platform.openai.com/api-keys"},
     {"name": "MOONSHOT_API_KEY", "label": "Moonshot (Kimi)", "provider": "moonshot", "group": "llm",
      "url": "https://platform.moonshot.ai/console/api-keys"},
+    {"name": "LOCAL_LLM_API_KEY", "label": "Modelli locali (API key del server: Unsloth Studio, vLLM, llama.cpp)",
+     "provider": "local", "group": "llm", "url": "https://unsloth.ai/docs/basics/api"},
     {"name": "TAVILY_API_KEY", "label": "Tavily (ricerca web)", "provider": "tavily", "group": "search",
      "url": "https://app.tavily.com"},
     {"name": "BRAVE_API_KEY", "label": "Brave Search (ricerca web)", "provider": "brave", "group": "search",
@@ -48,6 +51,8 @@ DISCORD_WEBHOOK = re.compile(r"^https://(discord|discordapp)\.com/api/webhooks/\
 
 DEFAULT_PREFS: dict[str, Any] = {
     "mock": None,  # None = follow FACTORY_MOCK / models.yaml
+    "model_profile": PROD,  # models.yaml `profiles`: which models the roles use (prod = as written)
+    "local_models": [],     # local model servers (config.endpoints): name, kind, base_url, model, limits
     "base_url": "http://127.0.0.1:8765",
     "notify": {
         "events": {"approval": True, "questions": True, "done": True, "failed": True, "started": False,
@@ -120,7 +125,7 @@ def key_status() -> list[dict[str, Any]]:
         val = stored.get(name) or os.environ.get(name, "")
         source = "app" if name in stored else ("env" if name in orig or os.environ.get(name) else None)
         out.append({**k, "set": bool(val), "source": source, "hint": _hint(val) if val else "",
-                    "verifiable": name not in ("TAVILY_API_KEY", "BRAVE_API_KEY")})
+                    "verifiable": name not in ("TAVILY_API_KEY", "BRAVE_API_KEY", LOCAL_KEY)})
     return out
 
 
@@ -153,15 +158,28 @@ def _merge(base: dict, patch: dict) -> dict:
     return out
 
 
+_PREFS_CACHE: dict[str, Any] = {}
+
+
 def load_prefs() -> dict[str, Any]:
+    """Preferences, read again only when settings.json changed (model routing reads them on every call)."""
     p = _prefs_path()
+    try:
+        st = p.stat()
+        key = (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(p), 0, 0)
+    if _PREFS_CACHE.get("key") == key:
+        return copy.deepcopy(_PREFS_CACHE["data"])
     data: dict = {}
-    if p.exists():
+    if key[1]:
         try:
             data = json.loads(p.read_text()) or {}
         except (OSError, ValueError):
             data = {}
-    return _merge(DEFAULT_PREFS, data)
+    merged = _merge(DEFAULT_PREFS, data)
+    _PREFS_CACHE.update(key=key, data=merged)
+    return copy.deepcopy(merged)
 
 
 def save_prefs(patch: dict[str, Any]) -> dict[str, Any]:
@@ -184,6 +202,90 @@ def save_prefs(patch: dict[str, Any]) -> dict[str, Any]:
     prefs = _merge(load_prefs(), patch)
     save_text_atomic(_prefs_path(), json.dumps(prefs, indent=2))
     return prefs
+
+
+URL_RX = re.compile(r"^https?://[\w.\-\[\]:]+(/[\w.\-/~%]*)?$")
+
+
+def _endpoint(e: Any) -> dict[str, Any]:
+    if not isinstance(e, dict):
+        raise ValueError("each local model is an object")
+    name = str(e.get("name") or "").strip().lower()
+    if not ENDPOINT_NAME.match(name) or name in RESERVED_ENDPOINTS:
+        raise ValueError(f"nome non valido: «{name}» (minuscole, cifre, - e _; non il nome di un provider)")
+    kind = str(e.get("kind") or "openai")
+    if kind not in ENDPOINT_KINDS:
+        raise ValueError(f"{name}: tipo sconosciuto {kind} (openai, ollama)")
+    url = str(e.get("base_url") or "").strip().rstrip("/")
+    if not URL_RX.match(url):
+        raise ValueError(f"{name}: l'indirizzo deve essere un URL http(s), es. http://192.168.1.20:8888/v1")
+    model = str(e.get("model") or "").strip()
+    if len(model) > 200 or any(c in model for c in " \r\n\0"):
+        raise ValueError(f"{name}: nome del modello non valido")
+    out: dict[str, Any] = {"name": name, "kind": kind, "base_url": url, "model": model}
+    bounds = {"context": (2048, 2_000_000), "output": (256, 1_000_000), "concurrency": (1, 16),
+              "timeout_s": (30, 7200)}
+    for k, (lo, hi) in bounds.items():
+        v = e.get(k, ENDPOINT_DEFAULTS[k])
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: {k} deve essere un numero")
+        out[k] = max(lo, min(hi, v))
+    out["output"] = min(out["output"], out["context"] // 2)
+    return out
+
+
+def save_local_models(items: list[Any]) -> list[dict[str, Any]]:
+    clean = [_endpoint(e) for e in items or []]
+    if len({e["name"] for e in clean}) != len(clean):
+        raise ValueError("due modelli locali con lo stesso nome")
+    prefs = load_prefs()
+    prefs["local_models"] = clean
+    save_text_atomic(_prefs_path(), json.dumps(prefs, indent=2))
+    return clean
+
+
+def set_model_profile(name: str) -> str:
+    from .config import profiles
+    if name not in profiles():
+        raise ValueError(f"profilo sconosciuto: {name}")
+    prefs = load_prefs()
+    prefs["model_profile"] = name
+    save_text_atomic(_prefs_path(), json.dumps(prefs, indent=2))
+    return name
+
+
+async def probe_endpoint(e: dict[str, Any]) -> dict[str, Any]:
+    """Whether a local server answers, and the models it serves (GET /models, or Ollama's /api/tags)."""
+    try:
+        ep = _endpoint({**e, "name": e.get("name") or "probe"})
+    except ValueError as err:
+        return {"ok": False, "message": str(err), "models": []}
+    if ep["kind"] == "ollama":
+        url, headers = ep["base_url"].removesuffix("/v1") + "/api/tags", {}
+    else:
+        url = ep["base_url"] + "/models"
+        key = os.environ.get(LOCAL_KEY, "")
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as cl:
+            r = await cl.get(url, headers=headers)
+    except httpx.HTTPError as err:
+        return {"ok": False, "message": f"non raggiungibile: {type(err).__name__}", "models": []}
+    if r.status_code in (401, 403):
+        return {"ok": False, "message": f"rifiutato ({r.status_code}): imposta la API key in Impostazioni → "
+                                        "Chiavi API → Modelli locali", "models": []}
+    if r.status_code != 200:
+        return {"ok": False, "message": f"risposta {r.status_code} da {url}", "models": []}
+    try:
+        j = r.json()
+        rows = j.get("models") if ep["kind"] == "ollama" else j.get("data")
+        names = [str(m.get("name") or m.get("model") or m.get("id")) for m in rows or [] if isinstance(m, dict)]
+    except (ValueError, AttributeError):
+        return {"ok": False, "message": "risposta non JSON: è l'indirizzo dell'API?", "models": []}
+    names = [n for n in names if n and n != "None"][:100]
+    return {"ok": True, "message": f"raggiungibile · {len(names)} modelli", "models": names}
 
 
 def add_chat(chat_id: int, title: str) -> None:

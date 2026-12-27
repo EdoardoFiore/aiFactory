@@ -232,6 +232,7 @@ def state() -> dict:
         "spend_month": round(S.db.spend_since(start_of_month()), 4),
         "daily_usd": g.get("daily_usd"), "monthly_usd": g.get("monthly_usd"),
         "active_runs": S.runner.active(), "active_jobs": S.jobs.active_count(), "mock": C.mock_enabled(), "keys": C.provider_keys(),
+        "model_profile": C.active_profile(), "local_models": sorted(C.endpoints()),
         "docker": docker_available(), "node": shutil.which("node") is not None,
         "skills": len(S.skills.skills), "usage_today": S.db.usage_by_model(start_of_day()),
         "mock_forced": C.mock_forced(), "spark": _spark(30), "decisions": _decisions_count(),
@@ -1035,13 +1036,72 @@ def put_role(role: str, body: RoleIn) -> dict:
     return _yaml_payload(path)
 
 
+# -- local models and model profiles -------------------------------------------------
+
+class LocalModelsIn(BaseModel):
+    items: list[dict[str, Any]]
+
+
+class ProfileIn(BaseModel):
+    name: str
+
+
+def _local_payload() -> dict:
+    return {"items": AS.load_prefs().get("local_models") or [], "kinds": list(C.ENDPOINT_KINDS),
+            "defaults": C.ENDPOINT_DEFAULTS, "key_set": bool(os.environ.get(C.LOCAL_KEY))}
+
+
+@app.get("/api/models/local")
+def get_local_models() -> dict:
+    return _local_payload()
+
+
+@app.put("/api/models/local")
+def put_local_models(body: LocalModelsIn) -> dict:
+    try:
+        AS.save_local_models(body.items)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _local_payload()
+
+
+@app.post("/api/models/local/test")
+async def test_local_model(body: dict[str, Any]) -> dict:
+    return await AS.probe_endpoint(body)
+
+
+@app.get("/api/models/profiles")
+def get_profiles() -> dict:
+    active = C.active_profile()
+    out = []
+    for name, p in C.profiles().items():
+        models = C.profile_models(name)
+        base = C.profile_models(C.PROD)
+        out.append({"name": name, "label": p.get("label") or name, "description": p.get("description") or "",
+                    "problems": C.profile_problems(name),
+                    "changed": sorted(r for r in models if models[r] != base.get(r)),
+                    "models": models})
+    return {"active": active, "profiles": out}
+
+
+@app.put("/api/models/profile")
+def put_profile(body: ProfileIn) -> dict:
+    try:
+        AS.set_model_profile(body.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return get_profiles()
+
+
 # -- monitor ------------------------------------------------------------------------
 
-PROVIDER_ORDER = ["gemini", "anthropic", "deepseek", "openrouter", "openai", "moonshot"]
+PROVIDER_ORDER = ["gemini", "anthropic", "deepseek", "openrouter", "openai", "moonshot", "local"]
 
 
 def provider_of(model: str | None) -> str:
     m = (model or "").removeprefix("mock:").lower()
+    if C.endpoint_of(m):
+        return "local"
     head = m.split("/", 1)[0] if "/" in m else ""
     if head in ("vertex_ai", "google", "gemini"):
         return "gemini"

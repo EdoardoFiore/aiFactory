@@ -17,6 +17,7 @@ export const PROVIDERS: Record<string, ProviderInfo> = {
   openrouter: { id: "openrouter", label: "OpenRouter", color: "#d28e05" },
   openai: { id: "openai", label: "OpenAI", color: "#e24d8b" },
   moonshot: { id: "moonshot", label: "Kimi", color: "#9887ef" },
+  local: { id: "local", label: "Locale", color: "#9fc46a" },
   other: { id: "other", label: "Altro", color: "#7d8b98" },
   // non-LLM services, used in Settings only
   tavily: { id: "tavily", label: "Tavily", color: "#8fb3c9" },
@@ -26,9 +27,18 @@ export const PROVIDERS: Record<string, ProviderInfo> = {
   github: { id: "github", label: "GitHub", color: "#c3ccd4" },
 };
 
+/** Names of the local model servers (from /api/state): their models are shown as "Locale". */
+const LOCAL = new Set<string>(["local"]);
+export function setLocalServers(names: string[] | undefined): void {
+  LOCAL.clear();
+  LOCAL.add("local");
+  for (const n of names || []) LOCAL.add(n);
+}
+
 export function providerOf(model: string | null | undefined): string {
   const m = (model || "").replace(/^mock:/, "").toLowerCase();
   const head = m.includes("/") ? m.split("/")[0] : "";
+  if (head && LOCAL.has(head)) return "local";
   if (head === "vertex_ai" || head === "google" || head === "gemini") return "gemini";
   if (head && PROVIDERS[head]) return head;
   const rules: [string, string][] = [
@@ -116,6 +126,13 @@ function Mark({ id }: { id: string }): ReactNode {
         <g fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
           <circle cx="6.8" cy="6.8" r="4.6" />
           <path d="M10.3 10.3 14.4 14.4" />
+        </g>
+      );
+    case "local":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="2" y="3" width="12" height="8" rx="1.2" />
+          <path d="M5.5 14h5M8 11v3" />
         </g>
       );
     default:

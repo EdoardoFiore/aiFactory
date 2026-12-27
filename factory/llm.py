@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -11,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import mock
 from .budget import BudgetExceeded
-from .config import limits_config, mock_enabled, model_limits, models_config, price_for, role_config, route_model
+from .config import (endpoint_of, limits_config, litellm_target, mock_enabled, model_limits, models_config, price_for,
+                     role_config)
 
 if TYPE_CHECKING:
     from .pipeline import RunContext
@@ -41,6 +43,17 @@ def _semaphore() -> asyncio.Semaphore:
         n = int(limits_config().get("global", {}).get("max_parallel_llm_calls", 6))
         _sem = asyncio.Semaphore(max(1, n))
     return _sem
+
+
+_endpoint_sems: dict[tuple[str, int], asyncio.Semaphore] = {}
+
+
+def _endpoint_semaphore(name: str, n: int) -> asyncio.Semaphore:
+    """Calls in flight per local server: one GPU serves one or two at a time, the rest would time out."""
+    key = (name, max(1, n))
+    if key not in _endpoint_sems:
+        _endpoint_sems[key] = asyncio.Semaphore(key[1])
+    return _endpoint_sems[key]
 
 
 class OutputTruncated(RuntimeError):
@@ -142,6 +155,8 @@ def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None,
 
 
 def _is_anthropic(model: str) -> bool:
+    if endpoint_of(model):  # a local server, whatever the model is called
+        return False
     return model.startswith("anthropic/") or "claude" in model
 
 
@@ -214,7 +229,7 @@ class LLM:
                    model_override: str | None = None, _schema: dict | None = None) -> LLMResult:
         ctx = self.ctx
         models, params, default_max = self.resolve(role, model_override)
-        max_tokens = max_tokens or default_max
+        max_tokens = min(max_tokens or default_max, model_limits(models[0])["output"])
         is_mock = mock_enabled() or bool(ctx.limits.get("mock")) or models[0].startswith("mock/")
         if not is_mock:
             # a model whose context cannot hold the whole prompt is skipped, never fed a cut prompt
@@ -308,12 +323,21 @@ class LLM:
                 if tools:
                     points.append({"location": "message", "index": -1})
                 kwargs["cache_control_injection_points"] = points
+            target, extra = litellm_target(model)
+            ep = endpoint_of(model)
+            timeout = max(900, max_tokens // 25)
+            if ep:  # a local server: its own limits; provider-specific params do not apply
+                kwargs.pop("reasoning_effort", None)
+                timeout = int(ep["timeout_s"])
             try:
-                async with _semaphore():
-                    resp = await litellm.acompletion(
-                        model=route_model(model), messages=sent, max_tokens=max_tokens,
-                        num_retries=2, timeout=max(900, max_tokens // 25), **kwargs,
-                    )
+                # the local server's queue first: waiting for a GPU must not hold a slot cloud calls need
+                async with (_endpoint_semaphore(model.split("/", 1)[0], int(ep["concurrency"])) if ep
+                            else contextlib.nullcontext()):
+                    async with _semaphore():
+                        resp = await litellm.acompletion(
+                            model=target, messages=sent, max_tokens=min(max_tokens, model_limits(model)["output"]),
+                            num_retries=2, timeout=timeout, **extra, **kwargs,
+                        )
             except BudgetExceeded:
                 raise
             except Exception as e:  # provider error → next fallback

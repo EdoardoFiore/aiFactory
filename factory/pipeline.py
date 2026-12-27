@@ -18,8 +18,8 @@ from . import envcheck, repomap, sandbox, workspace
 from . import tools as T
 from .agent import run_agent
 from .budget import BudgetExceeded, RunBudget
-from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, SKILLS_DIR, compact_chars, limits_config, limits_for, load_yaml, mock_enabled, price_for, role_config,
-                     role_models)
+from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, SKILLS_DIR, compact_chars, limits_config, limits_for, load_yaml, mock_enabled,
+                     model_limits, price_for, role_config, role_models)
 from .db import DB
 from .events import EventBus
 from .llm import LLM, parse_json, schema_instruction, validate
@@ -584,14 +584,18 @@ def prompt_budget(step: dict, ctx: "RunContext | None") -> int:
     """The prompt size a step may reach, in characters: the step's `context_tokens`, else its role's, else
     agent_defaults.prompt_budget_tokens in limits.yaml (default 40000 tokens)."""
     tokens = step.get("context_tokens")
-    if not tokens and ctx is not None:
+    room = None
+    if ctx is not None:
         try:
-            tokens = role_config(_role(step, ctx.tctx({})) or "").get("context_tokens")
+            rc = role_config(_role(step, ctx.tctx({})) or "")
+            tokens = tokens or rc.get("context_tokens")
+            # a small context (a local model) caps it: half the context, the rest for the reply and the tools
+            room = model_limits(rc["model"])["context"] // 2
         except Exception:  # noqa: BLE001 - unknown or templated role: the default applies
-            tokens = None
+            pass
     if not tokens:
         tokens = (limits_config().get("agent_defaults") or {}).get("prompt_budget_tokens", 40000)
-    return int(tokens) * CHARS_PER_TOKEN
+    return min(int(tokens), room or int(tokens)) * CHARS_PER_TOKEN
 
 
 def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None) -> str:

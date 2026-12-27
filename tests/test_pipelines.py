@@ -18,13 +18,13 @@ def make_runner():
     return db, bus, Runner(db, bus, SkillRegistry())
 
 
-async def run_pipeline(name, repo, inputs, approve=True, max_usd=50, pid=None):
+async def run_pipeline(name, repo, inputs, approve=True, max_usd=50, pid=None, limits=None):
     db, bus, runner = make_runner()
     if repo is not None and pid is None:
         pid = secrets.token_hex(6)
         db.add_project(pid, "sample", str(repo), {})
     q = bus.subscribe(None)
-    rid = await runner.start(pid, name, inputs, {"max_usd": max_usd, "pause_on_warn": False})
+    rid = await runner.start(pid, name, inputs, {"max_usd": max_usd, "pause_on_warn": False, **(limits or {})})
     while True:
         e = await asyncio.wait_for(q.get(), timeout=120)
         if e["run_id"] != rid:

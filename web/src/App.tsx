@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, usd, type Decision, type FactoryState, type Project, type Run } from "./api";
 import { Bar, Kbd } from "./components/ui";
-import { ProviderIcon } from "./components/Provider";
+import { ProviderIcon, setLocalServers } from "./components/Provider";
 import { GettingStarted, Tour, checklist } from "./components/Tour";
 import { tourSteps } from "./tourSteps";
 import { useInterval, useKeys, useLive } from "./hooks";
@@ -135,7 +135,13 @@ export default function App() {
   }, []);
 
   const refreshState = useCallback(() => {
-    api.state().then(setState).catch(() => setOffline(true));
+    api
+      .state()
+      .then((st) => {
+        setLocalServers(st.local_models);
+        setState(st);
+      })
+      .catch(() => setOffline(true));
   }, []);
   useInterval(refreshState, 5000);
   useInterval(refreshRuns, 15000);
@@ -272,6 +278,11 @@ export default function App() {
           </span>
         )}
         {state?.mock && <span className="topbar__item tag tag--mock" title={state.mock_forced ? "forzato da FACTORY_MOCK" : "modificabile in Impostazioni → Generale"}>mock</span>}
+        {state?.model_profile && state.model_profile !== "prod" && (
+          <span className="topbar__item tag" title="profilo modelli attivo: si cambia in Modelli">
+            modelli: {state.model_profile}
+          </span>
+        )}
         {state && !state.docker && <span className="topbar__item tag tag--warn">no docker</span>}
         {state && !state.node && <span className="topbar__item tag tag--warn">no node</span>}
         {offline && <span className="topbar__item tag tag--bad">API offline</span>}

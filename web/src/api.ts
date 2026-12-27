@@ -347,6 +347,8 @@ export interface FactoryState {
   active_jobs: number;
   mock: boolean;
   keys: Record<string, boolean>;
+  model_profile?: string;
+  local_models?: string[];
   docker: boolean;
   node: boolean;
   skills: number;
@@ -354,6 +356,38 @@ export interface FactoryState {
   mock_forced: boolean;
   spark: number[];
   messaging: { telegram: boolean; discord: boolean };
+}
+
+export interface LocalModel {
+  name: string;
+  kind: string;
+  base_url: string;
+  model: string;
+  context: number;
+  output: number;
+  concurrency: number;
+  timeout_s: number;
+}
+
+export interface LocalModels {
+  items: LocalModel[];
+  kinds: string[];
+  defaults: Partial<LocalModel>;
+  key_set: boolean;
+}
+
+export interface Profile {
+  name: string;
+  label: string;
+  description: string;
+  problems: string[];
+  changed: string[];
+  models: Record<string, string>;
+}
+
+export interface Profiles {
+  active: string;
+  profiles: Profile[];
 }
 
 export interface KeyStatus {
@@ -694,6 +728,12 @@ export const api = {
   oauthForget: (id: string) => req<Json>("POST", `/api/connections/${id}/oauth/forget`),
   runHttp: (id: string) => req<HttpCall[]>("GET", `/api/runs/${id}/http`),
   httpCall: (callId: number) => req<Json>("GET", `/api/http/${callId}`),
+  localModels: () => req<LocalModels>("GET", "/api/models/local"),
+  saveLocalModels: (items: LocalModel[]) => req<LocalModels>("PUT", "/api/models/local", { items }),
+  testLocalModel: (e: Partial<LocalModel>) =>
+    req<{ ok: boolean; message: string; models: string[] }>("POST", "/api/models/local/test", e),
+  profiles: () => req<Profiles>("GET", "/api/models/profiles"),
+  setProfile: (name: string) => req<Profiles>("PUT", "/api/models/profile", { name }),
   saveRole: (role: string, model: string, fallback: string[]) =>
     req<{ yaml: string; data: Json }>("PUT", `/api/config/models/roles/${role}`, { model, fallback }),
 };

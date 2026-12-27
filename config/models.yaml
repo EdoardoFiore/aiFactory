@@ -162,6 +162,32 @@ roles:
     params: {reasoning_effort: high}
     max_tokens: 32000
 
+# Model profiles: the roles above are the `prod` profile. A profile replaces the model of the roles it covers
+# (`roles` per role, else `default` for all; never those in `keep`) and drops their fallback, light and
+# escalate models unless it lists its own, so a local profile never falls back to a paid provider. A model
+# that is the name of a local server (panel: Modelli → Modelli locali, e.g. Unsloth Studio, llama.cpp,
+# vLLM, LM Studio, Ollama) means that server's default model; "<server>/<model>" names another one.
+# The active profile is chosen in the panel; a run can take its own (run limit `model_profile`).
+profiles:
+  local:
+    label: Tutto locale
+    description: >-
+      Ogni ruolo sul modello del server locale «local»: costo zero, lento; per demo e dati di prova.
+      La ricerca web lato server (web_helper) richiede Anthropic e resta spenta.
+    default: local
+  hybrid:
+    label: Ibrido
+    description: >-
+      Chi scrive codice, riassume e fa controlli piccoli usa il server locale «local»; piano, revisioni
+      e approvazione restano sui modelli di produzione (a pagamento).
+    roles:
+      builder: local
+      summarizer: local
+      reviewer_style: local
+      scenario_judge: local
+      quick_reviewer: local
+      digest: local
+
 # A reply a model could not make valid in two tries (e.g. JSON not matching the step's schema) goes ONCE
 # to the stronger model listed here, with the task, the broken reply and the error, only to fix it. If that
 # fails too the step fails: nothing is retried further. A model not listed is never escalated.

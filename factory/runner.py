@@ -32,7 +32,7 @@ def new_run_id() -> str:
 
 
 RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches",
-                  "max_http_calls", "output_style", "approval_policy")
+                  "max_http_calls", "output_style", "approval_policy", "model_profile")
 APPROVAL_POLICIES = ("ask", "internal")  # internal: human steps marked `scope: internal` approve themselves
 
 
@@ -200,6 +200,15 @@ class Runner:
         limits = limits_for(pipeline_name, {**(pipeline.get("limits") or {}), **overrides})
         if simulate:
             limits["mock"] = True  # this run only: no provider calls, simulated cost
+        # the run keeps the model profile it started with (a resume too), whatever the panel switches to later
+        from .config import active_profile, profile_problems, profiles
+        prof = str(limits.get("model_profile") or active_profile())
+        if prof not in profiles():
+            raise ValueError(f"profilo modelli sconosciuto: {prof}")
+        problems = [] if (simulate or mock_enabled()) else profile_problems(prof)
+        if problems:
+            raise ValueError("profilo modelli «" + prof + "»: " + "; ".join(problems))
+        limits["model_profile"] = prof
         if resume_from:
             limits["resume_from"] = resume_from
         if not (simulate or mock_enabled()):
@@ -256,6 +265,8 @@ class Runner:
 
     async def _execute(self, rid: str, project: dict | None, pipeline: dict, inputs: dict, limits: dict) -> None:
         from . import related
+        from .config import RUN_PROFILE
+        RUN_PROFILE.set(limits.get("model_profile"))  # this task's context only: other runs keep theirs
         run_dir = DATA_DIR / "runs" / rid
         run_dir.mkdir(parents=True, exist_ok=True)
         kdir = self.knowledge_dir(project)
