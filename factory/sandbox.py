@@ -172,6 +172,12 @@ PREP_WRAPPER = (f'set -e; {TOOLS}rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /
                 f'cd /; rm -rf {PREP_SRC}; exit $rc')
 
 
+def prep_tag(cwd: Path, cfg: dict[str, Any]) -> str:
+    """The image commands of this repository state run in: the prepared one, or the base image (no install)."""
+    install = (cfg.get("install") or "").strip()
+    return f"aifactory-prep:{_dep_digest(cwd, cfg['image'], install)}" if install else cfg["image"]
+
+
 async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str], None] | None = None,
                          announce_ready: bool = True) -> tuple[str, str | None]:
     """The project's image with its dependencies installed.
@@ -182,7 +188,7 @@ async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str]
     image, install = cfg["image"], (cfg.get("install") or "").strip()
     if not install:
         return image, None
-    tag = f"aifactory-prep:{_dep_digest(cwd, image, install)}"
+    tag = prep_tag(cwd, cfg)
     procs.touch_image(tag)  # before any await: the janitor must not remove it from under us
     lock = _PREP_LOCKS.setdefault(tag, asyncio.Lock())
     async with lock:
@@ -364,6 +370,8 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
 class Session:
     """One sandbox container kept running for a whole agent step, so each command starts at once
     (`docker exec`) instead of creating a container. Same image, mounts, limits and network as `run`.
+    Before each command the dependency files are hashed again: when a command changed them, the container is
+    replaced by one from the new prepared image.
     Registered in procs.CONTAINERS, removed by `close` (and by the janitor if the server dies).
     Falls back to `run` for anything but docker mode."""
 
@@ -372,6 +380,7 @@ class Session:
         self.name: str | None = None
         self.image: str | None = None
         self.egress: list[str] = []  # the allowlist whose proxy this session holds
+        self._failed: dict[str, str] = {}  # prepared-image tags whose install failed in this session
         self._lock = asyncio.Lock()
 
     async def _start(self, on_line: Callable[[str], None] | None) -> str | None:
@@ -415,6 +424,22 @@ class Session:
         if self.cfg.get("mode", "docker") != "docker" or not self.cfg.get("image") or not docker_available():
             return await run(cmd, self.cwd, self.cfg, timeout, max_output, on_line)
         async with self._lock:
+            tag = prep_tag(self.cwd, self.cfg) if self.name and (self.cfg.get("install") or "").strip() else self.image
+            if tag != self.image and tag in self._failed:  # same broken dependency files: not installed again
+                return {"code": 1, "timed_out": False, "output": self._failed[tag]}
+            if tag != self.image:
+                # a command changed the dependency files (the agent added a package): the running container
+                # has the old ones. Prepare the new image first; only when it is ready replace the container,
+                # so a dependency that does not install is an error the agent can fix, not a dead sandbox.
+                if on_line:
+                    on_line("file delle dipendenze cambiati: preparo una nuova immagine")
+                _, err = await prepared_image(self.cwd, self.cfg, on_line, announce_ready=False)
+                if err:
+                    self._failed[tag] = ("the dependency files changed and the new dependencies did not install "
+                                         "(the command was not run; fix the dependency files and "
+                                         "run a command again):\n" + _tail(err, 6000))
+                    return {"code": 1, "timed_out": False, "output": self._failed[tag]}
+                await self.close()
             if not self.name:
                 err = await self._start(on_line)
                 if err:

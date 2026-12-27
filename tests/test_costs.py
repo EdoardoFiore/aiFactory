@@ -68,3 +68,56 @@ def test_compaction_counts_tool_call_arguments_and_tool_definitions():
     assert A._compact(small, 40_000) == small
     assert len(A._compact(small, 40_000, overhead=20_000)) == 2  # tool definitions are sent every time too
     assert A._size({"role": "assistant", "content": "", "thinking_blocks": [{"thinking": "t" * 50}]}) == 50
+
+
+async def test_warm_session_replaces_its_container_when_the_dependencies_change(tmp_path, monkeypatch):
+    from factory import sandbox
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    cfg = {"mode": "docker", "image": "python:3.12-slim", "install": "pip install -r requirements.txt"}
+    started, built, execs = [], [], []
+    broken = {"on": False}
+
+    async def prepared(cwd, c, on_line=None, announce_ready=True):
+        tag = sandbox.prep_tag(cwd, c)
+        if broken["on"]:
+            return c["image"], "install command failed (exit 1):\nNo matching distribution for nosuchpkg"
+        built.append(tag)
+        return tag, None
+
+    async def start(self, on_line):
+        image, _ = await prepared(self.cwd, self.cfg)
+        self.name, self.image = f"c{len(started)}", image
+        started.append(image)
+
+    async def close(self):
+        self.name = self.image = None
+
+    class Proc:
+        returncode = 0
+
+    async def spawn(*args, **kw):
+        execs.append(args[args.index("exec") + 3])  # the container the command ran in
+        return Proc()
+
+    async def stream(proc, timeout, on_line, name):
+        return b"ok", False
+
+    monkeypatch.setattr(sandbox, "docker_available", lambda: True)
+    monkeypatch.setattr(sandbox, "prepared_image", prepared)
+    monkeypatch.setattr(sandbox.Session, "_start", start)
+    monkeypatch.setattr(sandbox.Session, "close", close)
+    monkeypatch.setattr(sandbox.procs, "spawn", spawn)
+    monkeypatch.setattr(sandbox, "_stream", stream)
+    s = sandbox.Session(tmp_path, cfg)
+    assert (await s.run("pytest"))["code"] == 0
+    assert (await s.run("pytest"))["code"] == 0
+    assert len(started) == 1 and execs == ["c0", "c0"]  # same files: the same container
+    (tmp_path / "requirements.txt").write_text("flask\nrequests\n")  # the agent adds a dependency
+    assert (await s.run("pytest"))["code"] == 0
+    assert len(started) == 2 and started[0] != started[1] and execs[-1] == "c1"
+    (tmp_path / "requirements.txt").write_text("flask\nrequests\nnosuchpkg\n")
+    broken["on"] = True
+    for _ in range(2):  # a dependency that does not install: a command error, asked once, container kept
+        r = await s.run("pytest")
+        assert r["code"] == 1 and "nosuchpkg" in r["output"] and "env_error" not in r
+    assert len(started) == 2 and s.name == "c1" and execs[-1] == "c1"
