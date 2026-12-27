@@ -35,7 +35,7 @@ budgeted, resumable.
   | `verify` | are the delivery's claims true at the delivered commit? another provider (factory only) | `outcome_verifier` |
   | `research`, `security-audit`, `onboarding` | the larger pipelines, also callable as tasks | their roles |
 
-  Models (Produzione): the elephant on Sonnet; goldfish that write, read or look on Haiku; the strong checks
+  Models (Produzione): the elephant and the security reviewer on Sonnet; goldfish that write, read or look on Haiku; the strong checks
   (plan critic, second reviewer, verifier) on another provider (DeepSeek, then Gemini).
 
   Builders of independent slices run in parallel; the factory merges each finished branch into the

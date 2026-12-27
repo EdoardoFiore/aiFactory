@@ -5,7 +5,7 @@ task:
   when: When a slice touches authentication, permissions, personal or health data, payments or uploads; before delivery of such work. For a full audit of a whole project use security-audit.
   returns: findings confirmed by the second check, with the attack path and the fix (Markdown report)
   writes: false
-  cost: "0.05-0.50 $"
+  cost: "0.15-1 $"
 description: >
   Un revisore di sicurezza segue il flusso indicato come farebbe un attaccante; un secondo controllo di un
   altro provider conferma o scarta ogni rilievo.

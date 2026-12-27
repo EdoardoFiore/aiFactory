@@ -177,8 +177,9 @@ roles:
   goldfish_reviewer:    # fresh-eyes review on Claude (task review); cross_reviewer is the strong second
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: high}
-  goldfish_security:    # security review of a diff, a function or a flow (tasks review, security); cross_reviewer seconds it
-    model: anthropic/claude-haiku-5-5
+  goldfish_security:    # security review of a diff, a function or a flow (tasks review, security): important, so
+    model: anthropic/claude-sonnet-5-6   # Sonnet (not Opus: the task's cap holds it); cross_reviewer seconds it
+    fallback: [anthropic/claude-haiku-5-5]
     params: {reasoning_effort: high}
   cross_reviewer:       # the second reviewer, another provider (tasks review and security)
     model: deepseek/deepseek-v4-pro
