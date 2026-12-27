@@ -381,6 +381,11 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
 - **Context below price tiers.** An agent's conversation is condensed past `context_soft_limit_chars`
   (250000) or, for a model whose price rises past a prompt size, at 80% of that size (Haiku 5.5: 5x past
   100K tokens, so 200000 characters). The count includes tool-call arguments and tool definitions.
+- **Ranked repository map.** Without an onboarding the planner and reviewers get a symbol map instead of
+  PROJECT.md. It is ranked like Aider's repo map: files point to the files whose symbols they use, and
+  PageRank, biased towards the identifiers and file names of the request (`feature`) or the changed
+  files (`code-review`), puts the relevant files first, so the 15000-character cut drops the least
+  relevant ones instead of the last files in path order.
 - Summaries and small checks stay on Haiku 5.5: at $0.10/$0.50 it costs less than DeepSeek Flash.
 - `feature`: the plan critique (`plan_critic`) moved from Gemini 3.1 Pro to Sonnet (medium effort): on a
   Next.js site Gemini asserted a wrong build path, which the planner had to reject. Applying the critique

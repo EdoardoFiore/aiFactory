@@ -196,14 +196,101 @@ def _modules(files: list[tuple[str, int]], max_files: int = 40, max_modules: int
     return mods
 
 
-def build(root: Path, symbol_budget: int = 30000) -> dict[str, Any]:
+IDENT_RX = re.compile(r"[A-Za-z_$][\w$]{2,}")
+WIDE_NAME = 20  # a name defined in more files than this (main, setUp, init) links nothing
+
+
+def _weight(name: str, definers: int, mentioned: bool) -> float:
+    """How much a reference to `name` says about the file that defines it (after Aider's repo map):
+    names from the request count most, long specific names more than short ones, private and widely
+    defined names little."""
+    w = 10.0 if mentioned else 1.0
+    if len(name) >= 8 and ("_" in name or re.search(r"[a-z][A-Z]", name)):
+        w *= 10
+    if name.startswith("_"):
+        w *= 0.1
+    if definers > 5:
+        w *= 0.1
+    return w
+
+
+def rank(defs: dict[str, list[str]], refs: dict[str, Counter], query: str = "",
+         focus: list[str] | tuple[str, ...] = ()) -> tuple[list[str], dict[tuple[str, str], float]]:
+    """Files ordered by importance, and the rank of each (file, symbol) definition.
+
+    The idea of Aider's repo map (Apache-2.0; no code taken): a graph with an edge from each file to the
+    files whose symbols it uses, weighted by how often and how specific the names are, ranked with
+    PageRank personalised towards the files and identifiers the request names. Without a request the
+    most used files come first; without references either, the order is the path order."""
+    files = sorted(defs.keys() | refs.keys())
+    if not files:
+        return [], {}
+    definers: dict[str, set[str]] = defaultdict(set)
+    for f, names in defs.items():
+        for n in names:
+            definers[n].add(f)
+    words = {w.lower() for w in IDENT_RX.findall(query or "")}
+    mentioned = {n for n in definers if n.lower() in words}
+    pers: dict[str, float] = defaultdict(float)
+    for f in focus:
+        if f in defs or f in refs:
+            pers[f] += 1.0
+    for f in files:  # a file the request names by its stem (e.g. "billing" → src/billing.py)
+        stem = Path(f).stem.lower()
+        if len(stem) >= 4 and stem in words:
+            pers[f] += 1.0
+    for n in mentioned:
+        for f in definers[n]:
+            pers[f] += 1.0
+    edges: dict[str, dict[tuple[str, str], float]] = defaultdict(dict)
+    for src, counts in refs.items():
+        boost = 50.0 if src in focus else 1.0
+        for n, k in counts.items():
+            owners = definers.get(n)
+            if not owners or len(owners) > WIDE_NAME:
+                continue
+            w = boost * _weight(n, len(owners), n in mentioned) * k ** 0.5
+            for dst in owners:
+                if dst != src:
+                    edges[src][(dst, n)] = edges[src].get((dst, n), 0.0) + w
+    total = sum(pers.values())
+    base = {f: (pers.get(f, 0.0) / total if total else 1.0 / len(files)) for f in files}
+    out_w = {src: sum(e.values()) for src, e in edges.items()}
+    pr = dict(base)
+    for _ in range(40):  # power iteration, damping 0.85; a file with no references returns its rank to base
+        nxt = {f: 0.0 for f in files}
+        dangling = sum(pr[f] for f in files if not out_w.get(f))
+        for src, e in edges.items():
+            share = pr[src] / out_w[src]
+            for (dst, _n), w in e.items():
+                nxt[dst] += 0.85 * share * w
+        delta = 0.0
+        for f in files:
+            v = nxt[f] + (0.15 + 0.85 * dangling) * base[f]
+            delta += abs(v - pr[f])
+            nxt[f] = v
+        pr = nxt
+        if delta < 1e-9:
+            break
+    sym: dict[tuple[str, str], float] = defaultdict(float)
+    for src, e in edges.items():  # each file passes its rank on to the definitions it uses
+        for key, w in e.items():
+            sym[key] += pr[src] * w / out_w[src]
+    order = sorted(files, key=lambda f: (-round(pr[f], 12), f))
+    return order, dict(sym)
+
+
+def build(root: Path, symbol_budget: int = 30000, query: str = "",
+          focus: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+    """The map. `query` (the request) and `focus` (files a change touches) put the files that matter for
+    them first in the symbol map, so a budget cut drops the least relevant ones."""
     files = tracked_files(root)
     fileset = set(files)
     sized: list[tuple[str, int]] = []
     lang = Counter()
     lines_total = 0
-    symbol_lines: list[str] = []
-    used = 0
+    defs: dict[str, list[str]] = {}
+    refs: dict[str, Counter] = {}
     for f in files:
         p = root / f
         try:
@@ -222,12 +309,29 @@ def build(root: Path, symbol_budget: int = 30000) -> dict[str, Any]:
                 continue
             lines_total += text.count("\n")
             rx = SYMBOL_RX.get(language or "")
-            if rx and used < symbol_budget:
-                names = list(dict.fromkeys(rx.findall(text)))[:25]
+            if rx:
+                names = list(dict.fromkeys(rx.findall(text)))
                 if names:
-                    entry = f"{f}: {', '.join(names)}"
-                    symbol_lines.append(entry)
-                    used += len(entry)
+                    defs[f] = names
+                refs[f] = Counter(IDENT_RX.findall(text))
+    all_defs = {n for names in defs.values() for n in names}
+    refs = {f: Counter({n: k for n, k in c.items() if n in all_defs}) for f, c in refs.items()}
+    order, sym = rank(defs, refs, query, [f for f in focus if f in fileset])
+    symbol_lines: list[str] = []
+    used = 0
+    cut = False
+    for f in order:
+        names = defs.get(f)
+        if not names:
+            continue
+        pos = {n: i for i, n in enumerate(names)}
+        names = sorted(names, key=lambda n: (-sym.get((f, n), 0.0), pos[n]))[:25]
+        entry = f"{f}: {', '.join(names)}"
+        if used + len(entry) > symbol_budget:
+            cut = True
+            break
+        symbol_lines.append(entry)
+        used += len(entry) + 1
     manifests = [m for m in MANIFESTS if m in fileset]
     top = Counter(Path(f).parts[0] if len(Path(f).parts) > 1 else "(root)" for f in files)
     return {
@@ -237,7 +341,8 @@ def build(root: Path, symbol_budget: int = 30000) -> dict[str, Any]:
         "manifests": manifests,
         "top_dirs": dict(top.most_common(40)),
         "commands": detect_commands(root, fileset),
-        "symbols": "\n".join(symbol_lines) + ("\n… [symbol map truncated]" if used >= symbol_budget else ""),
+        "symbols": "\n".join(symbol_lines) + ("\n… [symbol map truncated: least relevant files left out]"
+                                              if cut else ""),
         "modules": _modules(sized),
         "tree": "\n".join(files[:400]) + (f"\n… {len(files) - 400} more files" if len(files) > 400 else ""),
     }

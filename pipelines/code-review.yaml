@@ -19,13 +19,14 @@ inputs:
   - {name: web, type: bool, default: true, label: "Ricerca web per advisory e CVE (solo ricerca, niente pagine)"}
 
 steps:
-  - id: repomap
-    type: builtin
-    fn: repo_map
   - id: diff
     type: builtin
     fn: diff
     args: {base: "{{ inputs.base }}"}
+  - id: repomap
+    type: builtin
+    fn: repo_map
+    args: {query: "{{ inputs.focus or '' }}", files: "=a.diff.stats.files or []"}  # changed files rank first
   - id: gates
     name: Gate deterministici
     type: builtin

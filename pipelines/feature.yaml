@@ -34,6 +34,7 @@ steps:
   - id: repomap
     type: builtin
     fn: repo_map
+    args: {query: "{{ inputs.request }}"}   # files and symbols the request names rank first
 
   # Same run, nested pipeline: for each external system without an integration guide (or always,
   # if asked), explore it with real read calls and save guide + recorded responses to the knowledge.

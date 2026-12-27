@@ -1154,7 +1154,11 @@ class Engine:
     async def b_repo_map(self, args: dict, sid: str) -> Any:
         if not self.ctx.ws:
             return {}
-        return await asyncio.to_thread(repomap.build, self.ctx.ws)
+        files = args.get("files") or []
+        files = [str(f.get("path") if isinstance(f, dict) else f) for f in
+                 (files if isinstance(files, list) else [files]) if f]  # paths, or diff stats entries
+        return await asyncio.to_thread(repomap.build, self.ctx.ws, query=str(args.get("query") or ""),
+                                       focus=files)
 
     async def b_read_gaps(self, args: dict, sid: str) -> Any:
         """Key files a module analyst did not read (enough of): the files it named as key, executables and,
