@@ -1,0 +1,6 @@
+{
+  "name": "aifactory",
+  "version": "1.0.0",
+  "description": "aiFactory's workflows for the overseer: new product from an idea, feature on an existing project, fresh-context review, demo and visual check, delivery.",
+  "author": {"name": "aiFactory"}
+}

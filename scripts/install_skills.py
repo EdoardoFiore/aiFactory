@@ -42,12 +42,29 @@ def install(entry: dict, force: bool) -> None:
         run("git", "checkout", "-q", "FETCH_HEAD", cwd=t)
         src = (t / sub).resolve()
         templates = entry.get("kind") == "templates"
-        if not templates and not (src / "SKILL.md").exists():
+        plugin = entry.get("kind") == "plugin"
+        if plugin and not (src / ".claude-plugin" / "plugin.json").exists():
+            raise SystemExit(f"{name}: no .claude-plugin/plugin.json at {sub}")
+        if not templates and not plugin and not (src / "SKILL.md").exists():
             raise SystemExit(f"{name}: no SKILL.md at {sub}")
         if dest.exists():
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if templates:  # only the listed files: data for prompts, not a skill
+        if plugin:  # a Claude Code plugin for the overseer: skills, agents and their resources, never its hooks
+            shutil.copytree(src, dest, symlinks=False,
+                            ignore=shutil.ignore_patterns(".git", *entry.get("exclude", [])))
+            manifest = dest / ".claude-plugin" / "plugin.json"
+            meta = json.loads(manifest.read_text())
+            for k in ("hooks", "mcpServers", "lspServers", "userConfig", "types", "commands"):
+                meta.pop(k, None)  # hooks and servers would run third-party code on the host
+            manifest.write_text(json.dumps(meta, indent=2))
+            for d in ("hooks", "commands"):
+                shutil.rmtree(dest / d, ignore_errors=True)
+            for f in (dest / ".mcp.json", dest / "hooks.json"):
+                f.unlink(missing_ok=True)
+            for skill in entry.get("drop_skills", []):
+                shutil.rmtree(dest / "skills" / skill, ignore_errors=True)
+        elif templates:  # only the listed files: data for prompts, not a skill
             dest.mkdir()
             for f in entry.get("files") or []:
                 if "/" in f or ".." in f or not (src / f).is_file():

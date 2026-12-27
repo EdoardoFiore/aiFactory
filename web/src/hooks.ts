@@ -15,8 +15,11 @@ function ensureStream() {
   source = new EventSource(eventsUrl(null, lastId));
   source.onmessage = (m) => {
     const e = JSON.parse(m.data) as FactoryEvent;
-    if (e.id <= lastId) return;
-    lastId = e.id;
+    if (e.id) {
+      // id 0: a live-only notice (state changed, fetch it), never replayed
+      if (e.id <= lastId) return;
+      lastId = e.id;
+    }
     pending.push(e);
     if (flushTimer === undefined) {
       flushTimer = window.setTimeout(() => {

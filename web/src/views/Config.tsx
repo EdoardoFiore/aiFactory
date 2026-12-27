@@ -1398,34 +1398,59 @@ export function SkillsView() {
   }, []);
   const s = skills[sel];
   const usedBy = (n: string) => pipes.filter((p) => (p.skills || []).includes(n)).map((p) => p.title);
+  const where = (x: Skill) =>
+    x.plugin
+      ? x.user_only
+        ? "Sovrintendente, solo se lo chiedi (/" + x.name + ")"
+        : "Sovrintendente"
+      : usedBy(x.name).length
+        ? `usata da ${usedBy(x.name).join(", ")}`
+        : "non usata dalle pipeline";
+  const groups = [
+    ["Sovrintendente: flussi di lavoro e plugin", skills.filter((x) => x.plugin)],
+    ["Pipeline", skills.filter((x) => !x.plugin)],
+  ] as const;
   return (
     <div className="grid-two">
       <Pane title="Skill" className="area-left" focused>
         {skills.length === 0 && <Empty>Nessuna skill. Esegui python scripts/install_skills.py</Empty>}
-        <ul className="list">
-          {skills.map((x, i) => (
-            <li key={x.name} className={`row ${i === sel ? "row--sel" : ""}`} onClick={() => setSel(i)}>
-              <span className="row__main">
-                <span className="row__title">{x.name}</span>
-                <span className="row__sub">
-                  {usedBy(x.name).length ? `usata da ${usedBy(x.name).join(", ")}` : "non usata dalle pipeline"} · {x.source}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
+        {groups.map(([label, xs]) =>
+          xs.length ? (
+            <div key={label}>
+              <div className="section-title">{label}</div>
+              <ul className="list">
+                {xs.map((x) => {
+                  const i = skills.indexOf(x);
+                  return (
+                    <li key={x.name} className={`row ${i === sel ? "row--sel" : ""}`} onClick={() => setSel(i)}>
+                      <span className="row__main">
+                        <span className="row__title">{x.name}</span>
+                        <span className="row__sub">
+                          {where(x)} · {x.source}
+                        </span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null,
+        )}
       </Pane>
       <Pane title={s ? s.name : "—"} className="area-right">
         {s && (
           <div className="output">
             <p className="lead">{s.description}</p>
             <p className="dim small">
-              Una skill è un pacchetto di istruzioni (SKILL.md) e di script che i passi delle pipeline caricano quando servono: non si
-              avvia da sola. Per usarla avvia una pipeline che la usa.
+              {s.plugin
+                ? s.user_only
+                  ? `Fa parte del plugin ${s.plugin}. Il Sovrintendente la usa solo se glielo chiedi: scrivi /${s.name} nella chat.`
+                  : `Fa parte del plugin ${s.plugin}: il Sovrintendente la carica da solo quando il lavoro lo richiede, o se gliela nomini in chat.`
+                : "Una skill è un pacchetto di istruzioni (SKILL.md) e di script che i passi delle pipeline caricano quando servono: non si avvia da sola. Per usarla avvia una pipeline che la usa."}
             </p>
             <dl className="kv">
               <dt>usata da</dt>
-              <dd>{usedBy(s.name).join(", ") || "nessuna pipeline"}</dd>
+              <dd>{s.plugin ? where(s) : usedBy(s.name).join(", ") || "nessuna pipeline"}</dd>
               <dt>origine</dt>
               <dd>{s.source}</dd>
               <dt>cartella</dt>

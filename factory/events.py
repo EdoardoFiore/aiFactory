@@ -38,6 +38,17 @@ class EventBus:
                     pass
         return ev
 
+    def notify(self, run_id: str, kind: str, **data: Any) -> None:
+        """A live-only event (not stored: the state it announces is), for the subscribers of run_id and of
+        every run."""
+        ev = {"id": 0, "run_id": run_id, "ts": time.time(), "kind": kind, "step_id": None, "data": data}
+        for rid, q in list(self._subs):
+            if rid is None or rid == run_id:
+                try:
+                    q.put_nowait(ev)
+                except asyncio.QueueFull:
+                    pass
+
     def subscribe(self, run_id: str | None) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=5000)
         self._subs.append((run_id, q))

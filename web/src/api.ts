@@ -167,6 +167,70 @@ export interface HttpCall {
   ts: number;
 }
 
+export interface OvQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  recommended: string;
+  multiple: boolean;
+  why: string;
+}
+
+export interface OvItem {
+  id: number;
+  kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy";
+  ts: number;
+  text?: string;
+  queued?: boolean;
+  tool?: string;
+  target?: string;
+  sub?: boolean;
+  intro?: string;
+  questions?: OvQuestion[];
+  answered?: boolean;
+  answers?: Json;
+  delegated?: boolean;
+  url?: string;
+  file?: string;
+  path?: string;
+  width?: number;
+  summary?: string;
+  checks?: string[];
+  open_points?: string[];
+  branch?: string;
+  demo?: string;
+  spent?: number;
+  name?: string;
+  created?: boolean;
+  mode?: string;
+  note?: string;
+  detail?: string;
+}
+
+export interface OvConv {
+  id: string;
+  title: string;
+  status: "idle" | "working" | "waiting_user" | "interrupted" | "error";
+  busy?: boolean;
+  autonomy: "guided" | "delegated";
+  max_usd: number;
+  spent: number;
+  turns: number;
+  project_id: string | null;
+  workspace: string | null;
+  branch: string | null;
+  demo: { url: string; port: number; command: string; path: string } | null;
+  todos: { content: string; status: string }[];
+  items: OvItem[];
+  queue: string[];
+  seq: number;
+  updated_at: number;
+  created_at: number;
+  partial?: boolean;
+}
+
+export type OvSummary = Pick<OvConv, "id" | "title" | "status" | "updated_at" | "created_at" | "spent" | "max_usd" | "project_id" | "autonomy">;
+
 export interface AsstItem {
   id: string;
   type: "user" | "assistant" | "tool" | "question" | "proposal" | "error" | "plan";
@@ -517,6 +581,8 @@ export interface Skill {
   source: string;
   files: string[];
   chars: number;
+  plugin: string;
+  user_only: boolean;
 }
 
 const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("factoryToken") || "";
@@ -643,6 +709,17 @@ export interface Plan {
 }
 
 export const api = {
+  ovList: () => req<OvSummary[]>("GET", "/api/ov"),
+  ovNew: (text: string, max_usd?: number) => req<OvConv>("POST", "/api/ov", { text, max_usd }),
+  ovGet: (id: string, after = 0) => req<OvConv>("GET", `/api/ov/${id}?after=${after}`),
+  ovSend: (id: string, text: string) => req<OvConv>("POST", `/api/ov/${id}/message`, { text }),
+  ovAnswer: (id: string, card: number, answers: Json, delegate: boolean, note: string) =>
+    req<OvConv>("POST", `/api/ov/${id}/answer`, { card, answers, delegate, note }),
+  ovStop: (id: string) => req<OvConv>("POST", `/api/ov/${id}/stop`),
+  ovSettings: (id: string, body: { title?: string; autonomy?: string; max_usd?: number }) => req<OvConv>("PUT", `/api/ov/${id}/settings`, body),
+  ovDemoRestart: (id: string) => req<OvConv>("POST", `/api/ov/${id}/demo/restart`),
+  ovDelete: (id: string) => req<Json>("DELETE", `/api/ov/${id}`),
+  ovShot: (id: string, name: string) => `/api/ov/${id}/shots/${name}${token ? `?token=${encodeURIComponent(token)}` : ""}`,
   plans: () => req<Plan[]>("GET", "/api/plans"),
   plan: (id: string) => req<Plan>("GET", `/api/plans/${id}`),
   planControl: (id: string, action: "pause" | "resume" | "stop") => req<Plan>("POST", `/api/plans/${id}/control`, { action }),

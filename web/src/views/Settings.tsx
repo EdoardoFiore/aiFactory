@@ -14,7 +14,7 @@ const SECTIONS = [
   { id: "messaging", label: "Messaggistica", sub: "Telegram, Discord" },
   { id: "models", label: "Modelli", sub: "template, server locali" },
   { id: "limits", label: "Limiti", sub: "spesa, durata, sandbox" },
-  { id: "skills", label: "Skill", sub: "istruzioni riusate dalle pipeline" },
+  { id: "skills", label: "Skill", sub: "flussi del Sovrintendente e istruzioni delle pipeline" },
   { id: "general", label: "Generale", sub: "mock, URL, server" },
   { id: "maintenance", label: "Manutenzione", sub: "container, copie di lavoro, immagini" },
 ] as const;

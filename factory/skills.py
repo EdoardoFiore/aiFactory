@@ -1,6 +1,7 @@
 """Agent Skills (SKILL.md folders): discovery and prompt injection for agents of any provider."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ class Skill:
     source: str  # local | vendor
     body: str
     meta: dict[str, Any]
+    plugin: str = ""  # the Claude Code plugin it belongs to (loaded by the overseer), "" for a plain skill
 
     def files(self, limit: int = 80) -> list[str]:
         out = []
@@ -32,7 +34,8 @@ class Skill:
 
     def as_dict(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "dir": str(self.dir),
-                "source": self.source, "files": self.files(), "chars": len(self.body)}
+                "source": self.source, "files": self.files(), "chars": len(self.body), "plugin": self.plugin,
+                "user_only": bool(self.meta.get("disable-model-invocation"))}
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
@@ -61,6 +64,19 @@ class SkillRegistry:
             name = str(meta.get("name") or path.parent.name)
             self.skills[name] = Skill(name, str(meta.get("description", "")).strip(), path.parent.resolve(),
                                       source, body, meta)
+        # Claude Code plugins (the overseer's workflows, vendored plugins): their skills are named plugin:skill
+        for manifest in [*self.root.glob("*/.claude-plugin/plugin.json"), *self.root.glob("vendor/*/.claude-plugin/plugin.json")]:
+            pdir = manifest.parent.parent
+            try:
+                plugin = str(json.loads(manifest.read_text(encoding="utf-8")).get("name") or pdir.name)
+            except ValueError:
+                continue
+            source = "vendor" if pdir.parent.name == "vendor" else "local"
+            for path in sorted(pdir.glob("skills/*/SKILL.md")):
+                meta, body = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+                name = f"{plugin}:{meta.get('name') or path.parent.name}"
+                self.skills[name] = Skill(name, str(meta.get("description", "")).strip(), path.parent.resolve(),
+                                          source, body, meta, plugin)
 
     def get(self, name: str) -> Skill | None:
         return self.skills.get(name)

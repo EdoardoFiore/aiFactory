@@ -84,6 +84,8 @@ async def lifespan(app: FastAPI):
     S.messenger.attach_assistant(S.assistant)
     await S.messenger.start()
     S.plans.start()
+    from .overseer import Overseer
+    S.overseer = Overseer(S.db, S.bus)
     from . import janitor, procs
     S.janitor_report = None
 
@@ -488,6 +490,108 @@ def pipelines() -> list[dict]:
 def pipeline_source(name: str) -> str:
     load_pipeline(name)
     return (C.PIPELINES_DIR / f"{name}.yaml").read_text()
+
+
+# -- overseer (the chat agent, docs/OVERSEER.md) -------------------------------------------------------
+
+class OvNewIn(BaseModel):
+    text: str = ""
+    title: str = ""
+    max_usd: float | None = None
+    mock: bool = False
+
+
+class OvMsgIn(BaseModel):
+    text: str
+
+
+class OvAnswerIn(BaseModel):
+    card: int
+    answers: dict[str, Any] = {}
+    delegate: bool = False
+    note: str = ""
+
+
+class OvSettingsIn(BaseModel):
+    title: str | None = None
+    autonomy: str | None = None
+    max_usd: float | None = None
+
+
+def _ov(fn: Any, *a: Any, **kw: Any) -> Any:
+    try:
+        return fn(*a, **kw)
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/ov")
+def ov_list() -> list[dict]:
+    return S.overseer.list()
+
+
+@app.post("/api/ov")
+async def ov_new(body: OvNewIn) -> dict:
+    return _ov(S.overseer.create, body.text, body.title, body.max_usd, body.mock)
+
+
+@app.get("/api/ov/{cid}")
+def ov_get(cid: str, after: int = 0) -> dict:
+    conv = _ov(S.overseer.get, cid)
+    if after:
+        conv["items"] = [i for i in conv["items"] if i["id"] > after]
+        conv["partial"] = True
+    return conv
+
+
+@app.post("/api/ov/{cid}/message")
+async def ov_message(cid: str, body: OvMsgIn) -> dict:
+    return _ov(S.overseer.post, cid, body.text)
+
+
+@app.post("/api/ov/{cid}/answer")
+async def ov_answer(cid: str, body: OvAnswerIn) -> dict:
+    return _ov(S.overseer.answer, cid, body.card, body.answers, body.delegate, body.note)
+
+
+@app.post("/api/ov/{cid}/stop")
+async def ov_stop(cid: str) -> dict:
+    _ov(S.overseer.get, cid)
+    return await S.overseer.stop(cid)
+
+
+@app.put("/api/ov/{cid}/settings")
+async def ov_settings(cid: str, body: OvSettingsIn) -> dict:
+    return _ov(S.overseer.settings, cid, body.title, body.autonomy, body.max_usd)
+
+
+@app.post("/api/ov/{cid}/demo/restart")
+async def ov_demo_restart(cid: str) -> dict:
+    _ov(S.overseer.get, cid)
+    try:
+        return await S.overseer.restart_demo(cid)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(409, str(e))
+
+
+@app.delete("/api/ov/{cid}")
+async def ov_delete(cid: str) -> dict:
+    _ov(S.overseer.get, cid)
+    await S.overseer.delete(cid)
+    return {"ok": True}
+
+
+@app.get("/api/ov/{cid}/shots/{name}")
+def ov_shot(cid: str, name: str):
+    from .overseer import store as OS
+    if not name.replace(".", "").isalnum():
+        raise HTTPException(400, "bad name")
+    f = OS.cdir(cid) / "shots" / name
+    if not f.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(f, media_type="image/jpeg")
 
 
 @app.get("/api/skills")
@@ -969,6 +1073,9 @@ async def events(request: Request, run_id: str | None = None, after: int = 0):
                     e = await asyncio.wait_for(q.get(), timeout=15)
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
+                    continue
+                if not e["id"]:  # live-only notice: no id, so the browser's reconnect point stays put
+                    yield f"data: {json.dumps(e, default=str)}\n\n"
                     continue
                 if e["id"] <= last:
                     continue

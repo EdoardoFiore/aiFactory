@@ -6,6 +6,13 @@ global:
   max_parallel_llm_calls: 6
   resume_on_restart: true  # runs a stop or crash of the server cut short start again by themselves
 
+overseer:                # the chat agent (docs/OVERSEER.md)
+  max_usd: 10            # default budget of one conversation (the user changes it in the chat)
+  devbox:                # the conversation's container: every shell command of the agent runs there
+    image: node:22-bookworm
+    memory: 4g
+    cpus: 4
+
 run_defaults:
   max_usd: 5             # hard stop per run
   warn_ratio: 0.8        # emit a warning at this share of max_usd

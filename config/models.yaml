@@ -161,6 +161,17 @@ roles:
     model: anthropic/claude-opus-5-6
     params: {reasoning_effort: high}
     max_tokens: 32000
+  # The overseer (docs/OVERSEER.md) runs on the Claude Agent SDK: Anthropic models only (a non-Anthropic
+  # fallback is skipped). It is the agent the user talks to; the others are its subagents.
+  overseer:
+    model: anthropic/claude-sonnet-5-6
+    fallback: [anthropic/claude-sonnet-5-5]
+  overseer_worker:      # builds one self-contained part of a plan
+    model: anthropic/claude-sonnet-5-6
+  overseer_reviewer:    # the goldfish: reviews finished work with no memory of the conversation
+    model: anthropic/claude-sonnet-5-6
+  overseer_explorer:    # fast reading of large code bases
+    model: anthropic/claude-haiku-5-5
 
 # These roles are the built-in «Produzione» model template. Other templates (panel → Modelli: a model setup per
 # role, e.g. a stronger costlier one, a cheaper one, one local model for everything) are the user's own and live

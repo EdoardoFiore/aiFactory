@@ -1,0 +1,175 @@
+"""The overseer's dev box: one Docker container per conversation, where every shell command of the agent runs.
+
+The workspace, the scratch directory and the project's git directory are mounted at their host paths, so an
+absolute path means the same file for the agent's file tools (on the host) and for its commands (here); git
+works on the worktree. The container has network (installs, package registries, APIs the app calls) and runs
+as root, so the agent can install what the project needs. It gets no secret of the factory.
+
+A demo is a server the agent starts in the box; `expose` publishes one of its ports on 127.0.0.1 through a
+small forwarder container on the box's network. Containers and networks carry procs.LABELS and are listed in
+procs.CONTAINERS / procs.NETWORKS, so the janitor removes what a stopped server leaves.
+"""
+from __future__ import annotations
+
+import asyncio
+import shlex
+import socket
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import procs
+from ..config import limits_config
+
+DEFAULT_IMAGE = "node:22-bookworm"  # git, python3, a C toolchain and Node: most stacks start from here
+
+
+def _cfg() -> dict[str, Any]:
+    c = dict((limits_config().get("overseer") or {}).get("devbox") or {})
+    return {"image": c.get("image") or DEFAULT_IMAGE, "memory": str(c.get("memory") or "3g"),
+            "cpus": str(c.get("cpus") or 3), "proxy_image": (limits_config().get("preview") or {}).get(
+                "proxy_image") or "alpine/socat:1.8.0.3"}
+
+
+async def docker(*args: str, timeout: float = 300, data: bytes | None = None) -> tuple[int, str]:
+    proc = await procs.spawn("docker", *args, stdin=asyncio.subprocess.PIPE if data is not None else None,
+                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    out, _, timed_out = await procs.communicate(proc, timeout, data)
+    return (124 if timed_out else proc.returncode or 0), (out or b"").decode("utf-8", "replace")
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class DevBox:
+    def __init__(self, cid: str):
+        self.cid = cid
+        self.name = f"factory-dev-{cid}"
+        self.net = f"factory-devnet-{cid}"
+        self.mounts: list[str] = []
+        self.image = ""
+        self.exposed: dict[int, tuple[str, int]] = {}  # app port → (forwarder container, host port)
+        self._lock = asyncio.Lock()
+
+    # -- lifecycle ---------------------------------------------------------------------------------------------
+    async def running(self) -> bool:
+        code, out = await docker("inspect", "-f", "{{.State.Running}}", self.name, timeout=30)
+        return code == 0 and out.strip() == "true"
+
+    async def ensure(self, mounts: list[Path], image: str | None = None) -> str | None:
+        """Start the box (or restart it with new mounts or image). Returns an error, or None."""
+        want = sorted({str(Path(m).resolve()) for m in mounts if m and Path(m).exists()})
+        img = image or _cfg()["image"]
+        async with self._lock:
+            if self.mounts == want and self.image == img and await self.running():
+                return None
+            await self._remove()
+            code, out = await docker("network", "inspect", self.net, timeout=30)
+            if code:
+                code, out = await docker("network", "create", *procs.LABELS, self.net, timeout=60)
+                if code:
+                    return f"dev box network: {out[-300:]}"
+            procs.NETWORKS.add(self.net)
+            c = _cfg()
+            args = ["run", "-d", "--name", self.name, *procs.LABELS, "--label", f"aifactory.overseer={self.cid}",
+                    "--network", self.net, "--network-alias", "dev", "--memory", c["memory"], "--cpus", c["cpus"],
+                    "-e", "HOME=/root", "-e", "NEXT_TELEMETRY_DISABLED=1", "-e", "TERM=dumb",
+                    "-e", "npm_config_update_notifier=false",
+                    # commits made in the box; mounted files belong to the host user, not root
+                    "-e", "GIT_AUTHOR_NAME=aiFactory", "-e", "GIT_AUTHOR_EMAIL=factory@localhost",
+                    "-e", "GIT_COMMITTER_NAME=aiFactory", "-e", "GIT_COMMITTER_EMAIL=factory@localhost",
+                    "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
+                    "-e", "GIT_CONFIG_VALUE_0=*"]
+            for m in want:
+                args += ["-v", f"{m}:{m}"]
+            if want:
+                args += ["-w", want[0]]
+            procs.CONTAINERS.add(self.name)
+            code, out = await docker(*args, "--entrypoint", "sh", img, "-c",
+                                     "trap 'exit 0' TERM; while :; do sleep 3600 & wait; done", timeout=900)
+            if code:
+                procs.CONTAINERS.discard(self.name)
+                return f"dev box start ({img}): {out[-500:]}"
+            self.mounts, self.image = want, img
+            self.exposed = {}
+            return None
+
+    async def _remove(self) -> None:
+        for fwd, _ in self.exposed.values():
+            await procs.docker_kill(fwd, remove=True)
+            procs.CONTAINERS.discard(fwd)
+        self.exposed = {}
+        await procs.docker_kill(self.name, remove=True)
+        procs.CONTAINERS.discard(self.name)
+
+    async def stop(self) -> None:
+        async with self._lock:
+            await self._remove()
+            await docker("network", "rm", self.net, timeout=60)
+            procs.NETWORKS.discard(self.net)
+            self.mounts, self.image = [], ""
+
+    # -- commands --------------------------------------------------------------------------------------------
+    def wrap(self, cmd: str, cwd: str | None = None) -> str:
+        """The host command that runs `cmd` in the box: what the Bash tool executes instead of `cmd`."""
+        wd = f"-w {shlex.quote(cwd)} " if cwd else ""
+        script = "if command -v bash >/dev/null 2>&1; then exec bash -lc \"$0\"; else exec sh -c \"$0\"; fi"
+        return f"docker exec -i {wd}{self.name} sh -c {shlex.quote(script)} {shlex.quote(cmd)}"
+
+    async def exec(self, cmd: str, cwd: str | None = None, timeout: float = 300) -> tuple[int, str]:
+        args = ["exec", "-i"] + (["-w", cwd] if cwd else []) + [self.name, "sh", "-c", cmd]
+        return await docker(*args, timeout=timeout)
+
+    # -- demos -----------------------------------------------------------------------------------------------
+    async def expose(self, port: int) -> str:
+        """http://127.0.0.1:<host port>/ forwarding to the box's `port` (one forwarder per port)."""
+        if port in self.exposed:
+            fwd, hp = self.exposed[port]
+            code, out = await docker("inspect", "-f", "{{.State.Running}}", fwd, timeout=30)
+            if code == 0 and out.strip() == "true":
+                return f"http://127.0.0.1:{hp}/"
+            await procs.docker_kill(fwd, remove=True)
+        fwd, hp = f"factory-devfwd-{self.cid}-{port}", free_port()
+        await procs.docker_kill(fwd, remove=True)
+        procs.CONTAINERS.add(fwd)
+        code, out = await docker("run", "-d", "--name", fwd, *procs.LABELS, "--network", self.net,
+                                 "-p", f"127.0.0.1:{hp}:8080", "--memory", "64m", _cfg()["proxy_image"],
+                                 "TCP-LISTEN:8080,fork,reuseaddr", f"TCP:dev:{port}", timeout=300)
+        if code:
+            procs.CONTAINERS.discard(fwd)
+            raise RuntimeError(f"forwarder for port {port}: {out[-300:]}")
+        self.exposed[port] = (fwd, hp)
+        return f"http://127.0.0.1:{hp}/"
+
+    async def unexpose(self, port: int | None = None) -> None:
+        for p in [port] if port else list(self.exposed):
+            fwd, _ = self.exposed.pop(p, ("", 0))
+            if fwd:
+                await procs.docker_kill(fwd, remove=True)
+                procs.CONTAINERS.discard(fwd)
+
+    async def start_server(self, command: str, port: int, cwd: str | None, log: str) -> None:
+        """Start a long-running command detached in the box, its output in `log` (inside the box)."""
+        script = (f"mkdir -p $(dirname {shlex.quote(log)}); "
+                  f"(PORT={port} HOST=0.0.0.0 nohup sh -c {shlex.quote(command)} > {shlex.quote(log)} 2>&1 &) ; "
+                  "sleep 1")
+        code, out = await self.exec(script, cwd, timeout=60)
+        if code:
+            raise RuntimeError(f"could not start the demo command: {out[-400:]}")
+
+    async def wait_http(self, port: int, path: str = "/", timeout: float = 240) -> tuple[bool, str]:
+        """Wait until the app answers on `port` inside the box (any HTTP status). Returns (ok, last status)."""
+        probe = (f"(command -v curl >/dev/null && curl -s -o /dev/null -w '%{{http_code}}' -m 10 "
+                 f"http://127.0.0.1:{port}{path}) || (wget -q -O /dev/null -S http://127.0.0.1:{port}{path} 2>&1 "
+                 "| awk '/HTTP\\//{print $2}' | tail -1)")
+        end, last = time.time() + timeout, ""
+        while time.time() < end:
+            code, out = await self.exec(probe, timeout=30)
+            last = out.strip()[-20:]
+            if last and last[-3:].isdigit() and last[-3:] != "000":
+                return True, last[-3:]
+            await asyncio.sleep(3)
+        return False, last

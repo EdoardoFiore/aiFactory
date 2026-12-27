@@ -12,9 +12,11 @@ import RunsView from "./views/Runs";
 import SettingsView from "./views/Settings";
 import AssistantView from "./views/Assistant";
 import PlansView from "./views/Plans";
+import OverseerView from "./views/Overseer";
 import { Crash } from "./components/Crash";
 
 const VIEWS = [
+  { key: "0", id: "chat", label: "Sovrintendente" },
   { key: "1", id: "runs", label: "Run" },
   { key: "2", id: "monitor", label: "Monitor" },
   { key: "3", id: "new", label: "Avvia" },
@@ -27,6 +29,7 @@ const VIEWS = [
 type ViewId = (typeof VIEWS)[number]["id"];
 
 const HINTS: Record<ViewId, [string, string][]> = {
+  chat: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
   runs: [["j k", "muovi"], ["Tab", "pannello"], ["Enter", "apri"], ["a", "approva"], ["r", "rifiuta"], ["x", "ferma"], ["f", "filtra eventi"], ["n", "nuovo"]],
   monitor: [["c s k", "chiamate / costo / token"], ["[ ]", "finestra"], ["t", "tabella"]],
   new: [["j k", "pipeline"], ["Enter", "avvia"]],
@@ -56,13 +59,13 @@ function Spark({ data, onClick }: { data: number[]; onClick: () => void }) {
   );
 }
 
-function parseHash(): { view: ViewId; run: string | null } {
+function parseHash(): { view: ViewId; run: string | null; conv: string | null } {
   // old links: the pipeline list is now part of «Avvia», skills a section of the settings
   if (location.hash === "#pipelines") history.replaceState(null, "", "#new");
   if (location.hash === "#skills") history.replaceState(null, "", "#settings/skills");
   const [v, rest] = location.hash.slice(1).split("/");
-  const view = (VIEWS.some((x) => x.id === v) ? v : "runs") as ViewId;
-  return { view, run: view === "runs" && rest ? rest : null };
+  const view = (VIEWS.some((x) => x.id === v) ? v : "chat") as ViewId;
+  return { view, run: view === "runs" && rest ? rest : null, conv: view === "chat" && rest ? rest : null };
 }
 
 /** Everything waiting for the user (runs, plans, assistant): one list, each entry opens where it is answered. */
@@ -315,6 +318,13 @@ export default function App() {
 
       <main className="main">
         <Crash key={view} label={view}>
+        {view === "chat" && (
+          <OverseerView
+            notify={notify}
+            initial={initial.view === "chat" ? initial.conv : null}
+            onOpen={(id) => history.replaceState(null, "", id ? `#chat/${id}` : "#chat")}
+          />
+        )}
         {view === "runs" && (
           <RunsView
             runs={runs}

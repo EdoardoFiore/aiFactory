@@ -15,3 +15,25 @@ vendor:
     kind: templates
     files: [spec-template.md, plan-template.md, tasks-template.md, constitution-template.md, checklist-template.md]
     license: MIT
+  # Claude Code plugins for the overseer (docs/OVERSEER.md): installed without hooks, commands or MCP servers.
+  - name: ponytail
+    repo: https://github.com/DietrichGebert/ponytail
+    ref: c01848810e995f356b91dfcf5d1d24fa8c5dda67
+    kind: plugin
+    license: MIT
+    exclude: [assets, i18n, pi-extension, .github, .clinerules, node_modules]
+    # pushes branches and posts on GitHub: never part of the overseer's workflow
+    drop_skills: [ponytail-task-to-pr]
+  - name: egm
+    repo: https://github.com/google/elephant-goldfish-model
+    ref: b60338cdfbccfd2783ada25473513f3b2a20ac5f
+    kind: plugin
+    license: Apache-2.0
+    exclude: [site, tests, tools, scripts, .github, .vscode, openai, com.github.copilot, adapters]
+  - name: claude-code-setup
+    repo: https://github.com/anthropics/claude-plugins-official
+    ref: c9308d8f85c0dd11919e9c9620743e5246980241
+    path: plugins/claude-code-setup
+    kind: plugin
+    license: Apache-2.0
+    exclude: ["*.png"]
