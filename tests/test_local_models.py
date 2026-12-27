@@ -394,3 +394,18 @@ async def test_web_questions_go_to_the_studio_web_search_only_with_open_web_acce
     assert out.startswith("[web content") and "ciao dal modello locale" in out
     body = [s for s in local.seen if s["path"] == "/v1/chat/completions"][-1]["body"]
     assert body["enable_tools"] is True and body["enabled_tools"] == ["web_search"] and body["mcp_enabled"] is False
+
+
+def test_a_small_context_leaves_room_for_the_system_prompt_and_the_reply(local):
+    from factory.pipeline import FIT_CHARS_PER_TOKEN, prompt_budget
+    ctx = SimpleNamespace(tctx=lambda scope: {})
+    step = {"role": "planner", "max_tokens": 16000}
+    cloud = prompt_budget(step, ctx, reserve_chars=40000)  # Produzione: a 1M context, the usual budget
+    AS.save_local_models([{"name": "local", "base_url": local.url, "model": "qwen3-14b", "context": 32768,
+                           "output": 8192}])
+    AS.set_model_profile(local.tid)
+    for reserve in (0, 20000, 40000):  # e.g. a system prompt with a long skill
+        budget = prompt_budget(step, ctx, reserve_chars=reserve)
+        assert budget < cloud
+        assert (budget + reserve) / FIT_CHARS_PER_TOKEN + 8192 <= 32768  # what the LLM layer will check
+    assert prompt_budget(step, ctx) == 16384 * FIT_CHARS_PER_TOKEN  # nothing reserved: half the context

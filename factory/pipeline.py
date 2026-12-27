@@ -580,27 +580,37 @@ def output_style(ctx: RunContext, step: dict, tc: dict) -> str:
 CHARS_PER_TOKEN = 4  # rough, for sizing prompts in characters
 
 
-def prompt_budget(step: dict, ctx: "RunContext | None") -> int:
+# Characters per token the LLM layer assumes when it checks that a prompt fits a model's context
+# (llm.LLM.call): a budget made for a small context uses the same figure, or the check refuses what it allowed.
+FIT_CHARS_PER_TOKEN = 3.0
+
+
+def prompt_budget(step: dict, ctx: "RunContext | None", reserve_chars: int = 0) -> int:
     """The prompt size a step may reach, in characters: the step's `context_tokens`, else its role's, else
-    agent_defaults.prompt_budget_tokens in limits.yaml (default 40000 tokens)."""
+    agent_defaults.prompt_budget_tokens in limits.yaml (default 40000 tokens). A model with a small context (a
+    local one) caps it at half its context (the rest for the reply and the tools) and at what is left after
+    the reply and the `reserve_chars` already sent (the system prompt: role, brief, skills)."""
     tokens = step.get("context_tokens")
     room = None
     if ctx is not None:
         try:
             rc = role_config(_role(step, ctx.tctx({})) or "")
             tokens = tokens or rc.get("context_tokens")
-            # a small context (a local model) caps it: half the context, the rest for the reply and the tools
-            room = model_limits(rc["model"])["context"] // 2
+            lim = model_limits(rc["model"])
+            reply = min(int(step.get("max_tokens") or rc.get("max_tokens") or 32000), lim["output"])
+            left = int((lim["context"] - reply) * FIT_CHARS_PER_TOKEN * 0.95) - reserve_chars
+            room = max(2000, min(int(lim["context"] // 2 * FIT_CHARS_PER_TOKEN), left))
         except Exception:  # noqa: BLE001 - unknown or templated role: the default applies
             pass
     if not tokens:
         tokens = (limits_config().get("agent_defaults") or {}).get("prompt_budget_tokens", 40000)
-    return min(int(tokens), room or int(tokens)) * CHARS_PER_TOKEN
+    return min(int(tokens) * CHARS_PER_TOKEN, room or int(tokens) * CHARS_PER_TOKEN)
 
 
-def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None) -> str:
+def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None,
+                reserve_chars: int = 0) -> str:
     """Render the step's prompt. Any `trunc` that cuts input is reported as a run warning."""
-    budget = prompt_budget(step, ctx)
+    budget = prompt_budget(step, ctx, reserve_chars)
     with track_cuts() as cuts:
         with budgeted() as held:
             text = render_file(step["prompt"], tc) if step.get("prompt") else render(step.get("prompt_text", ""), tc)
@@ -818,11 +828,12 @@ class Engine:
         if not role:
             raise StepFailed("llm step needs a role")
         system, _ = build_system(self.ctx, step, tc, role)
-        task = user_prompt(step, tc, self.ctx, sid)
+        task = user_prompt(step, tc, self.ctx, sid, reserve_chars=len(system))
         if step.get("context"):
             # a large block several steps share, sent first and marked for the provider's prompt cache:
             # a later step with the same system prompt and context reads it at the cached price
-            shared = user_prompt({"prompt": step["context"]}, tc, self.ctx, sid)
+            shared = user_prompt({**step, "prompt": step["context"]}, tc, self.ctx, sid,
+                                 reserve_chars=len(system) + len(task))
             content: Any = [{"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}},
                             {"type": "text", "text": task}]
         else:
@@ -911,7 +922,8 @@ class Engine:
                                        "your final reply." if schema else "")
                 ctx.bus.publish(ctx.run_id, "log", sid, message=f"engine: Claude Agent SDK ({model})")
                 out = await sdk_agent.run(
-                    ctx, role=role, system=sys_prompt, user=user_prompt(step, tc, ctx, sid), step_id=sid, model=model,
+                    ctx, role=role, system=sys_prompt,
+                    user=user_prompt(step, tc, ctx, sid, reserve_chars=len(sys_prompt)), step_id=sid, model=model,
                     max_turns=max_steps, web=tctx.web_ask is not None, session=session or sandbox.Session(ctx.ws, ctx.sandbox_cfg()),
                     sandboxes=ctx.sandboxes(), protect=protect, max_output=int(ad.get("max_tool_output_chars", 20000)),
                     read_roots=read_roots, commands=tctx.commands)
@@ -929,7 +941,8 @@ class Engine:
                                                               _Bad(out["text"], model), e, schema, sid)
             else:
                 result = await run_agent(
-                    ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
+                    ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid, reserve_chars=len(system)),
+                    tctx=tctx, groups=groups,
                     max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
                     soft_limit=compact_chars(model, int(ad.get("context_soft_limit_chars", 250000))),
                     summarize=bool(ad.get("compaction_summary", True)),
