@@ -103,7 +103,10 @@ def _dep_digest(cwd: Path, image: str, install: str) -> str:
     # v3: /node_modules kept, writable as in CI; +corepack: pnpm/yarn installs get them from corepack
     v = "prep-v4" + ("+tools" if re.search(r"\b(pnpm|yarn|uv|poetry|pdm|hatch)\b", install) else "")  # v4: from /work
     h = hashlib.sha256(f"{v}\n{image}\n{install}\n".encode())
-    skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__"}
+    # build outputs and caches too: a build writes .next/package.json, which is no dependency file of the project
+    skip = {".git", "node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__", ".next", ".nuxt",
+            ".svelte-kit", ".turbo", ".cache", ".parcel-cache", ".output", "coverage", ".tox", ".nox",
+            ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle"}
     for root, dirs, files in os.walk(cwd):
         rel = Path(root).relative_to(cwd)
         dirs[:] = sorted(d for d in dirs if d not in skip and len(rel.parts) < 4)
@@ -159,10 +162,15 @@ class EnvUnavailable(Exception):
 # later command finds the run's worktree.
 PREP_SRC = "/work"
 # Scripts that call ./node_modules/... by path (not through Node's resolution) find the prepared dependencies
-# through a link the sandbox makes when the project has no node_modules of its own. The factory removes the
-# link before any diff or commit (workspace.drop_sandbox_links), so it never reaches a branch.
-NODE_LINK = ('if [ -d /node_modules ] && [ ! -e node_modules ] && [ ! -L node_modules ]; then '
-             'ln -s /node_modules node_modules 2>/dev/null || true; fi; ')
+# through a link the sandbox makes when the project has no node_modules of its own and its package.json scripts
+# name a path in it. Only then: a bundler that resolves links to their real path (Next.js webpack) puts
+# /node_modules outside the project and fails on its own internal aliases ("Can't resolve
+# next/dist/server/route-modules/app-page/vendored/contexts/loadable"), while Node's own lookup walks up to
+# /node_modules without a link, and tools that write their caches under ./node_modules (tsc's tsBuildInfoFile,
+# Vite) create the folder. The factory removes the link before any diff or commit
+# (workspace.drop_sandbox_links), so it never reaches a branch.
+NODE_LINK = ('if [ -d /node_modules ] && [ ! -e node_modules ] && [ ! -L node_modules ] && '
+             'grep -qs "node_modules/" package.json; then ln -s /node_modules node_modules 2>/dev/null || true; fi; ')
 # Base images ship one installer (npm, pip): an install that calls another one gets it first, while the
 # install has network. pnpm and yarn come from corepack (bundled with Node), at the version package.json
 # names; uv, poetry, pdm and hatch from pip. Environments they create go outside the repository copy, which
@@ -178,6 +186,8 @@ TOOLS = (" ".join(f"export {k}={v};" for k, v in TOOL_ENV.items()) + " "
          'for t in uv poetry pdm hatch; do case "$AIF_INSTALL" in *"$t "*|*"$t") command -v "$t" >/dev/null 2>&1 || '
          '{ python3 -m pip install -q "$t" 2>/dev/null || pip install -q "$t" 2>/dev/null || true; };; esac; done; ')
 PREP_WRAPPER = (f'set -e; {TOOLS}rm -rf {PREP_SRC}; mkdir -p {PREP_SRC}; cp -a /src/. {PREP_SRC}/; '
+                # the link to /node_modules a command may have left in the worktree is not the project's
+                f'find {PREP_SRC} -maxdepth 4 -name node_modules -type l -lname /node_modules -delete; '
                 f'cd "{PREP_SRC}/$AIF_DIR"; rc=0; sh -ec "$AIF_INSTALL" || rc=$?; '
                 f'if [ $rc -eq 0 ] && [ -d node_modules ]; then rm -rf /node_modules; mv node_modules /node_modules; '
                 f'chmod -R a+rwX /node_modules; fi; for d in {COREPACK_HOME} /opt/venv; do [ -d $d ] && chmod -R a+rwX $d || true; done; '
