@@ -77,26 +77,43 @@ def _cut(s: str, n: int) -> str:
 
 def f_trunc(v: Any, n: int = 20000) -> str:
     s = "" if isinstance(v, Undefined) or v is None else str(v)
-    if len(s) <= n:
-        return s
     held = _HELD.get()
-    if held is not None:
+    # in a budgeted render a text over _SHRINK_MIN is held even within its limit: a hard budget may shrink it
+    if held is not None and len(s) > min(int(n), _SHRINK_MIN):
         held.append((s, int(n)))
         return _MARK.format(len(held) - 1)
+    if len(s) <= n:
+        return s
     return _cut(s, n)
 
 
-def fit(text: str, held: list[tuple[str, int]], budget: int) -> tuple[str, int]:
+_SHRINK_MIN = 1500  # what a hard budget leaves of each held text, at least
+
+
+def fit(text: str, held: list[tuple[str, int]], budget: int, hard: bool = False) -> tuple[str, int]:
     """Replace the placeholders of a budgeted render so the prompt stays within `budget` characters.
 
     Every held text gets at least its own trunc limit (as before); the room the rest of the prompt leaves
-    goes to the texts that were cut, in proportion to their limits, never more than their length. Returns
-    the prompt and how many characters were kept beyond the trunc limits."""
+    goes to the texts that were cut, in proportion to their limits, never more than their length. With
+    `hard` (the budget is what a model's context can take) the held texts shrink below their limits too, in
+    proportion to their size, to _SHRINK_MIN each at least. Returns the prompt and how many characters were
+    kept beyond the trunc limits (negative: taken below them)."""
     if not held:
         return text, 0
     fixed = len(_MARK_RX.sub("", text))
     caps = [min(len(s), n) for s, n in held]
     room = budget - fixed - sum(caps)
+    while hard and room < 0:
+        can = {i: c - min(c, _SHRINK_MIN) for i, c in enumerate(caps) if c > _SHRINK_MIN}
+        if not can:
+            break
+        total = sum(can.values())
+        for i, c in can.items():
+            take = min(c, -(room * c) // total + 1, -room)
+            caps[i] -= take
+            room += take
+            if room >= 0:
+                break
     want = [i for i, (s, _) in enumerate(held) if len(s) > caps[i]]
     while room > 0 and want:
         weight = sum(held[i][1] for i in want)

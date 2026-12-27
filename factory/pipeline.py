@@ -590,6 +590,11 @@ def prompt_budget(step: dict, ctx: "RunContext | None", reserve_chars: int = 0) 
     agent_defaults.prompt_budget_tokens in limits.yaml (default 40000 tokens). A model with a small context (a
     local one) caps it at half its context (the rest for the reply and the tools) and at what is left after
     the reply and the `reserve_chars` already sent (the system prompt: role, brief, skills)."""
+    return _budget(step, ctx, reserve_chars)[0]
+
+
+def _budget(step: dict, ctx: "RunContext | None", reserve_chars: int = 0) -> tuple[int, bool]:
+    """prompt_budget, and whether the model's context set it (a hard cap: inputs shrink below their limits)."""
     tokens = step.get("context_tokens")
     room = None
     if ctx is not None:
@@ -604,18 +609,19 @@ def prompt_budget(step: dict, ctx: "RunContext | None", reserve_chars: int = 0) 
             pass
     if not tokens:
         tokens = (limits_config().get("agent_defaults") or {}).get("prompt_budget_tokens", 40000)
-    return min(int(tokens) * CHARS_PER_TOKEN, room or int(tokens) * CHARS_PER_TOKEN)
+    soft = int(tokens) * CHARS_PER_TOKEN
+    return (room, True) if room is not None and room < soft else (soft, False)
 
 
 def user_prompt(step: dict, tc: dict, ctx: RunContext | None = None, sid: str | None = None,
                 reserve_chars: int = 0) -> str:
     """Render the step's prompt. Any `trunc` that cuts input is reported as a run warning."""
-    budget = prompt_budget(step, ctx, reserve_chars)
+    budget, hard = _budget(step, ctx, reserve_chars)
     with track_cuts() as cuts:
         with budgeted() as held:
             text = render_file(step["prompt"], tc) if step.get("prompt") else render(step.get("prompt_text", ""), tc)
-        text, extra = fit(text, held, budget)
-    if extra and ctx is not None:
+        text, extra = fit(text, held, budget, hard)
+    if extra > 0 and ctx is not None:
         ctx.bus.publish(ctx.run_id, "log", sid, message=f"prompt: {extra} characters kept beyond the trunc limits "
                         f"(budget {budget // CHARS_PER_TOKEN} tokens)")
     if cuts and ctx is not None:

@@ -263,3 +263,22 @@ def test_prompt_budget_lifts_cuts_when_there_is_room():
         out, extra = fit(text, held, 0)
     assert extra == 0 and [c[0] for c in cuts] == [10, 10]
     assert render(tpl, vals).count("x") == 10  # outside a budgeted render nothing changes
+
+
+def test_a_hard_budget_shrinks_inputs_below_their_limits():
+    from factory.templating import _SHRINK_MIN, budgeted, fit, render, track_cuts
+    tpl = "A: {{ a | trunc(30000) }}\nB: {{ b | trunc(8000) }}\nC: {{ c | trunc(100) }}"
+    vals = {"a": "x" * 40000, "b": "y" * 6000, "c": "short"}
+    with budgeted() as held:
+        text = render(tpl, vals)
+    soft, _ = fit(text, held, 20000)
+    assert soft.count("x") == 30000 and soft.count("y") == 6000  # limits are floors without `hard`
+    with track_cuts() as cuts:
+        with budgeted() as held:
+            text = render(tpl, vals)
+        out, extra = fit(text, held, 20000, hard=True)
+    assert len(out) <= 20000 + 200 and extra < 0 and cuts
+    assert out.count("x") > out.count("y") >= _SHRINK_MIN  # in proportion, never below the floor
+    with budgeted() as held:
+        text = render(tpl, vals)
+    assert fit(text, held, 10**6, hard=True)[0].count("x") == 40000  # room enough: nothing taken
