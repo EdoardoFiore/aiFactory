@@ -30,3 +30,28 @@ def sample_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run([*git, "commit", "-q", "-m", "init"], cwd=repo, check=True)
     return repo
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Nothing is left behind by the tests either: the containers, networks and images labelled with this
+    session's data directory, then the directory itself."""
+    import hashlib
+    import shutil
+    data_id = hashlib.sha1(str(Path(_DATA).resolve()).encode()).hexdigest()[:12]
+    label = f"label=aifactory.data={data_id}"
+    if shutil.which("docker"):
+        def ids(*args):
+            try:
+                return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60).stdout.split()
+            except (OSError, subprocess.SubprocessError):
+                return []
+        for kind, ls, rm in (("containers", ["ps", "-aq", "--filter", label], ["rm", "-f", "-v"]),
+                             ("networks", ["network", "ls", "-q", "--filter", label], ["network", "rm"]),
+                             ("images", ["images", "-q", "--filter", label], ["rmi", "-f"])):
+            found = sorted(set(ids(*ls)))
+            if found:
+                try:
+                    subprocess.run(["docker", *rm, *found], capture_output=True, timeout=300)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    shutil.rmtree(_DATA, ignore_errors=True)

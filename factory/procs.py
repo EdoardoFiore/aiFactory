@@ -16,7 +16,9 @@ from typing import Any
 from .config import DATA_DIR
 
 DATA_ID = hashlib.sha1(str(DATA_DIR.resolve()).encode()).hexdigest()[:12]
-LABELS = ["--label", "aifactory=1", "--label", f"aifactory.data={DATA_ID}"]
+# aifactory.root: the data directory itself, so a later sweep can tell that an installation is gone (a test's
+# temporary directory) and remove what it left
+LABELS = ["--label", "aifactory=1", "--label", f"aifactory.data={DATA_ID}", "--label", f"aifactory.root={DATA_DIR.resolve()}"]
 
 LIVE: set[asyncio.subprocess.Process] = set()
 CONTAINERS: set[str] = set()
@@ -126,7 +128,7 @@ async def communicate(proc: asyncio.subprocess.Process, timeout: float,
 
 
 async def docker_kill(name: str, remove: bool = False) -> None:
-    cmd = ["docker", "rm", "-f", name] if remove else ["docker", "kill", name]
+    cmd = ["docker", "rm", "-f", "-v", name] if remove else ["docker", "kill", name]  # -v: its anonymous volumes too
     try:
         p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL,
                                                  stderr=asyncio.subprocess.DEVNULL)

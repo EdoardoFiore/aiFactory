@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -270,7 +271,8 @@ async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: P
                               on_line=on_line, container=name)
     if code != 0:
         return image, f"install command failed (exit {code}):\n{_tail(out, 6000)}"
-    changes = ["--change", f"LABEL aifactory.data={procs.DATA_ID}", "--change", f"LABEL aifactory.base={image}"]
+    changes = ["--change", f"LABEL aifactory.data={procs.DATA_ID}", "--change", f"LABEL aifactory.base={image}",
+               "--change", f"LABEL aifactory.root={json.dumps(str(procs.DATA_DIR.resolve()))}"]
     ci, env = await _docker("image", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", image)
     path = next((ln[5:] for ln in env.splitlines() if ln.startswith("PATH=")), "") if ci == 0 else ""
     path = path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

@@ -29,6 +29,24 @@ def _adopts_unlabelled() -> bool:
     return DATA_DIR.resolve() == (ROOT / "data").resolve()
 
 
+def _labels(s: str | dict | None) -> dict[str, str]:
+    if isinstance(s, dict):
+        return s
+    out = {}
+    for part in (s or "").split(","):
+        k, _, v = part.partition("=")
+        if k:
+            out[k] = v
+    return out
+
+
+def orphan(labels: str | dict | None) -> bool:
+    """Left by another installation whose data directory no longer exists (a test run, a removed copy)."""
+    lb = _labels(labels)
+    root = lb.get("aifactory.root")
+    return bool(root) and lb.get("aifactory.data") != procs.DATA_ID and not Path(root).exists()
+
+
 async def _sh(*args: str, timeout: float = 60) -> tuple[int, str]:
     try:
         p = await procs.spawn(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -53,7 +71,7 @@ async def stray_containers() -> list[dict[str, str]]:
         except ValueError:
             continue
         name, labels, state = c.get("Names", ""), c.get("Labels", ""), c.get("State", "")
-        ours = f"aifactory.data={procs.DATA_ID}" in labels
+        ours = f"aifactory.data={procs.DATA_ID}" in labels or orphan(labels)
         legacy = (_adopts_unlabelled() and name.startswith("factory-") and "aifactory=" not in labels
                   and state != "running")
         # running containers of this data dir that no live task owns are leftovers too: the server lock
@@ -195,7 +213,7 @@ async def prepared_images() -> list[dict[str, Any]]:
             except ValueError:
                 ts = 0
             res.append({"tag": tag, "size": int(img.get("Size") or 0), "created": ts,
-                        "ours": labels.get("aifactory.data") == procs.DATA_ID
+                        "ours": labels.get("aifactory.data") == procs.DATA_ID or orphan(labels)
                         or (labels.get("aifactory.data") is None and _adopts_unlabelled()),
                         "base": labels.get("aifactory.base", "")})
     return res
@@ -215,9 +233,14 @@ async def sweep(db: Any, active_runs: Active, active_jobs: Active, dry: bool = F
 
     report["networks"] = []
     if shutil.which("docker"):  # preview networks of a server that died
-        code, out = await _sh("docker", "network", "ls", "--filter", f"label=aifactory.data={procs.DATA_ID}",
-                              "--format", "{{.Name}}")
-        for name in (out.split() if code == 0 else []):
+        code, out = await _sh("docker", "network", "ls", "--filter", "label=aifactory=1",
+                              "--format", "{{.Name}}\t{{.Labels}}")
+        nets = []
+        for line in (out.splitlines() if code == 0 else []):
+            name, _, lb = line.partition("\t")
+            if f"aifactory.data={procs.DATA_ID}" in lb or orphan(lb):
+                nets.append(name.strip())
+        for name in nets:
             if name not in procs.NETWORKS:
                 report["networks"].append(name)
                 if not dry:

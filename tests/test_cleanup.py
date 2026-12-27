@@ -168,3 +168,14 @@ async def test_concurrent_clones_with_the_same_name_do_not_collide(tmp_path, mon
     r1, r2 = await asyncio.gather(GH.clone(Job(), p1), GH.clone(Job(), p2), return_exceptions=True)
     assert not isinstance(r1, BaseException) and not isinstance(r2, BaseException), (r1, r2)
     assert r1["path"] != r2["path"] and all((Path(r["path"]) / ".git").is_dir() for r in (r1, r2))
+
+
+def test_what_a_vanished_installation_left_is_an_orphan(tmp_path):
+    from factory import janitor, procs
+    gone = tmp_path / "gone"
+    assert janitor.orphan(f"aifactory=1,aifactory.data=abc123,aifactory.root={gone}")
+    gone.mkdir()
+    assert not janitor.orphan(f"aifactory=1,aifactory.data=abc123,aifactory.root={gone}")  # still there
+    assert not janitor.orphan("aifactory=1,aifactory.data=abc123")  # no root: never guessed
+    assert not janitor.orphan({"aifactory.data": procs.DATA_ID, "aifactory.root": str(tmp_path / "x")})  # ours
+    assert any(x.startswith("aifactory.root=") for x in procs.LABELS)
