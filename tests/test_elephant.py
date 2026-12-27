@@ -204,7 +204,7 @@ def test_telegram_follows_the_current_conversation_and_answers_its_cards(env, mo
     m = FakeMessenger()
     bridge = OvTelegram(m, svc)
     bridge.set_current(7, cid)
-    svc.update_conv(cid, lambda c: (store.add_item(c, "assistant", text="Ciao **mondo**"),
+    svc.update_conv(cid, lambda c: (c.update(via="telegram"), store.add_item(c, "assistant", text="Ciao **mondo**"),
                                     store.add_item(c, "card", card="questions", answered=False, questions=[
                                         {"id": "who", "question": "Chi usa?", "options": ["Staff", "Pazienti"],
                                          "recommended": "Staff"}])))
@@ -214,7 +214,7 @@ def test_telegram_follows_the_current_conversation_and_answers_its_cards(env, mo
     asyncio.run(bridge.on_conv("t", cid))  # each item once
     assert len(m.sent) == len(texts)
     answered = {}
-    monkeypatch.setattr(svc, "answer", lambda c, card, ans, delegate=False, note="": answered.update(ans))
+    monkeypatch.setattr(svc, "answer", lambda c, card, ans, delegate=False, note="", via="": answered.update(ans))
     key = next(iter(bridge.asks))
     asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:0"))
     assert answered == {"who": "Staff"} and not bridge.asks
@@ -254,3 +254,30 @@ def test_a_project_without_knowledge_gets_an_onboarding_after_its_first_delivery
     n = len(state["tasks"].started)
     asyncio.run(tb.deliver("ancora"))
     assert len(state["tasks"].started) == n  # knowledge present: no new onboarding
+
+
+def test_a_message_written_in_the_panel_is_not_copied_to_telegram(env, monkeypatch, tmp_path):
+    import time
+    from factory import appsettings as AS
+    from factory.overseer import telegram as TG
+    svc, tb, cid, state = env
+    monkeypatch.setattr(TG, "STATE", tmp_path / "tg.json")
+    prefs = AS.load_prefs()
+    prefs["telegram"]["chats"] = [{"id": 7}]
+    monkeypatch.setattr(AS, "load_prefs", lambda: prefs)
+    m = FakeMessenger()
+    bridge = OvTelegram(m, svc)
+    bridge.set_current(7, cid)
+    svc.post(cid, "dal pannello")  # via pannello
+    assert store.load(cid)["via"] == "pannello"
+    m.panel_seen = time.time()  # the panel is in use: nothing goes to the phone
+    svc.update_conv(cid, lambda c: (store.add_item(c, "assistant", text="risposta"),
+                                    store.add_item(c, "delivery", summary="fatto")))
+    asyncio.run(bridge.on_conv("t", cid))
+    assert m.sent == []
+    m.panel_seen = 0  # away from the panel: what needs the user arrives, the chatter does not
+    svc.update_conv(cid, lambda c: (store.add_item(c, "assistant", text="altro"),
+                                    store.add_item(c, "error", text="rotto")))
+    asyncio.run(bridge.on_conv("t", cid))
+    texts = " ".join(s[2] or "" for s in m.sent)
+    assert "rotto" in texts and "altro" not in texts

@@ -211,7 +211,8 @@ class Overseer:
         conv["busy"] = cid in self._tasks and not self._tasks[cid].done()
         return conv
 
-    def create(self, text: str = "", title: str = "", max_usd: float | None = None, mock: bool = False) -> dict[str, Any]:
+    def create(self, text: str = "", title: str = "", max_usd: float | None = None, mock: bool = False,
+               via: str = "pannello") -> dict[str, Any]:
         from ..config import limits_config
         default = float((limits_config().get("overseer") or {}).get("max_usd") or 10)
         conv = store.new(title or (text.strip().splitlines()[0][:80] if text.strip() else ""), max_usd or default)
@@ -219,7 +220,7 @@ class Overseer:
             conv["mock"] = True
             store.save(conv)
         if text.strip():
-            self.post(conv["id"], text)
+            self.post(conv["id"], text, via=via)
         return self.get(conv["id"])
 
     def settings(self, cid: str, title: str | None = None, autonomy: str | None = None,
@@ -241,14 +242,17 @@ class Overseer:
         return self.get(cid)
 
     # -- messages --------------------------------------------------------------------------------------------
-    def post(self, cid: str, text: str) -> dict[str, Any]:
+    def post(self, cid: str, text: str, via: str = "pannello") -> dict[str, Any]:
+        """A message to the agent. `via` (pannello, telegram) is where the user wrote it: the replies go back
+        there, so a message written in the panel does not also ring the phone (overseer/telegram.py)."""
         text = str(text or "").strip()
         if not text:
             raise ValueError("messaggio vuoto")
         busy = cid in self._tasks and not self._tasks[cid].done()
 
         def add(c: dict[str, Any]) -> None:
-            store.add_item(c, "user", text=text[:20000], queued=busy)
+            store.add_item(c, "user", text=text[:20000], queued=busy, via=via)
+            c["via"] = via
             if busy:
                 c["queue"].append(text[:20000])
             if c.get("title") in (None, "", "Nuova conversazione"):
@@ -258,7 +262,8 @@ class Overseer:
             self._start(cid, text)
         return self.get(cid)
 
-    def answer(self, cid: str, card_id: int, answers: dict[str, Any], delegate: bool = False, note: str = "") -> dict[str, Any]:
+    def answer(self, cid: str, card_id: int, answers: dict[str, Any], delegate: bool = False, note: str = "",
+               via: str = "pannello") -> dict[str, Any]:
         """The user's answers to a question card, sent to the agent as the next message."""
         lines: list[str] = []
 
@@ -282,9 +287,9 @@ class Overseer:
             text += "\n\nPer quello che non ho indicato decidi tu (scegli le opzioni consigliate o ciò che serve meglio l'obiettivo)."
         if note.strip():
             text += f"\n\nNota: {note.strip()}"
-        return self.post(cid, text)
+        return self.post(cid, text, via=via)
 
-    async def decide(self, cid: str, card_id: int, approve: bool, note: str = "") -> dict[str, Any]:
+    async def decide(self, cid: str, card_id: int, approve: bool, note: str = "", via: str = "pannello") -> dict[str, Any]:
         """The user's go or no on a plan card or an action card. An approved action is run by the factory (a job
         for git operations); the outcome goes to the agent as the next message."""
         note = str(note or "").strip()[:4000]
@@ -305,22 +310,22 @@ class Overseer:
         if found["card"] == "plan":
             text = ("Piano approvato: avvia la costruzione." if approve else
                     "Piano da rivedere." ) + (f"\n\nNota: {note}" if note else "")
-            return self.post(cid, text)
+            return self.post(cid, text, via=via)
         if not approve:
-            return self.post(cid, f"Azione «{found.get('label')}» rifiutata." + (f"\n\nNota: {note}" if note else ""))
+            return self.post(cid, f"Azione «{found.get('label')}» rifiutata." + (f"\n\nNota: {note}" if note else ""), via=via)
         action, args = found.get("action"), dict((found.get("detail") or {}).get("args") or {})
         if action == "budget":
             self.settings(cid, max_usd=float(args["max_usd"]))
-            return self.post(cid, f"Budget della conversazione portato a ${float(args['max_usd']):.2f}.")
+            return self.post(cid, f"Budget della conversazione portato a ${float(args['max_usd']):.2f}.", via=via)
         conv = store.load(cid)
         proj = self.db.get_project(conv["project_id"]) if conv.get("project_id") else None
         if not proj or self.jobs is None:
-            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non eseguibile qui (nessun progetto).")
+            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non eseguibile qui (nessun progetto).", via=via)
         from .. import gitops
         try:
             job = gitops.start_job(self.jobs, self.db, proj, action, args, (found.get("detail") or {}).get("title") or action)
         except Exception as e:  # noqa: BLE001
-            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non avviata: {e}")
+            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non avviata: {e}", via=via)
         self.update_conv(cid, lambda c: store.add_item(c, "job", job=job["id"], title=job.get("title"), status="running"))
 
         async def follow() -> None:
@@ -331,7 +336,7 @@ class Overseer:
                     res = json.dumps(j.get("result"), ensure_ascii=False, default=str)[:3000]
                     self.post(cid, f"Azione «{found.get('label')}» approvata dall'utente ed eseguita dalla factory: "
                                    f"{j['status']}." + (f" Errore: {j.get('error')}" if j.get("error") else "")
-                              + f"\nRisultato: {res}")
+                              + f"\nRisultato: {res}", via=via)
                     return
         asyncio.get_running_loop().create_task(follow())
         return self.get(cid)

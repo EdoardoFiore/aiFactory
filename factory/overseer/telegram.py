@@ -112,9 +112,9 @@ class OvTelegram:
         cid = self.current(chat_id)
         try:
             if cid:
-                self.ov.post(cid, text)
+                self.ov.post(cid, text, via="telegram")
             else:
-                c = self.ov.create(text)
+                c = self.ov.create(text, via="telegram")
                 cid = c["id"]
                 self.set_current(chat_id, cid)
                 self.state["sent"][cid] = int(store.load(cid).get("seq") or 0)
@@ -204,7 +204,7 @@ class OvTelegram:
             cid, _, rest2 = rest.partition(":")
             card, _, yes = rest2.partition(":")
             try:
-                await self.ov.decide(cid, int(card), yes == "1", "via Telegram")
+                await self.ov.decide(cid, int(card), yes == "1", "", via="telegram")
             except (ValueError, KeyError) as e:
                 return str(e)[:150]
             if message_id:
@@ -253,7 +253,7 @@ class OvTelegram:
         delegate = all(v == "(decidi tu)" for v in a.answers.values())
         try:
             self.ov.answer(a.cid, a.card, {k: ("" if v == "(decidi tu)" else v) for k, v in a.answers.items()},
-                           delegate=delegate or any(v == "(decidi tu)" for v in a.answers.values()), note="via Telegram")
+                           delegate=delegate or any(v == "(decidi tu)" for v in a.answers.values()), via="telegram")
         except ValueError as e:
             await self.m._reply(token, a.chat_id, _esc(e))
 
@@ -293,9 +293,16 @@ class OvTelegram:
                                        {"text": "Rifiuta", "callback_data": f"ova:{cid}:{it['id']}:0"}]]}
             await self.m._reply(token, chat_id, text[:4000], kb)
 
+    def _panel_in_use(self) -> bool:
+        import time as _t
+        from ..notify import PANEL_ACTIVE_S
+        return _t.time() - float(getattr(self.m, "panel_seen", 0) or 0) < PANEL_ACTIVE_S
+
     async def on_conv(self, token: str, cid: str) -> None:
-        """New items of a conversation: everything to the chats it is current in; to the primary chat only what
-        needs the user, deliveries, errors and the budget warning."""
+        """New items of a conversation, sent where the user wrote the last message (no copy of what the panel
+        already shows): written on Telegram, the replies come back to the chats it is current in; written in
+        the panel, Telegram gets only what needs the user, deliveries, errors and the budget warning, and only
+        while the panel is not in use."""
         from .. import appsettings as AS
         try:
             c = store.load(cid)
@@ -308,7 +315,10 @@ class OvTelegram:
         self.state["sent"][cid] = max(i["id"] for i in new)
         self._save()
         chats = [ch["id"] for ch in AS.load_prefs()["telegram"]["chats"]]
-        watching = [ch for ch in chats if self.current(ch) == cid]
+        from_telegram = c.get("via") == "telegram"
+        if not from_telegram and self._panel_in_use():
+            return  # the user is looking at it in the panel
+        watching = [ch for ch in chats if self.current(ch) == cid] if from_telegram else []
         targets = watching or chats[:1]
         quiet = self.m._quiet() if hasattr(self.m, "_quiet") else False
         for chat_id in targets:
