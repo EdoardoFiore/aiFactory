@@ -91,7 +91,9 @@ def docker_available() -> bool:
 
 DEP_FILES = re.compile(r"^(requirements[\w.-]*\.(txt|in|lock)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
                        r"setup\.(py|cfg)|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.(toml|lock)|"
-                       r"go\.(mod|sum)|composer\.(json|lock)|Gemfile(\.lock)?|manifest\.json)$")
+                       r"go\.(mod|sum)|composer\.(json|lock)|Gemfile(\.lock)?|manifest\.json|"
+                       # toolchain pins: the install may fetch the toolchain they name (rustup, mise, uv)
+                       r"\.?mise\.toml|\.tool-versions|\.?devcontainer\.json|rust-toolchain(\.toml)?)$")
 _PREP_LOCKS: dict[str, asyncio.Lock] = {}
 
 

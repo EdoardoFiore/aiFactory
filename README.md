@@ -664,8 +664,10 @@ worktree, so the repository is not touched.
   inside. Its config is replaced by a copy with only the `core` and `extensions` sections: remotes,
   credentials and extra headers never reach a command.
 - **Pinned versions.** Without an explicit version in the CI, the image follows the repository's own
-  pins: `.nvmrc`, `.node-version`, `.python-version`, `.tool-versions`, `package.json` engines/volta,
-  `rust-toolchain.toml`, and the `*-version-file` inputs of setup actions.
+  pins: `.nvmrc`, `.node-version`, `.python-version`, `.tool-versions`, `mise.toml` (`[tools]`),
+  `devcontainer.json` (feature versions, the tag of a stack image), `package.json` engines/volta,
+  `rust-toolchain.toml`, and the `*-version-file` inputs of setup actions. Toolchain pins are part of
+  the prepared image's digest with the dependency files: changing one prepares a new image.
 - **Broken environment: stop, do not spend.** A run that runs commands first prepares its sandbox
   images, before any model call; if that fails the run ends at no cost («ambiente non disponibile»).
   If the sandbox fails during a run, gates stop and agents are stopped at once instead of trying

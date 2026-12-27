@@ -225,11 +225,99 @@ NODE_LTS = {"argon": "4", "boron": "6", "carbon": "8", "dubnium": "10", "erbium"
             "gallium": "16", "hydrogen": "18", "iron": "20", "jod": "22", "krypton": "24"}
 
 
+TOOL_NAMES = {"Python": ("python",), "JavaScript/TypeScript": ("node", "nodejs"), "Go": ("go", "golang")}
+VERSION_RX = {"Python": r"(3\.\d+)", "JavaScript/TypeScript": r"v?(\d+)", "Go": r"(1\.\d+)"}
+
+
+def _first_version(value: Any, lang: str) -> str:
+    """A major (Node) or major.minor version from a tool entry: "3.12", ["20", "18"], {version = "1.22"}."""
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    if isinstance(value, dict):
+        value = value.get("version", "")
+    m = re.match(VERSION_RX[lang], str(value).strip().removeprefix("lts/"))
+    return m.group(1) if m else ""
+
+
+def _mise_version(rel: dict[str, Path], lang: str) -> tuple[str, str]:
+    """The version a mise configuration pins ([tools] of mise.toml, .mise.toml, .config/mise.toml)."""
+    import tomllib
+    for name in ("mise.toml", ".mise.toml", ".config/mise.toml", "mise/config.toml"):
+        f = rel.get(name)
+        if not f or lang not in TOOL_NAMES:
+            continue
+        try:
+            tools = (tomllib.loads(_read(f)) or {}).get("tools") or {}
+        except (tomllib.TOMLDecodeError, ValueError):
+            continue
+        for t in TOOL_NAMES[lang]:
+            v = _first_version(tools.get(t), lang) if t in tools else ""
+            if v:
+                return v, name
+    return "", ""
+
+
+def _jsonc(text: str) -> Any:
+    """JSON with comments and trailing commas (devcontainer.json), without touching strings such as URLs."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+
+
+def _devcontainer_version(rel: dict[str, Path], lang: str) -> tuple[str, str]:
+    """The version a dev container pins: a feature's `version` option, or the tag of a stack image
+    (e.g. mcr.microsoft.com/devcontainers/python:1-3.12-bookworm, node:20)."""
+    for name in (".devcontainer/devcontainer.json", ".devcontainer.json"):
+        f = rel.get(name)
+        if not f or lang not in TOOL_NAMES:
+            continue
+        try:
+            dc = _jsonc(_read(f)) or {}
+        except ValueError:
+            continue
+        for feat, opts in (dc.get("features") or {}).items():
+            base = feat.rsplit("/", 1)[-1].split(":")[0]
+            if base in TOOL_NAMES[lang] and isinstance(opts, dict):
+                v = _first_version(opts.get("version"), lang)
+                if v:
+                    return v, name
+        img = str(dc.get("image") or "")
+        repo, _, tag = img.rpartition(":")
+        if repo and repo.rsplit("/", 1)[-1] in TOOL_NAMES[lang]:
+            m = re.search(r"(?:^|-)" + VERSION_RX[lang].replace("v?", ""), tag)
+            if m:
+                return m.group(1), name
+    return "", ""
+
+
 def _version_file(rel: dict[str, Path], lang: str, vers: dict[str, Any]) -> tuple[str, str]:
     """The runtime version the repository pins in its own files: (version, file), or ("", "").
 
     Read when the CI gives no explicit version: `*-version-file` inputs of setup actions, then the
-    usual files (.nvmrc, .node-version, .python-version, .tool-versions, package.json engines/volta)."""
+    usual files (.nvmrc, .node-version, .python-version, .tool-versions, mise.toml, devcontainer.json,
+    package.json engines/volta)."""
     def read(name: str) -> str:
         f = rel.get(name)
         return _read(f).strip() if f else ""
@@ -255,6 +343,12 @@ def _version_file(rel: dict[str, Path], lang: str, vers: dict[str, Any]) -> tupl
     m = re.search(rf"^{tool}\s+v?(\d+(?:\.\d+)?)", read(".tool-versions"), re.M) if tool else None
     if m:
         return m.group(1), ".tool-versions"
+    v, src = _mise_version(rel, lang)
+    if v:
+        return v, src
+    v, src = _devcontainer_version(rel, lang)
+    if v:
+        return v, src
     if lang == "JavaScript/TypeScript" and rel.get("package.json"):
         try:
             pkg = json.loads(read("package.json")) or {}

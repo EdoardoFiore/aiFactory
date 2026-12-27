@@ -1,4 +1,4 @@
-"""Cost controls: model escalation, context compaction size, prepared images and network of the install."""
+"""Cost controls and sandbox environments: model routing, context size, prepared images, install network."""
 import asyncio
 
 import pytest
@@ -214,3 +214,24 @@ def test_light_models_for_small_safe_work_and_the_strong_model_otherwise():
         assert _model_override(step, small, role) == role_config(role)["light"]
         assert _model_override(step, big, role) is None and _model_override(step, risky, role) is None
     assert "opus" not in role_config("interviewer")["model"]
+
+
+def test_toolchain_pins_from_mise_and_devcontainer_and_in_the_image_digest(tmp_path):
+    from factory import sandbox
+    from factory.detect import _jsonc, detect
+    assert _jsonc('{"u": "https://x//y", // note\n /* b */ "a": [1, 2,], "s": "a\\"b//c",}') == \
+        {"u": "https://x//y", "a": [1, 2], "s": 'a"b//c'}
+    (tmp_path / "package.json").write_text('{"name": "x", "scripts": {"test": "node --test"}}')
+    (tmp_path / "mise.toml").write_text('[tools]\nnode = ["20", "18"]\npython = "3.11"\n')
+    assert detect(tmp_path)["suggestions"]["sandbox_image"] == "node:20-bookworm"
+    (tmp_path / "mise.toml").unlink()
+    (tmp_path / ".devcontainer").mkdir()
+    dc = tmp_path / ".devcontainer" / "devcontainer.json"
+    dc.write_text('{\n  // dev container\n  "image": "mcr.microsoft.com/devcontainers/base:bookworm",\n'
+                  '  "features": {"ghcr.io/devcontainers/features/node:1": {"version": "18"}},\n}')
+    assert detect(tmp_path)["suggestions"]["sandbox_image"] == "node:18-bookworm"
+    before = sandbox._dep_digest(tmp_path, "node:18-bookworm", "npm install")
+    dc.write_text('{"features": {"ghcr.io/devcontainers/features/node:1": {"version": "22"}}}')
+    assert sandbox._dep_digest(tmp_path, "node:18-bookworm", "npm install") != before  # a new pin: a new image
+    for name in ("mise.toml", ".tool-versions", "rust-toolchain.toml"):
+        assert sandbox.DEP_FILES.match(name)
