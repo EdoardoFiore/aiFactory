@@ -919,6 +919,7 @@ class Engine:
                     ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
                     max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
                     soft_limit=compact_chars(model, int(ad.get("context_soft_limit_chars", 250000))),
+                    summarize=bool(ad.get("compaction_summary", True)),
                 )
         finally:
             if session is not None:

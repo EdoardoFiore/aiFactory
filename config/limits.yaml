@@ -49,6 +49,8 @@ agent_defaults:
                                      # past this size (~2.5 chars per token: about 100K tokens). Per model:
                                      # model_limits.<model>.compact_chars; a model with a long-prompt price tier
                                      # (prices.<model>.above) stays at 80% of it by itself (Haiku 5.5: 200000)
+  compaction_summary: true           # before condensing, the summarizer role (Haiku) summarizes the steps whose
+                                     # outputs the compaction drops; false: elide them without a summary
   prompt_budget_tokens: 40000       # a step's prompt size: `trunc` limits are a floor, room up to this goes to
                                     # the inputs they cut (per step: context_tokens; per role in models.yaml)
 

@@ -381,6 +381,11 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
 - **Context below price tiers.** An agent's conversation is condensed past `context_soft_limit_chars`
   (250000) or, for a model whose price rises past a prompt size, at 80% of that size (Haiku 5.5: 5x past
   100K tokens, so 200000 characters). The count includes tool-call arguments and tool definitions.
+  Before condensing, the `summarizer` role (Haiku) summarizes the steps whose outputs are dropped (files
+  read and what matters in them, changes, commands and errors, dead ends), like OpenHands' summarizing
+  condenser; the six most recent tool results stay verbatim and each summary folds in the previous one,
+  so the agent does not read the same files again. `compaction_summary: false` in `agent_defaults`
+  elides without a summary; a failed summary call does the same, with a warning.
 - **Ranked repository map.** Without an onboarding the planner and reviewers get a symbol map instead of
   PROJECT.md. It is ranked like Aider's repo map: files point to the files whose symbols they use, and
   PageRank, biased towards the identifiers and file names of the request (`feature`) or the changed
