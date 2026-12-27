@@ -48,6 +48,21 @@ class BranchLimit(ValueError):
     """Too many open factory branches in the project: finish or close some, or start anyway."""
 
 
+def follow_previous(db: Any, pipeline: dict[str, Any], project: dict[str, Any] | None,
+                    inputs: dict[str, Any]) -> dict[str, Any]:
+    """A follow-up (`previous` = a run id) with no `base` starts from the previous run's branch, however it is
+    started (panel, API, assistant, plan)."""
+    inputs = dict(inputs)
+    names = {i["name"] for i in pipeline.get("inputs", [])}
+    if {"previous", "base"} <= names and inputs.get("previous") and not inputs.get("base"):
+        prev = db.get_run(str(inputs["previous"]))
+        if not prev or prev.get("project_id") != (project or {}).get("id"):
+            raise ValueError("previous must be a run of the same project")
+        if prev.get("branch"):  # a previous run that changed nothing left no branch: start as usual
+            inputs["base"] = prev["branch"]
+    return inputs
+
+
 class Runner:
     def __init__(self, db: DB, bus: EventBus, skills: SkillRegistry):
         self.db = db
@@ -186,7 +201,7 @@ class Runner:
             g = await guard(self.db, project, pipeline)
             if not g["ok"]:
                 raise BranchLimit(g["message"])
-        clean = validate_inputs(pipeline, inputs or {})
+        clean = validate_inputs(pipeline, follow_previous(self.db, pipeline, project, inputs or {}))
         from . import related
         projects = self.db.list_projects()
         for spec in pipeline.get("inputs", []):  # related sources: known projects, valid URLs, never itself

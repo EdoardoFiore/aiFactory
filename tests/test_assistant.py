@@ -457,3 +457,21 @@ def test_quick_follow_up_starts_from_the_previous_branch(sample_repo: Path):
     with pytest.raises(ValueError):
         a._validate("start_run", {"pipeline": "quick", "project_id": "qp1",
                                   "inputs": {"request": "z", "previous": "missing"}})
+
+
+
+def test_a_run_started_with_previous_starts_from_its_branch(sample_repo: Path):
+    from factory import config as C
+    from factory.db import DB
+    from factory.pipeline import load_pipeline
+    from factory.runner import follow_previous
+
+    db = DB(C.DATA_DIR / "follow-prev.db")
+    db.add_project("qp2", "q2", str(sample_repo), {})
+    db.insert_run("rq-prev2", "qp2", "quick", {"request": "x"}, {})
+    db.update_run("rq-prev2", branch="factory/rq-prev2", status="done")
+    proj, quick = db.get_project("qp2"), load_pipeline("quick")
+    assert follow_previous(db, quick, proj, {"request": "y", "previous": "rq-prev2"})["base"] == "factory/rq-prev2"
+    assert follow_previous(db, quick, proj, {"previous": "rq-prev2", "base": "x"})["base"] == "x"  # given: kept
+    with pytest.raises(ValueError):
+        follow_previous(db, quick, proj, {"request": "z", "previous": "missing"})
