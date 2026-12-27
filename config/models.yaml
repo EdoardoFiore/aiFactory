@@ -166,7 +166,7 @@ model_limits:
   anthropic/claude-sonnet-5-6: {output: 128000, context: 1000000}
   anthropic/claude-opus-5-5: {output: 128000, context: 1000000}
   anthropic/claude-sonnet-5-5: {output: 128000, context: 1000000}
-  anthropic/claude-haiku-5-5: {output: 64000, context: 1000000}
+  anthropic/claude-haiku-5-5: {output: 128000, context: 1000000}
   gemini/gemini-3.1-pro-preview: {output: 65536, context: 1000000}
   gemini/gemini-3.8-flash: {output: 65536, context: 1000000}
   deepseek/deepseek-v4-pro: {output: 384000, context: 1000000}

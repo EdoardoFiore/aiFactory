@@ -40,7 +40,10 @@ agent_defaults:
   max_tool_output_chars: 20000
   max_http_output_chars: 12000       # response body shown to the model per third-party API call
   command_timeout_s: 300
-  context_soft_limit_chars: 400000   # older tool outputs are elided past this size
+  context_soft_limit_chars: 250000   # an agent's conversation (messages, tool calls, tool definitions) is condensed
+                                     # past this size (~2.5 chars per token: about 100K tokens). Per model:
+                                     # model_limits.<model>.compact_chars; a model with a long-prompt price tier
+                                     # (prices.<model>.above) stays at 80% of it by itself (Haiku 5.5: 200000)
   prompt_budget_tokens: 40000       # a step's prompt size: `trunc` limits are a floor, room up to this goes to
                                     # the inputs they cut (per step: context_tokens; per role in models.yaml)
 

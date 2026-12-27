@@ -18,7 +18,7 @@ from . import envcheck, repomap, sandbox, workspace
 from . import tools as T
 from .agent import run_agent
 from .budget import BudgetExceeded, RunBudget
-from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, SKILLS_DIR, limits_config, limits_for, load_yaml, mock_enabled, price_for, role_config,
+from .config import (DATA_DIR, PIPELINES_DIR, PROMPTS_DIR, SKILLS_DIR, compact_chars, limits_config, limits_for, load_yaml, mock_enabled, price_for, role_config,
                      role_models)
 from .db import DB
 from .events import EventBus
@@ -911,7 +911,7 @@ class Engine:
                 result = await run_agent(
                     ctx, role=role, system=system, user=user_prompt(step, tc, ctx, sid), tctx=tctx, groups=groups,
                     max_steps=max_steps, step_id=sid, final_schema=_schema(step), model_override=override,
-                    soft_limit=int(ad.get("context_soft_limit_chars", 400000)),
+                    soft_limit=compact_chars(model, int(ad.get("context_soft_limit_chars", 250000))),
                 )
         finally:
             if session is not None:

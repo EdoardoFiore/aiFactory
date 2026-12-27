@@ -14,7 +14,21 @@ if TYPE_CHECKING:
 ELIDED = "[older tool output elided to save context; call the tool again if you need it]"
 
 
-def _compact(messages: list[dict], soft_limit: int) -> list[dict]:
+def _size(m: dict) -> int:
+    """Characters a message sends: its text, its tool calls (names and arguments: a write_file carries a whole
+    file) and the thinking blocks that travel back in a tool loop."""
+    c = m.get("content")
+    n = sum(len(str(p.get("text") or "")) if isinstance(p, dict) else len(str(p)) for p in c) \
+        if isinstance(c, list) else len(str(c or ""))
+    for tc in m.get("tool_calls") or []:
+        f = tc.get("function") or tc
+        n += len(str(f.get("name") or "")) + len(str(f.get("arguments") or ""))
+    for b in m.get("thinking_blocks") or []:
+        n += len(str(b.get("thinking") or b.get("data") or ""))
+    return n + len(str(m.get("reasoning_content") or ""))
+
+
+def _compact(messages: list[dict], soft_limit: int, overhead: int = 0) -> list[dict]:
     """Past soft_limit chars, restart the conversation with the progress condensed into the task.
 
     Editing earlier messages (e.g. shortening old tool outputs) is refused by models that bind their
@@ -22,13 +36,14 @@ def _compact(messages: list[dict], soft_limit: int) -> list[dict]:
     tool loop those blocks must be sent back. So the history is never edited: a new conversation starts
     with the system prompt and one user message holding the task and a transcript of the steps so far
     (older tool outputs elided, the 6 most recent kept), and no thinking blocks to check."""
-    total = sum(len(str(m.get("content") or "")) for m in messages)
+    total = overhead + sum(_size(m) for m in messages)
     if total <= soft_limit or len(messages) <= 2:
         return messages
     system, task, rest = messages[0], messages[1], messages[2:]
     tool_idx = [i for i, m in enumerate(rest) if m.get("role") == "tool"]
     keep = set(tool_idx[-6:])
-    room = max(2000, int(soft_limit * 0.5) // max(1, len(keep)))
+    room = max(2000, int(max(soft_limit - overhead - _size(system) - _size(task), soft_limit // 4) * 0.5)
+               // max(1, len(keep)))
     lines: list[str] = []
     for i, m in enumerate(rest):
         if m.get("role") == "assistant":
@@ -51,8 +66,9 @@ def _compact(messages: list[dict], soft_limit: int) -> list[dict]:
 
 async def run_agent(ctx: "RunContext", *, role: str, system: str, user: str, tctx: T.ToolContext,
                     groups: list[str], max_steps: int, step_id: str, final_schema: dict | None = None,
-                    model_override: str | None = None, soft_limit: int = 400000) -> Any:
+                    model_override: str | None = None, soft_limit: int = 250000) -> Any:
     specs = T.specs_for(groups)
+    overhead = len(json.dumps(specs))  # tool definitions go with every request
     sys = system + (schema_instruction(final_schema) + "\nUse the tools first; give the JSON only as your final reply."
                     if final_schema else "")
     messages: list[dict] = [{"role": "system", "content": sys}, {"role": "user", "content": user}]
@@ -116,5 +132,5 @@ async def run_agent(ctx: "RunContext", *, role: str, system: str, user: str, tct
                 args = tc["arguments"]
             ctx.bus.publish(ctx.run_id, "tool", step_id, tool=tc["name"], args=args,
                             output=out[:1500], error=err, n=tool_count)
-        messages = _compact(messages, soft_limit)
+        messages = _compact(messages, soft_limit, overhead)
     return await finish("")

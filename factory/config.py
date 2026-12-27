@@ -83,8 +83,29 @@ def model_limits(model: str) -> dict[str, int]:
     cfg = models_config().get("model_limits", {})
     out = dict(DEFAULT_MODEL_LIMITS)
     out.update({k: int(v) for k, v in (cfg.get("default") or {}).items()})
-    out.update({k: int(v) for k, v in (cfg.get(model) or {}).items()})
+    out.update({k: int(v) for k, v in (cfg.get(model) or {}).items() if k in ("output", "context")})
     return out
+
+
+# Characters per token of the current Anthropic tokenizer ("1M tokens is roughly 2.5M characters"); code and
+# JSON run a little denser, so estimates from it lean towards more tokens, which is the safe side here.
+CHARS_PER_TOKEN = 2.5
+
+
+def compact_chars(model: str, default: int) -> int:
+    """Size (characters) past which an agent's conversation is condensed, for this model.
+
+    model_limits.<model>.compact_chars wins. Otherwise a model whose price rises above a prompt size
+    (prices.<model>.above) is kept at 80% of the first such size, so a long tool loop does not slide into the
+    higher tier: e.g. Haiku 5.5 costs 5x past 100K tokens. The default (agent_defaults) caps both."""
+    explicit = ((models_config().get("model_limits") or {}).get(model) or {}).get("compact_chars")
+    if explicit:
+        return int(explicit)
+    p = models_config().get("prices", {}).get(model)
+    tiers = [int(k) for k in (p.get("above") or {})] if isinstance(p, dict) else []
+    if tiers:
+        return min(default, int(min(tiers) * CHARS_PER_TOKEN * 0.8))
+    return default
 
 
 def _triple(p: Any) -> tuple[float, float, float]:
