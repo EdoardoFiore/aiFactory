@@ -178,7 +178,8 @@ export interface OvQuestion {
 
 export interface OvItem {
   id: number;
-  kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn";
+  kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn"
+    | "task" | "plan" | "checks" | "verify" | "job";
   ts: number;
   text?: string;
   queued?: boolean;
@@ -205,8 +206,81 @@ export interface OvItem {
   created?: boolean;
   mode?: string;
   note?: string;
-  detail?: string;
+  detail?: string | { title?: string; steps?: string[]; warnings?: string[]; args?: Json };
   turn?: OvTurn;
+  // goldfish tasks, plan, checks, verification, actions
+  card?: "questions" | "plan" | "action";
+  run?: string;
+  task?: string;
+  label?: string;
+  title?: string;
+  status?: string;
+  outcome?: string;
+  cost?: number;
+  merged?: boolean;
+  conflict?: boolean;
+  plan?: string;
+  slices?: { id: string; title: string; depends: string[]; parallel: boolean }[];
+  estimate_usd?: number;
+  check?: { verdict: string; summary: string; must_fix: { issue: string; why: string; fix: string }[]; should_consider?: string[]; questions_for_user?: string[] };
+  round?: number;
+  approved?: boolean;
+  action?: string;
+  why?: string;
+  verdict?: string;
+  must_fix?: { issue: string; why: string; fix: string }[];
+  blocking?: string[];
+  ok?: boolean;
+  head?: string;
+  results?: { name: string; cmd: string; ok: boolean; seconds: number }[];
+  claims?: string[];
+  criteria?: string[];
+  waivers?: { check: string; reason: string }[];
+  verify?: { verdict: string; round: number; run: string; summary: string; blocking: string[]; items: { claim: string; status: string; evidence?: string }[] } | null;
+  reviews?: string[];
+  job?: string;
+}
+
+export interface OvTask {
+  id: string;
+  task: string;
+  label: string;
+  cid: string;
+  title: string;
+  status: string;
+  outcome: string | null;
+  cost: number;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  started: number;
+  ended: number | null;
+  models: string[];
+  error: string | null;
+  merge: { merged: boolean; conflicts?: string[] } | null;
+  factory?: boolean;
+}
+
+export interface OvEvent {
+  ts: number;
+  cid: string;
+  title: string;
+  kind: string;
+  text: string;
+  status?: string;
+  cost?: number;
+  run?: string;
+}
+
+export interface OvTaskInfo {
+  name: string;
+  title: string;
+  purpose: string;
+  when: string;
+  returns: string;
+  writes: boolean;
+  cost: string;
+  factory_only: boolean;
 }
 
 export interface OvAgent {
@@ -233,6 +307,7 @@ export interface OvTurn {
   skills: string[];
   commits: string[];
   shortstat: string;
+  api_calls?: number;
   cid?: string;
   title?: string;
 }
@@ -243,26 +318,40 @@ export interface OvActivity {
     title: string;
     status: string;
     spent: number;
+    tasks_spent: number;
     turns: number;
+    tasks: number;
+    actions: number;
     agents: number;
     commits: number;
     project: string | null;
+    project_id: string | null;
     branch: string | null;
     demo: string | null;
     updated_at: number;
     delivered: boolean;
+    waiting: boolean;
+    last_delivery: { ts: number; head: string | null; verify: string | null; summary: string; waivers: number } | null;
   }[];
   turns: OvTurn[];
-  by_model: Record<string, { cost: number; tokens_in: number; tokens_out: number }>;
+  tasks: OvTask[];
+  errors: { ts: number; cid: string; title: string; source: string; text: string; run?: string }[];
+  events: OvEvent[];
+  by_model: Record<string, { cost: number; tokens_in: number; tokens_out: number; calls: number }>;
   by_agent: Record<string, number>;
-  totals: { cost: number; turns: number; agents: number; conversations: number };
+  by_task: Record<string, { count: number; cost: number; failed: number }>;
+  daily: { day: string; elephant: number; goldfish: number }[];
+  totals: { cost: number; elephant: number; goldfish: number; turns: number; tasks: number; agents: number; calls: number; actions: number; errors: number; conversations: number; deliveries: number };
 }
 
 export interface OvConv {
   id: string;
   title: string;
-  status: "idle" | "working" | "waiting_user" | "interrupted" | "error";
+  status: "idle" | "queued" | "working" | "waiting_user" | "interrupted" | "error";
   busy?: boolean;
+  tasks_spent?: number;
+  tasks?: { id: string; task: string; label: string; status: string; cost?: number; started: number; ended?: number; max_usd: number; merge?: { merged: boolean } | null; factory?: boolean }[];
+  plan?: { status: string; round: number } | null;
   autonomy: "guided" | "delegated";
   max_usd: number;
   spent: number;
@@ -762,7 +851,13 @@ export interface Plan {
 
 export const api = {
   ovList: () => req<OvSummary[]>("GET", "/api/ov"),
-  ovActivity: () => req<OvActivity>("GET", "/api/ov-activity"),
+  ovActivity: (f: { cid?: string; project?: string; since?: number } = {}) =>
+    req<OvActivity>("GET", `/api/ov-activity?${new URLSearchParams(Object.entries(f).filter(([, v]) => v).map(([k, v]) => [k, String(v)])).toString()}`),
+  ovReport: (kind: "stato" | "errori" | "oggi") => req<{ kind: string; text: string }>("GET", `/api/ov-report/${kind}`),
+  ovLive: () =>
+    req<{ id: string; title: string; status: string; spent: number; since: number; demo: string | null; doing: string; tasks: { id: string; task: string; label: string; started: number }[] }[]>("GET", "/api/ov-live"),
+  ovTasks: () => req<OvTaskInfo[]>("GET", "/api/ov-tasks"),
+  ovDecide: (id: string, card: number, approve: boolean, note = "") => req<OvConv>("POST", `/api/ov/${id}/decide`, { card, approve, note }),
   ovNew: (text: string, max_usd?: number) => req<OvConv>("POST", "/api/ov", { text, max_usd }),
   ovGet: (id: string, after = 0) => req<OvConv>("GET", `/api/ov/${id}?after=${after}`),
   ovSend: (id: string, text: string) => req<OvConv>("POST", `/api/ov/${id}/message`, { text }),

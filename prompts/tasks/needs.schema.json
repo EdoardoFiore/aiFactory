@@ -1,0 +1,15 @@
+{"type": "object", "properties": {
+  "summary": {"type": "string"},
+  "needs": {"type": "array", "items": {"type": "object", "properties": {
+    "area": {"type": "string"}, "need": {"type": "string"}, "why": {"type": "string"},
+    "priority": {"type": "string", "enum": ["must", "should", "could"]},
+    "regulatory": {"type": "boolean"}, "sources": {"type": "array", "items": {"type": "string"}},
+    "confirmed": {"type": "boolean"}}, "required": ["area", "need", "priority"]}},
+  "integrations": {"type": "array", "items": {"type": "object", "properties": {
+    "name": {"type": "string"}, "purpose": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
+    "effort": {"type": "string"}, "note": {"type": "string"}}, "required": ["name", "purpose"]}},
+  "risks": {"type": "array", "items": {"type": "string"}},
+  "questions": {"type": "array", "items": {"type": "object", "properties": {
+    "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
+    "recommended": {"type": "string"}, "why": {"type": "string"}}, "required": ["question", "options", "recommended"]}}
+}, "required": ["summary", "needs", "questions"]}

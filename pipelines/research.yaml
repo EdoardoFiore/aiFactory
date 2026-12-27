@@ -1,5 +1,11 @@
 title: Ricerca approfondita
 category: studia
+task:
+  purpose: Deep web research on a topic (standards, libraries, approaches, comparisons) by parallel researchers, with a synthesis fact-checked by another provider.
+  when: A technical choice or a question the needs analysis cannot settle (which library, which standard, how others solve it). No project needed.
+  returns: report with sources and a feature brief (Markdown)
+  writes: false
+  cost: "0.50-3 $"
 use_when: >
   Raccogliere idee e informazioni dal web prima di decidere o di sviluppare.
 produces: >

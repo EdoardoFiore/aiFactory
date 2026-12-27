@@ -4,7 +4,6 @@ import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
 import { JobCard } from "../components/Jobs";
-import { QuickFeature } from "../components/QuickFeature";
 import { useJobs } from "../hooks";
 import { Issues } from "../components/Issues";
 import { Branches } from "../components/Branches";
@@ -37,6 +36,28 @@ const SETTINGS: [string, string, string][] = [
   ["preview_port", "Porta dell'anteprima", "es. 8000"],
   ["related_projects", "Fonti collegate (lette in sola lettura dai run)", "altri progetti, owner/repo o URL di siti, separati da virgola"],
 ];
+
+/** A request about this project: it opens a new conversation in the chat. */
+function AskBox(props: { project: string; onAsk: (text: string) => void }) {
+  const [text, setText] = useState("");
+  return (
+    <div className="quickfeat">
+      <div className="quickfeat__title">Chiedi al sovrintendente</div>
+      <textarea
+        rows={3}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={`Cosa fare su ${props.project}: una funzione, una correzione, una revisione…`}
+        aria-label="Richiesta per il progetto"
+      />
+      <div className="actions">
+        <button type="button" className="btn btn--primary" disabled={text.trim().length < 4} onClick={() => props.onAsk(text.trim())}>
+          Apri nella chat
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function ProjectsView(props: {
   projects: Project[];
@@ -99,9 +120,7 @@ export function ProjectsView(props: {
           <button type="button" className="btn btn--primary" onClick={props.onNewProject}>
             ✦ Nuovo progetto da zero
           </button>
-          <span className="dim">
-            Un'idea, tante domande, ricerca, scelta dello stack: poi il repository con spec e constitution, e la prima feature.
-          </span>
+          <span className="dim">Descrivi l'idea nella chat: il sovrintendente ti intervista, crea il progetto e lo costruisce con i goldfish.</span>
         </div>
         <ImportProject
           notify={props.notify}
@@ -138,7 +157,7 @@ export function ProjectsView(props: {
         {p && ptab === "branches" && <Branches project={p} notify={props.notify} openRun={props.onStarted} reloadProjects={props.reload} />}
         {!p && <Empty>Aggiungi un progetto: il percorso di un repository git locale.</Empty>}
         {p && ptab === "settings" && (
-          <QuickFeature project={p} notify={props.notify} onStarted={props.onStarted} onMore={(inputs) => props.onFeatureMore(p.id, inputs)} />
+          <AskBox project={p.name} onAsk={(request) => props.onFeatureMore(p.id, { request })} />
         )}
         {p && ptab === "settings" && (
           <form
@@ -346,7 +365,7 @@ export function ProjectsView(props: {
                 ▶ Anteprima
               </button>
               <button type="button" className="btn" onClick={() => props.onOnboard(p.id)}>
-                Avvia onboarding
+                Onboarding (chat)
               </button>
               <button
                 type="button"

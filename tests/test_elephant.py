@@ -1,0 +1,235 @@
+"""The elephant's gates (plan, delivery), approvals, reports and the Telegram bridge, with the goldfish faked."""
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from factory.db import DB
+from factory.events import EventBus
+from factory.overseer import Overseer, reports, store
+from factory.overseer import tasks as T
+from factory.overseer.engine import MockEngine
+from factory.overseer.telegram import OvTelegram, is_task_run
+from factory.overseer.tools import ToolBox
+
+
+class FakeTasks:
+    """Goldfish that finish at once with a scripted result per task type."""
+
+    def __init__(self, results: dict, conv_tasks: list | None = None):
+        self.results, self.started = results, []
+        self.conv_tasks = conv_tasks
+
+    async def start(self, task, inputs, label="", factory=False):
+        rid = f"r{len(self.started)}"
+        self.started.append((task, inputs))
+        return {"id": rid, "task": task}
+
+    async def wait(self, ids, timeout_min=0):
+        out = []
+        for rid in ids:
+            task = self.started[int(rid[1:])][0] if rid[1:].isdigit() and int(rid[1:]) < len(self.started) else "review"
+            res = self.results.get(task)
+            if isinstance(res, list):
+                res = res.pop(0)
+            out.append({"id": rid, "status": "done", "result": res})
+        return out
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    db = DB(tmp_path / "f.db")
+    svc = Overseer(db, EventBus(db), MockEngine())
+    svc.posted = []
+    monkeypatch.setattr(svc, "_start", lambda cid, text: svc.posted.append(text))  # no agent turn here
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    conv = store.new("fisio")
+    conv.update(workspace=str(ws), base="b0", cycle_base="b0")
+    store.save(conv)
+    tb = ToolBox(svc, conv["id"])
+    state = {"head": "h1", "tasks": FakeTasks({})}
+
+    async def head(self):
+        return state["head"]
+
+    async def clean(ws):
+        return []
+    monkeypatch.setattr(ToolBox, "_head", head)
+    monkeypatch.setattr(ToolBox, "tasks", property(lambda self: state["tasks"]))
+    monkeypatch.setattr(T, "dirty", clean)
+    return svc, tb, conv["id"], state
+
+
+def _plan_check(verdict):
+    return {"verdict": verdict, "summary": "ok" if verdict == "approve" else "manca il GDPR", "must_fix": [] if verdict == "approve" else ["GDPR"]}
+
+
+def test_an_approved_plan_waits_for_the_user_in_guided_mode(env):
+    svc, tb, cid, state = env
+    state["tasks"] = FakeTasks({"plan-check": _plan_check("approve")})
+    out = asyncio.run(tb.plan_submit("gestionale", "piano", [{"id": 1, "title": "agenda"}], 3))
+    c = store.load(cid)
+    assert "awaiting_user" in out and c["plan"]["status"] == "awaiting_user"
+    card = next(i for i in c["items"] if i.get("card") == "plan")
+    asyncio.run(svc.decide(cid, card["id"], True))
+    assert store.load(cid)["plan"]["status"] == "approved"
+    with pytest.raises(ValueError):
+        asyncio.run(svc.decide(cid, card["id"], True))
+
+
+def test_a_delegated_plan_needs_only_the_critic_and_a_rejected_one_gets_two_rounds(env):
+    svc, tb, cid, state = env
+    svc.settings(cid, autonomy="delegated")
+    state["tasks"] = FakeTasks({"plan-check": [_plan_check("revise"), _plan_check("revise")]})
+    assert '"revise"' in asyncio.run(tb.plan_submit("r", "p", []))
+    assert store.load(cid)["plan"]["status"] == "revise"
+    out = asyncio.run(tb.plan_submit("r", "p2", [], answers="GDPR: fuori ambito"))
+    assert "awaiting_user" in out  # second round: the user decides
+    assert state["tasks"].started[1][1]["round"] == 2 and "GDPR" in state["tasks"].started[1][1]["previous"]
+    state["tasks"] = FakeTasks({"plan-check": _plan_check("approve")})
+    store.load(cid)
+    svc.update_conv(cid, lambda c: c["plan"].update(status="revise"))
+    asyncio.run(tb.plan_submit("r", "p3", []))
+    assert store.load(cid)["plan"]["status"] == "approved"
+
+
+def _ready(svc, cid, monkeypatch, checks_ok=True):
+    async def checks(self):
+        res = {"head": "h1", "ok": checks_ok, "results": [] if checks_ok else
+               [{"name": "test", "ok": False, "cmd": "npm test", "code": 1, "tail": "1 failed", "seconds": 2}]}
+        self._update(lambda c: c.update(checks=res))
+        return "ok"
+    monkeypatch.setattr(ToolBox, "checks_run", checks)
+
+
+def test_delivery_of_changed_code_needs_plan_checks_review_and_screenshots(env, monkeypatch):
+    svc, tb, cid, state = env
+    _ready(svc, cid, monkeypatch, checks_ok=False)
+    out = asyncio.run(tb.deliver("fatto", ["agenda"]))
+    assert out.startswith("refused") and "plan" in out and "check test failed" in out
+    assert "review" in out and "screenshots" in out
+    assert not any(i["kind"] == "delivery" for i in store.load(cid)["items"])
+    # a waiver with its reason lets each gate pass, and the verifier has the last word
+    state["tasks"] = FakeTasks({"verify": {"verdict": "pass", "summary": "ok", "items": []}})
+    waivers = [{"check": k, "reason": "motivo"} for k in ("plan", "test", "review", "screenshots")]
+    out = asyncio.run(tb.deliver("fatto", ["agenda"], waivers=waivers))
+    assert "delivery card" in out
+    c = store.load(cid)
+    d = next(i for i in c["items"] if i["kind"] == "delivery")
+    assert {w["check"] for w in d["waivers"]} == {"plan", "test", "review", "screenshots"}
+    assert d["verify"]["verdict"] == "pass" and c["cycle_base"] == "h1"
+
+
+def test_the_verifier_sends_back_once_then_the_user_sees_its_findings(env, monkeypatch):
+    svc, tb, cid, state = env
+    _ready(svc, cid, monkeypatch)
+    svc.update_conv(cid, lambda c: (c.update(plan={"status": "approved", "request": "r"},
+                                             tasks=[{"id": "rv", "task": "review", "status": "done", "head": "h1"}]),
+                                    store.add_item(c, "shot", head="h1", path="a.png", width=1280)))
+    fail = {"verdict": "fail", "summary": "no", "blocking": ["export PDF non esiste"], "items": []}
+    state["tasks"] = FakeTasks({"verify": [fail, dict(fail)], "review": {"verdict": "ok"}})
+    out = asyncio.run(tb.deliver("fatto", ["export PDF"]))
+    assert "refused" in out and store.load(cid)["verify_round"] == 1
+    out = asyncio.run(tb.deliver("fatto", ["export PDF"], answers=[{"finding": "export", "reason": "rimosso"}]))
+    assert "open findings" in out
+    d = next(i for i in store.load(cid)["items"] if i["kind"] == "delivery")
+    assert d["verify"]["verdict"] == "fail" and d["answers"][0]["reason"] == "rimosso"
+
+
+def test_an_unchanged_workspace_delivers_without_gates(env):
+    svc, tb, cid, state = env
+    state["head"] = "b0"
+    assert "delivery card" in asyncio.run(tb.deliver("solo un'analisi"))
+
+
+def test_a_budget_change_is_an_approval_card(env):
+    svc, tb, cid, state = env
+    out = asyncio.run(tb.request_action("budget", {"max_usd": 25}, "serve di più"))
+    assert "error" not in out
+    card = next(i for i in store.load(cid)["items"] if i.get("card") == "action")
+    asyncio.run(svc.decide(cid, card["id"], True))
+    assert store.load(cid)["max_usd"] == 25
+
+
+def test_the_conversation_warns_once_at_80_percent_of_its_budget(env):
+    svc, tb, cid, state = env
+    svc.update_conv(cid, lambda c: c.update(max_usd=10, spent=8.5))
+    svc.update_conv(cid, lambda c: c.update(spent=9))
+    assert sum(1 for i in store.load(cid)["items"] if i["kind"] == "budget") == 1
+
+
+def test_the_catalog_lists_every_goldfish_task():
+    names = {t["name"] for t in T.catalog()}
+    assert {"needs", "plan-check", "build", "review", "security", "verify", "design-review"} <= names
+    text = T.catalog_text()
+    assert "plan-check" not in text.split("factory only")[0] or "factory" in text
+
+
+def test_reports_are_plain_text(env):
+    svc, tb, cid, state = env
+    for name, fn in reports.REPORTS.items():
+        assert isinstance(fn(svc), str) and fn(svc)
+
+
+def test_goldfish_runs_are_recognised_by_their_conversation_tag():
+    assert is_task_run({"limits": {"conversation": "abc"}})
+    assert is_task_run({"limits": '{"conversation": "abc"}'})
+    assert not is_task_run({"limits": {}}) and not is_task_run(None)
+
+
+class FakeMessenger:
+    def __init__(self):
+        self.sent = []
+
+    async def _reply(self, token, chat_id, text, markup=None):
+        self.sent.append(("reply", chat_id, text, markup))
+
+    async def _tg(self, token, method, **kw):
+        self.sent.append((method, kw.get("chat_id"), kw.get("text"), kw.get("reply_markup")))
+        return {"ok": True, "result": {"message_id": len(self.sent)}}
+
+    def _quiet(self):
+        return False
+
+
+def test_telegram_follows_the_current_conversation_and_answers_its_cards(env, monkeypatch, tmp_path):
+    from factory import appsettings as AS
+    from factory.overseer import telegram as TG
+    svc, tb, cid, state = env
+    monkeypatch.setattr(TG, "STATE", tmp_path / "tg.json")
+    prefs = AS.load_prefs()
+    prefs["telegram"]["chats"] = [{"id": 7}]
+    monkeypatch.setattr(AS, "load_prefs", lambda: prefs)
+    m = FakeMessenger()
+    bridge = OvTelegram(m, svc)
+    bridge.set_current(7, cid)
+    svc.update_conv(cid, lambda c: (store.add_item(c, "assistant", text="Ciao **mondo**"),
+                                    store.add_item(c, "card", card="questions", answered=False, questions=[
+                                        {"id": "who", "question": "Chi usa?", "options": ["Staff", "Pazienti"],
+                                         "recommended": "Staff"}])))
+    asyncio.run(bridge.on_conv("t", cid))
+    texts = [s[2] or "" for s in m.sent]
+    assert any("<b>mondo</b>" in t for t in texts) and any("Chi usa?" in t for t in texts)
+    asyncio.run(bridge.on_conv("t", cid))  # each item once
+    assert len(m.sent) == len(texts)
+    answered = {}
+    monkeypatch.setattr(svc, "answer", lambda c, card, ans, delegate=False, note="": answered.update(ans))
+    key = next(iter(bridge.asks))
+    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:0"))
+    assert answered == {"who": "Staff"} and not bridge.asks
+
+
+def test_telegram_palette_commands(env, monkeypatch, tmp_path):
+    from factory.overseer import telegram as TG
+    svc, tb, cid, state = env
+    monkeypatch.setattr(TG, "STATE", tmp_path / "tg.json")
+    m = FakeMessenger()
+    bridge = OvTelegram(m, svc)
+    for cmd in ("/stato", "/errori", "/oggi", "/chats", "/help"):
+        assert asyncio.run(bridge.command("t", 7, cmd, ""))
+    assert not asyncio.run(bridge.command("t", 7, "/runs", ""))
+    chats = next(s for s in m.sent if "Conversazioni" in (s[2] or ""))
+    assert any(f"ovc:{cid}" == b[0]["callback_data"] for b in chats[3]["inline_keyboard"][:-1])
+    asyncio.run(bridge.callback("t", 7, None, f"ovc:{cid}"))
+    assert bridge.current(7) == cid

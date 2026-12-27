@@ -1,5 +1,11 @@
 title: Onboarding progetto
 category: inizia
+task:
+  purpose: Study an existing project end to end (architecture, conventions, commands, risks) and write its knowledge for every later agent.
+  when: The first time the factory works on an existing project that has no knowledge yet (factory_status shows it), or after big changes.
+  returns: PROJECT.md (Markdown)
+  writes: false
+  cost: "1-5 $"
 use_when: >
   La prima cosa da fare su un progetto esistente: gli altri lavori usano ciò che impara.
 produces: >

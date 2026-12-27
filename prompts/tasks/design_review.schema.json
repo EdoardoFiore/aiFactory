@@ -1,0 +1,8 @@
+{"type": "object", "properties": {
+  "verdict": {"type": "string", "enum": ["pass", "changes"]},
+  "summary": {"type": "string"},
+  "keep": {"type": "array", "items": {"type": "string"}},
+  "findings": {"type": "array", "items": {"type": "object", "properties": {
+    "page": {"type": "string"}, "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+    "issue": {"type": "string"}, "fix": {"type": "string"}}, "required": ["page", "severity", "issue", "fix"]}}
+}, "required": ["verdict", "summary", "findings"]}

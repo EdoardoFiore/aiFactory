@@ -15,6 +15,7 @@ const STARTERS: [string, string][] = [
 
 const STATUS: Record<OvConv["status"], string> = {
   idle: "pronto",
+  queued: "in coda",
   working: "al lavoro",
   waiting_user: "attende te",
   interrupted: "interrotto",
@@ -46,7 +47,182 @@ const TOOL: Record<string, string> = {
   set_autonomy: "autonomia",
   budget: "controlla il budget",
   deliver: "consegna",
+  task_start: "avvia un goldfish",
+  task_wait: "attende i goldfish",
+  task_status: "stato dei goldfish",
+  task_cancel: "ferma un goldfish",
+  plan_submit: "sottopone il piano",
+  checks_run: "esegue i controlli",
+  checks_list: "elenca i controlli",
+  checks_set: "registra i controlli",
+  factory_status: "stato della factory",
+  project_settings: "impostazioni del progetto",
+  project_clone: "clona un repository",
+  request_action: "chiede un'approvazione",
 };
+
+const TASK: Record<string, string> = {
+  needs: "analisi delle necessità",
+  "plan-check": "critico del piano",
+  build: "costruttore",
+  review: "revisione",
+  security: "verifica di sicurezza",
+  verify: "verificatore",
+  "design-review": "revisione del design",
+  research: "ricerca",
+  "security-audit": "audit di sicurezza",
+  onboarding: "onboarding",
+};
+export const taskLabel = (t: string) => TASK[t] || t;
+
+const RUN_ST: Record<string, string> = {
+  queued: "in coda",
+  running: "al lavoro",
+  done: "finito",
+  failed: "fallito",
+  cancelled: "fermato",
+  budget_exceeded: "budget finito",
+  interrupted: "interrotto",
+};
+
+function TaskLine({ it }: { it: OvItem }) {
+  const st = it.status || "running";
+  const tone = st === "done" ? "ok" : st === "running" || st === "queued" ? "run" : "bad";
+  return (
+    <div className={`ov-task ov-task--${tone}`}>
+      <span className="ov-task__fish" aria-hidden="true">
+        ◇
+      </span>
+      <span className="ov-task__name">{taskLabel(it.task || "")}</span>
+      {it.label && <span className="ov-task__label">{it.label}</span>}
+      <span className={`ov-task__st ov-task__st--${tone}`}>{RUN_ST[st] || st}</span>
+      {it.cost !== undefined && st !== "running" && <span className="dim small">{usd(it.cost)}</span>}
+      {it.merged && <span className="tag tag--ok">unito al branch</span>}
+      {it.conflict && <span className="tag tag--warn">conflitto: lo risolve il sovrintendente</span>}
+      {it.run && (
+        <a className="linklike small" href={`#runs/${it.run}`}>
+          dettagli
+        </a>
+      )}
+    </div>
+  );
+}
+
+function PlanCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; notify: Notify; onDone: (c: OvConv) => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(!item.answered);
+  const ck = item.check;
+  const decide = async (ok: boolean) => {
+    setBusy(true);
+    try {
+      onDone(await api.ovDecide(conv.id, item.id, ok, note));
+    } catch (e) {
+      notify(String((e as Error).message), "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`ov-card ov-plan ${item.answered ? "ov-card--done" : ""}`}>
+      <div className="ov-plan__head">
+        <span className="tag">piano</span>
+        {ck && <span className={`tag ${ck.verdict === "approve" ? "tag--ok" : "tag--warn"}`}>critico: {ck.verdict === "approve" ? "approvato" : "chiede revisioni"}</span>}
+        {!!item.estimate_usd && <span className="dim small">stima {usd(item.estimate_usd)}</span>}
+        <span className="dim small">giro {item.round}</span>
+        {item.answered && <span className={`tag ${item.approved ? "tag--ok" : "tag--warn"}`}>{item.approved ? "avviato" : "da rivedere"}</span>}
+        <button className="linklike small" onClick={() => setOpen(!open)}>
+          {open ? "comprimi" : "leggi il piano"}
+        </button>
+      </div>
+      {!!item.slices?.length && (
+        <ol className="ov-slices">
+          {item.slices.map((x) => (
+            <li key={x.id}>
+              {x.title}
+              {x.depends.length > 0 && <span className="dim small"> · dopo {x.depends.join(", ")}</span>}
+              {x.parallel && x.depends.length === 0 && <span className="dim small"> · in parallelo</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {ck && (
+        <div className="ov-plan__critic">
+          <div className="dim small">{ck.summary}</div>
+          {ck.must_fix.map((m, i) => (
+            <div key={i} className="ov-plan__fix">
+              ✗ {m.issue} <span className="dim">— {m.fix}</span>
+            </div>
+          ))}
+          {(ck.questions_for_user || []).map((q, i) => (
+            <div key={i} className="ov-plan__q">
+              ? {q}
+            </div>
+          ))}
+        </div>
+      )}
+      {open && <Markdown text={item.plan || ""} />}
+      {!item.answered && (
+        <div className="ov-card__actions">
+          <input className="ov-card__note" placeholder="modifiche o note (facoltative)" value={note} onChange={(e) => setNote(e.target.value)} />
+          <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>
+            Avvia la costruzione
+          </button>
+          <button className="btn" disabled={busy} onClick={() => decide(false)}>
+            Chiedi modifiche
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; notify: Notify; onDone: (c: OvConv) => void }) {
+  const [busy, setBusy] = useState(false);
+  const d = (typeof item.detail === "object" && item.detail) || {};
+  const decide = async (ok: boolean) => {
+    setBusy(true);
+    try {
+      onDone(await api.ovDecide(conv.id, item.id, ok));
+    } catch (e) {
+      notify(String((e as Error).message), "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`ov-card ov-action ${item.answered ? "ov-card--done" : ""}`}>
+      <div className="ov-plan__head">
+        <span className="tag tag--warn">da approvare</span>
+        <b>{d.title || item.label}</b>
+        {item.answered && <span className={`tag ${item.approved ? "tag--ok" : ""}`}>{item.approved ? "approvata" : "rifiutata"}</span>}
+      </div>
+      {item.why && <p className="small">{item.why}</p>}
+      {!!d.steps?.length && (
+        <ul className="plain small dim">
+          {d.steps.map((x, i) => (
+            <li key={i}>$ {x}</li>
+          ))}
+        </ul>
+      )}
+      {(d.warnings || []).map((w, i) => (
+        <div key={i} className="small t-warn">
+          ⚠ {w}
+        </div>
+      ))}
+      {!item.answered && (
+        <div className="ov-card__actions">
+          <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>
+            Approva
+          </button>
+          <button className="btn" disabled={busy} onClick={() => decide(false)}>
+            Rifiuta
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function shortTarget(t: string | undefined, ws: string | null): string {
   if (!t) return "";
@@ -166,25 +342,72 @@ function QuestionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvCo
 }
 
 function Delivery({ item }: { item: OvItem }) {
+  const v = item.verify;
   return (
     <div className="ov-delivery">
       <div className="ov-delivery__head">
         <span className="tag tag--ok">consegna</span>
+        {v && (
+          <span className={`tag ${v.verdict === "pass" ? "tag--ok" : "tag--bad"}`} title={v.summary}>
+            verificatore: {v.verdict === "pass" ? "dichiarazioni confermate" : "rilievi aperti"}
+          </span>
+        )}
         {item.demo && (
           <a href={item.demo} target="_blank" rel="noreferrer" className="btn btn--primary btn--small">
             apri la demo ↗
           </a>
         )}
         {item.branch && <span className="dim small">branch {item.branch}</span>}
+        {item.head && <span className="dim small">commit {item.head.slice(0, 8)}</span>}
         {item.spent !== undefined && <span className="dim small">speso {usd(item.spent)}</span>}
       </div>
       <Markdown text={item.summary || ""} />
+      {v && v.verdict !== "pass" && (
+        <div className="ov-verify ov-verify--fail">
+          <div className="section-title">Il verificatore non ha accettato</div>
+          {v.blocking.map((b, i) => (
+            <div key={i}>✗ {b}</div>
+          ))}
+          {(item.answers as unknown as { finding: string; reason: string }[] | undefined)?.map((a, i) => (
+            <div key={i} className="dim small">
+              risposta del sovrintendente su «{a.finding}»: {a.reason}
+            </div>
+          ))}
+        </div>
+      )}
+      {!!item.claims?.length && (
+        <>
+          <div className="section-title">Cosa dichiara (controllato dal verificatore)</div>
+          <ul className="plain ov-checks">
+            {item.claims.map((c, i) => {
+              const bad = v?.items?.find((x) => x.claim === c);
+              return (
+                <li key={i} className={bad ? "t-warn" : ""} title={bad?.evidence}>
+                  {bad ? "?" : "✓"} {c}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
       {!!item.checks?.length && (
         <>
-          <div className="section-title">Verifiche</div>
-          <ul className="plain ov-checks">
+          <div className="section-title">Controlli eseguiti dalla factory</div>
+          <ul className="plain ov-checks small">
             {item.checks.map((c, i) => (
-              <li key={i}>✓ {c}</li>
+              <li key={i}>{c}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {!!item.waivers?.length && (
+        <>
+          <div className="section-title">Deroghe</div>
+          <ul className="plain small">
+            {item.waivers.map((w, i) => (
+              <li key={i} className="t-warn">
+                ⚠ {w.check}: {w.reason}
+              </li>
             ))}
           </ul>
         </>
@@ -255,7 +478,37 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
               </div>
             );
           case "card":
+            if (it.card === "plan") return <PlanCard key={it.id} item={it} conv={conv} notify={notify} onDone={setConv} />;
+            if (it.card === "action") return <ActionCard key={it.id} item={it} conv={conv} notify={notify} onDone={setConv} />;
             return <QuestionCard key={it.id} item={it} conv={conv} notify={notify} onDone={setConv} />;
+          case "task":
+            return <TaskLine key={it.id} it={it} />;
+          case "plan":
+            return (
+              <div key={it.id} className={`ov-sys ${it.verdict === "approve" ? "" : "t-warn"}`} title={(it.must_fix || []).map((m) => m.issue).join("\n")}>
+                critico del piano (giro {it.round}): {it.verdict === "approve" ? "approvato" : `chiede ${(it.must_fix || []).length} revisioni`}
+                {it.summary ? ` · ${it.summary.slice(0, 160)}` : ""}
+              </div>
+            );
+          case "checks":
+            return (
+              <div key={it.id} className={`ov-sys ${it.ok ? "" : "t-bad"}`}>
+                controlli della factory su {it.head?.slice(0, 8)}:{" "}
+                {(it.results || []).map((r) => `${r.ok ? "✓" : "✗"} ${r.name}`).join("  ") || it.note || "nessun comando trovato"}
+              </div>
+            );
+          case "verify":
+            return (
+              <div key={it.id} className="ov-verify ov-verify--fail">
+                verificatore (giro {it.round}): consegna rifiutata · {(it.blocking || []).join(" · ").slice(0, 400)}
+              </div>
+            );
+          case "job":
+            return (
+              <div key={it.id} className="ov-sys">
+                azione approvata in esecuzione: {it.title}
+              </div>
+            );
           case "demo":
             return (
               <div key={it.id} className="ov-sys">
@@ -280,7 +533,7 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
             return it.turn ? <TurnCard key={it.id} t={it.turn} compact /> : null;
           case "error":
             return (
-              <div key={it.id} className="ov-error" title={it.detail}>
+              <div key={it.id} className="ov-error" title={typeof it.detail === "string" ? it.detail : undefined}>
                 {it.text}
               </div>
             );
@@ -322,7 +575,7 @@ function Report({ conv }: { conv: OvConv }) {
       <div className="section-title">Resoconto</div>
       <ul className="plain small">
         <li>
-          {log.length} turni · {nAgents} subagenti · {commits} commit
+          {log.length} turni · {(conv.tasks || []).length} goldfish · {nAgents} subagenti · {commits} commit
         </li>
         {Object.entries(agents).map(([t, n]) => (
           <li key={t} className="dim">
@@ -334,6 +587,32 @@ function Report({ conv }: { conv: OvConv }) {
             {shortModel(m)} · {usd(c)}
           </li>
         ))}
+      </ul>
+    </div>
+  );
+}
+
+function Goldfish({ conv }: { conv: OvConv }) {
+  const ts = conv.tasks || [];
+  const running = ts.filter((t) => t.status === "running").length;
+  return (
+    <div>
+      <div className="section-title">
+        Goldfish {running ? `· ${running} al lavoro` : ""} · {usd(conv.tasks_spent || 0)}
+      </div>
+      <ul className="plain small ov-fish">
+        {ts
+          .slice(-14)
+          .reverse()
+          .map((t) => (
+            <li key={t.id} className={`ov-fish__row ov-fish--${t.status}`}>
+              <a href={`#runs/${t.id}`} className="linklike">
+                {t.status === "running" ? "◐" : t.status === "done" ? "●" : "✗"} {taskLabel(t.task)}
+              </a>
+              {t.label && <span className="dim"> {t.label.slice(0, 40)}</span>}
+              {t.cost !== undefined && <span className="dim"> · {usd(t.cost)}</span>}
+            </li>
+          ))}
       </ul>
     </div>
   );
@@ -357,7 +636,7 @@ function Side({ conv, setConv, notify }: { conv: OvConv; setConv: (c: OvConv) =>
         <dt>stato</dt>
         <dd className={`ov-st ov-st--${conv.status}`}>{STATUS[conv.status] || conv.status}</dd>
         <dt>speso</dt>
-        <dd>
+        <dd title={`sovrintendente ${usd(conv.spent - (conv.tasks_spent || 0))} · goldfish ${usd(conv.tasks_spent || 0)}`}>
           {usd(conv.spent)} di{" "}
           <input
             className="ov-budget"
@@ -407,6 +686,7 @@ function Side({ conv, setConv, notify }: { conv: OvConv; setConv: (c: OvConv) =>
           ■ ferma
         </button>
       )}
+      {!!conv.tasks?.length && <Goldfish conv={conv} />}
       {!!conv.log?.length && <Report conv={conv} />}
       {todos.length > 0 && (
         <>
@@ -432,6 +712,7 @@ export default function OverseerView(props: { notify: Notify; initial: string | 
   const [conv, setConv] = useState<OvConv | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [report, setReport] = useState<string | null>(null);
   const seq = useRef(0);
   const loading = useRef(false);
 
@@ -553,7 +834,7 @@ export default function OverseerView(props: { notify: Notify; initial: string | 
           ))}
         </ul>
       </Pane>
-      <Pane title={conv ? conv.title : "Sovrintendente"} className="ov-chat asst__chat" focused>
+      <Pane title={conv ? conv.title : "Chat"} className="ov-chat asst__chat" focused>
         {!cid && (
           <div className="asst__thread">
             <div className="asst__intro">
@@ -575,6 +856,37 @@ export default function OverseerView(props: { notify: Notify; initial: string | 
         )}
         {cid && conv && <Thread conv={conv} notify={props.notify} setConv={setConv} />}
         {cid && !conv && <div className="asst__thread dim">…</div>}
+        {report && (
+          <div className="ov-report">
+            <button className="linklike small ov-report__x" onClick={() => setReport(null)} aria-label="chiudi">
+              ✕
+            </button>
+            <pre>{report}</pre>
+          </div>
+        )}
+        <div className="ov-quick" aria-label="comandi rapidi">
+          {(
+            [
+              ["stato", "Stato e spesa"],
+              ["errori", "Errori 24 h"],
+              ["oggi", "Oggi"],
+            ] as const
+          ).map(([k, l]) => (
+            <button
+              key={k}
+              className="btn btn--small"
+              onClick={() =>
+                api
+                  .ovReport(k)
+                  .then((r) => setReport(r.text))
+                  .catch((e) => props.notify(String(e), "bad"))
+              }
+              title={`come /${k} su Telegram`}
+            >
+              /{k} <span className="dim">{l}</span>
+            </button>
+          ))}
+        </div>
         <div className="asst__input">
           <textarea
             value={text}

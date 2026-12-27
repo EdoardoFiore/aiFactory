@@ -1,0 +1,60 @@
+title: Verifica di sicurezza
+category: verifica
+task:
+  purpose: Security verification of one flow or function (login, permissions, payments, uploads, personal data), with a second check of each finding by another provider.
+  when: When a slice touches authentication, permissions, personal or health data, payments or uploads; before delivery of such work. For a full audit of a whole project use security-audit.
+  returns: findings confirmed by the second check, with the attack path and the fix (Markdown report)
+  writes: false
+  cost: "0.20-1.50 $"
+description: >
+  Un revisore di sicurezza segue il flusso indicato come farebbe un attaccante; un secondo controllo di un
+  altro provider conferma o scarta ogni rilievo.
+workspace: read
+ref_input: head
+result: report
+inputs:
+  - {name: scope, type: text, required: true, label: "Flusso o funzione da verificare (e i percorsi)"}
+  - {name: base, type: text, label: "Commit base (vuoto = tutto il codice del flusso)"}
+  - {name: head, type: text, default: HEAD, label: "Commit da verificare"}
+  - {name: focus, type: text, label: "Cosa deve fare il codice"}
+limits: {max_usd: 2, max_wall_minutes: 30, pause_on_warn: false}
+steps:
+  - id: diff
+    type: builtin
+    fn: diff
+    when: "inputs.base"
+    args: {base: "{{ inputs.base }}"}
+  - id: review
+    name: Revisione di sicurezza
+    type: agent
+    role: reviewer_security
+    tools: [read]
+    max_steps: 40
+    prompt: tasks/security.md
+    schema: shared/review.schema.json
+  - id: second
+    name: Secondo controllo
+    type: agent
+    role: cross_reviewer
+    when: "a.review.findings"
+    tools: [read]
+    max_steps: 30
+    prompt: tasks/security_second.md
+    schema: tasks/second.schema.json
+  - id: save
+    type: write
+    path: "{{ run_dir }}/SECURITY.md"
+    content: |
+      # Verifica di sicurezza: {{ inputs.scope[:120] }}
+      {{ a.review.summary }}
+      {% for f in a.review.findings %}{% set s = (a.second.checks[loop.index0] if a.second and a.second.checks|length > loop.index0 else none) %}
+      - [{{ f.severity }}] {{ f.title }} ({{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}){% if s %} — secondo controllo: {{ s.verdict }}{% if s.note %} ({{ s.note }}){% endif %}{% endif %}
+        {{ f.description }} → {{ f.fix }}
+      {% else %}
+      Nessun rilievo.
+      {% endfor %}
+    output: report_file
+  - id: report
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/SECURITY.md"}

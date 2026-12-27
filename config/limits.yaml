@@ -2,12 +2,16 @@ global:
   daily_usd: 35          # hard stop for all runs together, per calendar day
   monthly_usd: 300       # hard stop per calendar month
   project_daily_usd: 25  # hard stop per project per day
-  max_concurrent_runs: 2
-  max_parallel_llm_calls: 6
+  max_concurrent_runs: 12   # runs at once (the overseer's goldfish tasks are runs); models run in the cloud,
+                            # the machine's limit is Docker: each build task has a dev box
+  max_parallel_llm_calls: 16
   resume_on_restart: true  # runs a stop or crash of the server cut short start again by themselves
 
 overseer:                # the chat agent (docs/OVERSEER.md)
-  max_usd: 10            # default budget of one conversation (the user changes it in the chat)
+  max_usd: 10            # default budget of one conversation, its goldfish tasks included (the user changes it)
+  max_concurrent: 4      # conversations working at the same time (the others wait their turn)
+  max_tasks_per_conversation: 6
+  max_tasks_total: 12
   devbox:                # the conversation's container: every shell command of the agent runs there
     image: node:22-bookworm
     memory: 4g

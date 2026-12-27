@@ -22,7 +22,7 @@ STEP_KEYS = {
     "per_round", "reset_each_round", "hard_max_rounds", "extend_if", "message", "on_reject", "auto_approve_if", "scope", "questions",
     "auto_answer_if", "summary", "path", "content", "fn", "args", "pipeline", "inputs", "fold", "limit", "title",
 }
-TOP_KEYS = {"name", "title", "description", "category", "use_when", "produces", "inputs", "limits", "workspace",
+TOP_KEYS = {"task", "name", "title", "description", "category", "use_when", "produces", "inputs", "limits", "workspace",
             "needs_project", "ref_input", "result", "outcome", "exports", "updates_branch", "steps"}
 EXPR_KEYS = ("when", "until", "auto_approve_if", "auto_answer_if", "items", "outcome")
 INPUT_REF = re.compile(r"\binputs\.([A-Za-z_]\w*)")

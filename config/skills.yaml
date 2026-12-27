@@ -30,6 +30,12 @@ vendor:
     kind: plugin
     license: Apache-2.0
     exclude: [site, tests, tools, scripts, .github, .vscode, openai, com.github.copilot, adapters]
+  - name: frontend-design   # Anthropic's frontend design skill: distinctive, intentional UI instead of template looks
+    repo: https://github.com/anthropics/claude-plugins-official
+    ref: c9308d8f85c0dd11919e9c9620743e5246980241
+    path: plugins/frontend-design
+    kind: plugin
+    license: Apache-2.0
   - name: claude-code-setup
     repo: https://github.com/anthropics/claude-plugins-official
     ref: c9308d8f85c0dd11919e9c9620743e5246980241

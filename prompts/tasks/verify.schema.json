@@ -1,0 +1,8 @@
+{"type": "object", "properties": {
+  "verdict": {"type": "string", "enum": ["pass", "fail"]},
+  "summary": {"type": "string"},
+  "items": {"type": "array", "items": {"type": "object", "properties": {
+    "claim": {"type": "string"}, "status": {"type": "string", "enum": ["verified", "false", "unproven"]},
+    "evidence": {"type": "string"}}, "required": ["claim", "status"]}},
+  "blocking": {"type": "array", "items": {"type": "string"}}
+}, "required": ["verdict", "summary", "items", "blocking"]}

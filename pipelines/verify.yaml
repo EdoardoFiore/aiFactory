@@ -1,0 +1,38 @@
+title: Verifica dell'esito
+category: verifica
+task:
+  purpose: Before delivery, a model of another provider checks what the overseer claims against the repository, the checks the factory ran and the screenshots.
+  when: Started by the factory when the overseer delivers (deliver); not started by hand.
+  returns: verdict (pass or fail), each claim and criterion with verified/false/unproven and the evidence (JSON)
+  writes: false
+  cost: "0.03-0.40 $"
+description: >
+  Un verificatore di un altro provider confronta ciò che il Sovrintendente dichiara di aver fatto con il
+  codice, gli esiti dei controlli eseguiti dalla fabbrica e le schermate. Se trova dichiarazioni false o
+  criteri non soddisfatti la consegna è rifiutata.
+workspace: read
+ref_input: head
+result: verdict
+inputs:
+  - {name: request, type: text, required: true, label: "Richiesta e decisioni dell'utente"}
+  - {name: claims, type: text, required: true, label: "Cosa dichiara la consegna"}
+  - {name: criteria, type: text, label: "Criteri di accettazione"}
+  - {name: checks, type: text, label: "Controlli eseguiti dalla fabbrica (comandi ed esiti)"}
+  - {name: evidence, type: text, label: "Altre prove: revisioni, schermate, demo"}
+  - {name: base, type: text, required: true, label: "Commit base"}
+  - {name: head, type: text, default: HEAD, label: "Commit consegnato"}
+  - {name: previous, type: text, label: "Rilievi del giro precedente e risposte"}
+limits: {max_usd: 1, max_wall_minutes: 20, pause_on_warn: false}
+steps:
+  - id: diff
+    type: builtin
+    fn: diff
+    args: {base: "{{ inputs.base }}", max_chars: 120000}
+  - id: verdict
+    name: Verifica
+    type: agent
+    role: outcome_verifier
+    tools: [read]
+    max_steps: 30
+    prompt: tasks/verify.md
+    schema: tasks/verify.schema.json

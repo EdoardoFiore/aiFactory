@@ -1,0 +1,8 @@
+{"type": "object", "properties": {
+  "verdict": {"type": "string", "enum": ["approve", "revise"]},
+  "summary": {"type": "string"},
+  "must_fix": {"type": "array", "items": {"type": "object", "properties": {
+    "issue": {"type": "string"}, "why": {"type": "string"}, "fix": {"type": "string"}}, "required": ["issue", "why", "fix"]}},
+  "should_consider": {"type": "array", "items": {"type": "string"}},
+  "questions_for_user": {"type": "array", "items": {"type": "string"}}
+}, "required": ["verdict", "summary", "must_fix"]}

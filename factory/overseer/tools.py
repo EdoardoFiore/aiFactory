@@ -10,6 +10,7 @@ import shlex
 import time
 from pathlib import Path
 from typing import Any, Callable
+from asyncio import sleep as asyncio_sleep
 
 from .. import projects as P
 from .. import workspace as W
@@ -246,11 +247,249 @@ class ToolBox:
         if code or not f.exists():
             return [{"type": "text", "text": f"error: screenshot failed: {out[-1200:]}"}]
         info = out.strip().splitlines()[-1] if out.strip() else "{}"
+        head = await self._head()
         self._update(lambda c: store.add_item(c, "shot", file=name, path=path or "/", width=width,
-                                              full_page=bool(full_page)))
+                                              full_page=bool(full_page), head=head, info=info[:600]))
         data = base64.b64encode(f.read_bytes()).decode()
         return [{"type": "image", "data": data, "mimeType": "image/jpeg"},
-                {"type": "text", "text": f"{url} ({width}x{height}{', full page' if full_page else ''}): {info}"}]
+                {"type": "text", "text": f"{url} ({width}x{height}{', full page' if full_page else ''}): {info}\n"
+                                         f"saved as {f} (pass such paths to the design-review task)"}]
+
+    # -- helpers for tasks and gates -------------------------------------------------------------------------
+    async def _head(self) -> str | None:
+        ws = self.conv().get("workspace")
+        if not ws or not Path(ws).is_dir():
+            return None
+        try:
+            return (await W.git("rev-parse", "HEAD", cwd=Path(ws), timeout=30)).strip()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def left(self) -> float:
+        """Budget the conversation has left (its own cap, within the factory's caps)."""
+        return self.svc.turn_cap(self.conv())
+
+    @property
+    def tasks(self) -> Any:
+        from .tasks import Tasks
+        return Tasks(self)
+
+    async def task_start(self, task: str, inputs: dict[str, Any], label: str = "") -> str:
+        return json.dumps(await self.tasks.start(task, inputs or {}, label), ensure_ascii=False)
+
+    async def task_wait(self, ids: list[str], timeout_min: float = 20) -> str:
+        return json.dumps(await self.tasks.wait(ids or [], timeout_min), ensure_ascii=False, default=str)[:60000]
+
+    def task_status(self) -> str:
+        return json.dumps(self.tasks.status(), ensure_ascii=False)
+
+    async def task_cancel(self, rid: str) -> str:
+        return await self.tasks.cancel(rid)
+
+    # -- plan gate -------------------------------------------------------------------------------------------
+    async def plan_submit(self, request: str, plan: str, slices: list[dict[str, Any]], estimate_usd: float = 0,
+                          answers: str = "") -> str:
+        """The plan goes to a critic of another provider; approved, it waits for the user's go in guided mode."""
+        conv = self.conv()
+        if not conv.get("workspace"):
+            return "error: open or create the project first: the critic reads the spec in the repository"
+        from .tasks import dirty
+        d = await dirty(conv["workspace"])
+        if d:
+            return "error: commit the spec, glossary and plan files first (the critic reads the last commit):\n" + "\n".join(d[:20])
+        prev = conv.get("plan") or {}
+        rnd = int(prev.get("round") or 0) + 1 if prev.get("status") in ("revise", "rejected_by_user") else 1
+        previous = ""
+        if rnd > 1:
+            previous = json.dumps({"findings": (prev.get("check") or {}).get("must_fix"),
+                                   "user_note": prev.get("user_note"), "answers": answers}, ensure_ascii=False)
+        head = await self._head()
+        st = await self.tasks.start("plan-check", {"request": request, "plan": plan, "head": head, "round": rnd,
+                                                   "previous": previous}, "piano", factory=True)
+        if st.get("error"):
+            return "error: " + st["error"]
+        res = (await self.tasks.wait([st["id"]], 25))[0]
+        check = res.get("result") if isinstance(res.get("result"), dict) else None
+        if not check:
+            return f"error: the plan check did not finish ({res.get('status')}: {res.get('error') or res.get('note')})"
+        clean_slices = [{"id": str(x.get("id") or i + 1)[:20], "title": str(x.get("title") or "")[:200],
+                         "depends": [str(d) for d in x.get("depends") or []][:20],
+                         "parallel": bool(x.get("parallel", True))}
+                        for i, x in enumerate(slices or []) if isinstance(x, dict)][:40]
+        guided = conv.get("autonomy") != "delegated"
+        approved = check.get("verdict") == "approve"
+        if approved:
+            status = "awaiting_user" if guided else "approved"
+        else:
+            status = "awaiting_user" if rnd >= 2 else "revise"
+        entry = {"round": rnd, "status": status, "plan": plan[:30000], "request": request[:8000],
+                 "slices": clean_slices, "estimate_usd": float(estimate_usd or 0), "head": head, "check": check,
+                 "check_run": st["id"], "at": time.time()}
+
+        def upd(c: dict[str, Any]) -> None:
+            c["plan"] = entry
+            if status == "awaiting_user":
+                store.add_item(c, "card", card="plan", plan=plan[:30000], slices=clean_slices,
+                               estimate_usd=entry["estimate_usd"], check=check, round=rnd, answered=False,
+                               questions=[])
+            else:
+                store.add_item(c, "plan", status=status, round=rnd, verdict=check.get("verdict"),
+                               summary=str(check.get("summary") or "")[:1500], must_fix=check.get("must_fix") or [])
+        self._update(upd)
+        if status == "approved":
+            return json.dumps({"status": "approved", "critic": check, "next": "Start the build tasks now."},
+                              ensure_ascii=False)
+        if status == "revise":
+            return json.dumps({"status": "revise", "round": rnd, "critic": check,
+                               "next": "Fix the plan (or answer each must_fix with a reason), commit, and call "
+                                       "plan_submit again with `answers`. One more round, then the user decides."},
+                              ensure_ascii=False)
+        return json.dumps({"status": "awaiting_user", "critic": check,
+                           "next": "The plan is shown to the user as a card with the critic's verdict. End your turn "
+                                   "now with one short sentence: the user's go (or requested changes) arrives as the "
+                                   "next message."}, ensure_ascii=False)
+
+    # -- checks ----------------------------------------------------------------------------------------------
+    async def checks_run(self) -> str:
+        from . import checks as K
+        head = await self._head()
+        if not head:
+            return "error: no workspace"
+        res = await K.run(self, head)
+        self._update(lambda c: (c.update(checks=res), store.add_item(c, "checks", ok=res["ok"], head=head,
+                                                                      results=[{k: r[k] for k in ("name", "cmd", "ok", "seconds")}
+                                                                               for r in res["results"]],
+                                                                      note=res.get("note"))))
+        return json.dumps(res, ensure_ascii=False)[:30000]
+
+    def checks_list(self) -> str:
+        from . import checks as K
+        conv = self.conv()
+        proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        return json.dumps(K.commands(conv, proj), ensure_ascii=False)
+
+    def checks_set(self, checks: list[dict[str, Any]]) -> str:
+        """Extra checks of the project (kept in its settings): e.g. the end-to-end suite."""
+        conv = self.conv()
+        if not conv.get("project_id"):
+            return "error: no project"
+        proj = self.svc.db.get_project(conv["project_id"])
+        clean = [{"name": str(x.get("name") or "extra")[:60], "cmd": str(x["cmd"])[:600],
+                  "dir": str(x.get("dir") or ".")[:200]} for x in checks or [] if isinstance(x, dict) and x.get("cmd")][:10]
+        st = dict(proj.get("settings") or {})
+        st["overseer_checks"] = clean
+        self.svc.db.update_project_settings(proj["id"], st)
+        return json.dumps({"overseer_checks": clean}, ensure_ascii=False)
+
+    # -- factory and projects --------------------------------------------------------------------------------
+    def factory_status(self) -> str:
+        from ..budget import start_of_month
+        from ..config import active_template, templates
+        from .tasks import catalog
+        g = limits_config().get("global") or {}
+        db = self.svc.db
+        convs = []
+        for c in store.list_all()[:20]:
+            convs.append({"id": c["id"], "title": c["title"], "status": c["status"], "spent": round(c.get("spent") or 0, 3)})
+        running = [{"id": r["id"], "pipeline": r["pipeline"], "status": r["status"]}
+                   for r in db.list_runs(limit=60) if r["status"] in ("queued", "running", "waiting")]
+        projects = []
+        for p in db.list_projects():
+            kdir = DATA_DIR / "knowledge" / p["id"]
+            projects.append({"id": p["id"], "name": p["name"], "path": p["path"],
+                             "knowledge": (kdir / "PROJECT.md").is_file()})
+        tid = active_template()
+        return json.dumps({
+            "spend": {"today": round(db.spend_since(start_of_day()), 3), "daily_cap": g.get("daily_usd"),
+                      "month": round(db.spend_since(start_of_month()), 3), "monthly_cap": g.get("monthly_usd"),
+                      "conversation_left": self.left()},
+            "model_template": (templates().get(tid) or {}).get("name") or tid,
+            "projects": projects, "conversations": convs, "runs_active": running,
+            "limits": {"tasks_per_conversation": (limits_config().get("overseer") or {}).get("max_tasks_per_conversation"),
+                       "tasks_total": (limits_config().get("overseer") or {}).get("max_tasks_total"),
+                       "conversations_at_once": (limits_config().get("overseer") or {}).get("max_concurrent")},
+            "tasks": [t["name"] for t in catalog()]}, ensure_ascii=False)
+
+    def project_settings(self, project_id: str = "", changes: dict[str, Any] | None = None) -> str:
+        """Read a project's settings (commands, sandbox, dev box image) or change them (local, no approval)."""
+        conv = self.conv()
+        pid = project_id or conv.get("project_id")
+        proj = self.svc.db.get_project(pid) if pid else None
+        if not proj:
+            return "error: unknown project"
+        if changes:
+            from .. import projects as PJ
+            st = dict(proj.get("settings") or {})
+            for k, v in changes.items():
+                if any(w in k.lower() for w in ("key", "token", "secret", "password")):
+                    return f"error: {k}: secrets are set by the user in the panel, never by an agent"
+                st[k] = v
+            st = PJ.clean_settings(st)
+            self.svc.db.update_project_settings(proj["id"], st)
+            proj = self.svc.db.get_project(proj["id"])
+        st = {k: v for k, v in (proj.get("settings") or {}).items()
+              if not any(w in k.lower() for w in ("key", "token", "secret", "password"))}
+        return json.dumps({"id": proj["id"], "name": proj["name"], "path": proj["path"], "settings": st},
+                          ensure_ascii=False, default=str)[:20000]
+
+    async def project_clone(self, url: str, name: str = "", branch: str = "") -> str:
+        """Clone a repository (GitHub or any git URL) and register it as a project: a job the panel shows."""
+        start, jobs = getattr(self.svc, "start_clone", None), getattr(self.svc, "jobs", None)
+        if start is None or jobs is None:
+            return "error: cloning is not available here"
+        try:
+            job = start(url, name or None, branch or None)
+        except Exception as e:  # noqa: BLE001
+            return f"error: {e}"
+        for _ in range(1800):
+            await asyncio_sleep(1)
+            j = jobs.get(job["id"])
+            if j and j.get("status") in ("done", "failed", "cancelled"):
+                return json.dumps({"status": j["status"], "result": j.get("result"), "error": j.get("error"),
+                                   "next": "open it with project_open (see project_list for its id)"},
+                                  ensure_ascii=False, default=str)
+        return json.dumps({"status": "running", "job": job["id"]})
+
+    # -- actions that need the user's approval --------------------------------------------------------------
+    GIT_ACTIONS = {"publish": "push del branch su origin", "pr": "pull request su GitHub",
+                   "merge_local": "unione nel branch principale (locale)", "delete_branch": "cancellazione di un branch",
+                   "pull": "aggiornamento del branch principale da origin"}
+
+    async def request_action(self, action: str, args: dict[str, Any], why: str) -> str:
+        """Something outside the conversation's own work: shown as a card; the factory runs it after approval."""
+        conv = self.conv()
+        args = dict(args or {})
+        if action in self.GIT_ACTIONS:
+            if not conv.get("project_id"):
+                return "error: no project"
+            proj = self.svc.db.get_project(conv["project_id"])
+            args.setdefault("branch", conv.get("branch"))
+            from .. import gitops
+            try:
+                p = await gitops.plan(self.svc.db, proj, action, args)
+            except Exception as e:  # noqa: BLE001
+                return f"error: {e}"
+            if p.get("blocked"):
+                return f"error: {p['blocked']}"
+            detail = {"title": p.get("title"), "steps": p.get("steps"), "warnings": p.get("warnings"), "args": p["args"]}
+        elif action == "budget":
+            try:
+                v = float(args.get("max_usd"))
+            except (TypeError, ValueError):
+                return "error: args.max_usd (number) is required"
+            if not 0 < v <= 500:
+                return "error: max_usd out of range"
+            detail = {"title": f"Budget della conversazione a ${v:.2f}", "steps": [], "warnings": [], "args": {"max_usd": v}}
+        else:
+            return f"error: action is one of {', '.join([*self.GIT_ACTIONS, 'budget'])}; model, limits and key " \
+                   "changes are made by the user in Impostazioni (say what to change)"
+
+        def add(c: dict[str, Any]) -> None:
+            store.add_item(c, "card", card="action", action=action, label=self.GIT_ACTIONS.get(action, "budget"),
+                           detail=detail, why=str(why)[:1500], answered=False, questions=[])
+        self._update(add)
+        return ("The action is shown to the user as a card to approve. End your turn now with one short sentence: "
+                "the outcome arrives as the next message.")
 
     # -- autonomy, budget, delivery --------------------------------------------------------------------------
     def set_autonomy(self, mode: str, note: str = "") -> str:
@@ -267,14 +506,121 @@ class ToolBox:
         conv = self.conv()
         g = limits_config().get("global") or {}
         return json.dumps({"conversation_spent_usd": round(conv.get("spent") or 0, 3),
+                           "of_which_tasks_usd": round(conv.get("tasks_spent") or 0, 3),
+                           "left_usd": self.left(),
                            "conversation_max_usd": conv.get("max_usd"),
                            "today_all_usd": round(self.svc.db.spend_since(start_of_day()), 3),
                            "daily_cap_usd": g.get("daily_usd")})
 
-    def deliver(self, summary: str, checks: list[str] | None = None, open_points: list[str] | None = None) -> str:
+    REVIEW_TASKS = ("review", "security", "code-review", "security-audit")
+
+    async def deliver(self, summary: str, claims: list[str] | None = None, criteria: list[str] | None = None,
+                      open_points: list[str] | None = None, waivers: list[dict[str, Any]] | None = None,
+                      answers: list[dict[str, Any]] | None = None) -> str:
+        """Delivery is checked by the factory: clean tree, approved plan, the project's checks at the last commit,
+        a review and screenshots of that commit, then a verifier of another provider. Anything missing is a
+        refusal that says what to do; a waiver (check + reason) lets a gate pass and is shown on the card."""
+        from . import checks as K
+        conv = self.conv()
+        waived = {str(w.get("check") or "").strip(): str(w.get("reason") or "").strip()
+                  for w in waivers or [] if isinstance(w, dict) and str(w.get("reason") or "").strip()}
+        claims = [str(x)[:500] for x in claims or [] if str(x).strip()][:40]
+        criteria = [str(x)[:500] for x in criteria or [] if str(x).strip()][:60]
+        ws = conv.get("workspace")
+        head = await self._head()
+        cycle_base = conv.get("cycle_base") or conv.get("base")
+        gates: dict[str, Any] = {}
+        changed = bool(ws and head and cycle_base and head != cycle_base)
+        if changed:
+            from .tasks import dirty
+            d = await dirty(ws)
+            if d:
+                return ("refused: uncommitted changes in the workspace (the delivery is the last commit). Commit or "
+                        "discard them:\n" + "\n".join(d[:30]))
+            missing: list[str] = []
+            plan = conv.get("plan") or {}
+            if plan.get("status") != "approved" and "plan" not in waived:
+                missing.append("plan: no approved plan for this work (plan_submit)")
+            chk = conv.get("checks") or {}
+            if chk.get("head") != head:
+                await self.checks_run()
+                chk = self.conv().get("checks") or {}
+            gates["checks"] = {"ok": chk.get("ok"), "summary": K.summary(chk)}
+            if not chk.get("ok"):
+                failed = [r for r in chk.get("results") or [] if not r["ok"]]
+                for r in failed:
+                    if r["name"] not in waived and "checks" not in waived:
+                        missing.append(f"check {r['name']} failed: `{r['cmd']}` exit {r['code']}\n{r['tail'][-1200:]}")
+                if not failed and chk.get("note") and "checks" not in waived:
+                    missing.append(f"checks: {chk['note']}")
+            reviews = [t for t in conv.get("tasks") or [] if t["task"] in self.REVIEW_TASKS and t.get("status") == "done"
+                       and t.get("head") == head]
+            gates["review"] = [t["id"] for t in reviews]
+            if not reviews and "review" not in waived:
+                missing.append(f"review: no review task finished on the delivered commit {head[:10]} (task_start "
+                               "review with head = HEAD, after the last commit)")
+            shots = [i for i in conv["items"] if i.get("kind") == "shot" and i.get("head") == head]
+            gates["screenshots"] = len(shots)
+            if not shots and "screenshots" not in waived:
+                missing.append(f"screenshots: none of the delivered commit {head[:10]} (demo + screenshot of the main "
+                               "pages after the last commit; a product with no UI: waive it with the reason)")
+            if missing:
+                return "refused, the delivery is not complete:\n- " + "\n- ".join(missing) + (
+                    "\n\nFix what is missing and call deliver again. A gate that cannot apply can be waived with "
+                    "waivers: [{check, reason}] (shown to the user).")
+            # the verifier of another provider
+            rnd = int(conv.get("verify_round") or 0) + 1
+            evidence = []
+            for t in reviews:
+                rv = (await self.tasks.wait([t["id"]], 1))[0].get("result")
+                evidence.append(f"Review {t['task']} {t['id']}:\n{str(rv)[:6000]}")
+            evidence.append("Screenshots of the delivered commit: " + "; ".join(
+                f"{i.get('path')} ({i.get('width')}px): {i.get('info', '')[:200]}" for i in shots[:12]))
+            if waived:
+                evidence.append("Waivers: " + "; ".join(f"{k}: {v}" for k, v in waived.items()))
+            prev = conv.get("verify_last")
+            st = await self.tasks.start("verify", {
+                "request": (plan.get("request") or "") or summary[:3000], "claims": "\n".join(f"- {c}" for c in claims) or summary,
+                "criteria": "\n".join(f"- {c}" for c in criteria), "checks": K.summary(chk),
+                "evidence": "\n\n".join(evidence), "base": cycle_base, "head": head,
+                "previous": json.dumps({"findings": prev, "answers": answers}, ensure_ascii=False) if prev else ""},
+                "verifica", factory=True)
+            if st.get("error"):
+                return "error: " + st["error"]
+            res = (await self.tasks.wait([st["id"]], 25))[0]
+            ver = res.get("result") if isinstance(res.get("result"), dict) else None
+            if not ver:
+                return f"error: the verification did not finish ({res.get('status')}: {res.get('error') or res.get('note')})"
+            gates["verify"] = {"verdict": ver.get("verdict"), "round": rnd, "run": st["id"], "summary": ver.get("summary"),
+                               "blocking": ver.get("blocking") or [],
+                               "items": [x for x in ver.get("items") or [] if x.get("status") != "verified"][:20]}
+            if ver.get("verdict") != "pass" and rnd < 2:
+                self._update(lambda c: (c.update(verify_round=rnd, verify_last=ver.get("blocking")),
+                                        store.add_item(c, "verify", verdict="fail", round=rnd, run=st["id"],
+                                                       summary=str(ver.get("summary") or "")[:1500],
+                                                       blocking=ver.get("blocking") or [])))
+                return json.dumps({"refused": "the verifier found false or unproven claims", "verifier": ver,
+                                   "next": "Fix what is real (commit, then a new review and screenshots of the new "
+                                           "commit) and deliver again; answer a finding you reject with `answers`: "
+                                           "[{finding, reason}]. After one more failed round the delivery goes to the "
+                                           "user with the findings shown."}, ensure_ascii=False)[:30000]
+        card_answers = [{"finding": str(a.get("finding") or "")[:400], "reason": str(a.get("reason") or "")[:600]}
+                        for a in answers or [] if isinstance(a, dict)][:20]
+
         def add(c: dict[str, Any]) -> None:
-            store.add_item(c, "delivery", summary=str(summary)[:12000], checks=[str(x)[:300] for x in checks or []][:30],
+            store.add_item(c, "delivery", summary=str(summary)[:12000], claims=claims, criteria=criteria,
+                           checks=[str(x)[:300] for x in (gates.get("checks") or {}).get("summary", "").splitlines()][:30],
                            open_points=[str(x)[:300] for x in open_points or []][:20], branch=c.get("branch"),
-                           demo=(c.get("demo") or {}).get("url"), spent=round(c.get("spent") or 0, 3))
+                           head=head, demo=(c.get("demo") or {}).get("url"), spent=round(c.get("spent") or 0, 3),
+                           waivers=[{"check": k, "reason": v} for k, v in waived.items()], verify=gates.get("verify"),
+                           reviews=gates.get("review") or [], answers=card_answers)
+            c["cycle_base"] = head
+            c["verify_round"] = 0
+            c["verify_last"] = None
+            if c.get("plan"):
+                c["plan"]["status"] = "delivered"
         self._update(add)
-        return "delivery card shown to the user. Close your turn with one short sentence."
+        failed = (gates.get("verify") or {}).get("verdict") == "fail"
+        return ("delivery card shown to the user" + (" WITH the verifier's open findings: tell the user plainly which "
+                                                    "claims the verifier did not accept" if failed else "") +
+                ". Close your turn with one short sentence.")

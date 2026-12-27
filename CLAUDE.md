@@ -14,9 +14,11 @@ by budget, time and call limits. README.md is the user documentation; PLAN.md th
     `janitor.py` cleanup of leftovers; `workspace.py` git worktrees per run.
   - `jobs.py` background activities (clone, prepare) persisted and streamed.
   - `detect.py` sandbox settings from CI + manifests; `projdocs.py` existing docs for onboarding.
-  - `overseer/` the chat agent the panel opens on (docs/OVERSEER.md): Claude Agent SDK turns resumed per
-    conversation, a per-conversation Docker dev box for every Bash command, factory tools (questions,
-    projects, demo, screenshots, delivery), per-turn records for «Attività»; workflows in `skills/overseer/`.
+  - `overseer/` the chat agent, the *elephant* (docs/OVERSEER.md): Claude Agent SDK turns resumed per
+    conversation, a Docker dev box per conversation; *goldfish* tasks are pipelines with a `task:` block
+    (`tasks.py`), plan and delivery gates in `tools.py`, project checks in `checks.py`, reports and the
+    Telegram bridge (`reports.py`, `telegram.py`); `goldfish.py` (factory/) is the `engine: box` agent step.
+    Workflows in `skills/overseer/`.
   - `assistant.py` setup assistant (tool cards, approval before any action); `github.py`;
     `connections.py` third-party API connections; `mock.py` offline provider.
 - `pipelines/*.yaml` — pipeline definitions; `prompts/` — Jinja prompts; `skills/` — skills

@@ -1,0 +1,35 @@
+title: Costruzione di una fetta
+category: costruisci
+task:
+  purpose: A fresh Claude Code agent (its own worktree, branch and dev box with network) implements one slice of the approved plan with tests, and commits it.
+  when: For every slice of the approved plan; slices with no dependency between them and no shared files run in parallel. The factory merges the finished branch into the conversation's branch.
+  returns: status (done, partial, blocked), summary, tests run and their result, commits, notes for the overseer (JSON)
+  writes: true
+  cost: "0.30-3 $ per slice"
+description: >
+  Un goldfish costruttore (Claude Code, contesto fresco) implementa una fetta del piano approvato nel suo
+  worktree, con un dev box dedicato: codice, test, commit. Il Sovrintendente unisce il branch al suo.
+workspace: write
+ref_input: base
+result: work
+inputs:
+  - {name: slice, type: text, required: true, label: "Fetta (titolo)"}
+  - {name: brief, type: text, required: true, label: "Brief: scopo, file, criteri di accettazione, convenzioni, verifiche"}
+  - {name: base, type: text, required: true, label: "Commit di partenza"}
+limits: {max_usd: 4, max_wall_minutes: 75, max_llm_calls: 600, pause_on_warn: false}
+steps:
+  - id: work
+    name: Costruzione
+    type: agent
+    role: goldfish_builder
+    engine: box
+    tools: [read, write, exec]
+    max_steps: 250
+    prompt: tasks/build.md
+    schema: tasks/build.schema.json
+
+  - id: leftover
+    name: Modifiche non committate
+    type: builtin
+    fn: commit
+    args: {message: "{{ inputs.slice[:60] }}: remaining changes"}

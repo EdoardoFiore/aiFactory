@@ -1,6 +1,8 @@
 {
   "name": "aifactory",
-  "version": "1.0.0",
-  "description": "aiFactory's workflows for the overseer: new product from an idea, feature on an existing project, fresh-context review, demo and visual check, delivery.",
-  "author": {"name": "aiFactory"}
+  "version": "2.0.0",
+  "description": "aiFactory's workflows for the elephant: new product from an idea, feature on an existing project, interview in rounds with glossary and ADRs, independent review, demo and visual check, verified delivery.",
+  "author": {
+    "name": "aiFactory"
+  }
 }

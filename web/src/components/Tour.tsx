@@ -188,25 +188,25 @@ function Box(props: { title: string; provider?: string; note?: string }) {
 
 export function OverseerMockup() {
   return (
-    <div className="flow" aria-label="Flusso di lavoro del Sovrintendente">
+    <div className="flow" aria-label="Come lavora il Sovrintendente">
       <div className="flow__row">
-        <Box title="La tua idea" note="in chat" />
+        <Box title="La tua idea" note="chat o Telegram" />
         <span className="flow__arrow">→</span>
-        <Box title="Intervista" note="domande a round, tuo consenso" />
+        <Box title="Intervista" note="necessità del dominio, domande a round" />
         <span className="flow__arrow">→</span>
-        <Box title="Brief e piano" provider="anthropic" />
+        <Box title="Piano" provider="anthropic" note="critico di altro provider" />
       </div>
       <div className="flow__row">
-        <span className="flow__arrow flow__arrow--down">↓</span>
+        <span className="flow__arrow flow__arrow--down">↓ il tuo via</span>
       </div>
       <div className="flow__row">
-        <Box title="Costruisce e prova" note="nel suo container" />
+        <Box title="Goldfish costruttori" note="in parallelo, un branch ciascuno" />
         <span className="flow__arrow">→</span>
-        <Box title="Revisore senza contesto" provider="anthropic" />
+        <Box title="Controlli, revisioni, design" note="goldfish senza contesto" />
         <span className="flow__arrow">→</span>
-        <Box title="Consegna + demo" />
+        <Box title="Verifica e consegna" note="verificatore di altro provider" />
       </div>
-      <div className="flow__loop dim small">↺ per cambiare qualcosa dopo la consegna basta scriverlo: corregge, verifica e riconsegna</div>
+      <div className="flow__loop dim small">↺ ogni goldfish ha un solo compito ed è un run visibile; il Sovrintendente li coordina e unisce il lavoro</div>
     </div>
   );
 }
@@ -372,10 +372,10 @@ export function checklist(
     },
     {
       id: "request",
-      label: "Fai la prima richiesta al Sovrintendente",
-      hint: "Un'idea da realizzare o una modifica a un progetto: ti fa le domande che servono e consegna il lavoro con una demo.",
+      label: "Fai la prima richiesta nella Chat",
+      hint: "Un'idea da realizzare o una modifica a un progetto: il Sovrintendente ti intervista, fa lavorare i goldfish e consegna con una demo.",
       done: convs > 0,
-      action: { label: "Sovrintendente", run: () => go.hash("#chat") },
+      action: { label: "Chat", run: () => go.hash("#chat") },
     },
     {
       id: "project",
@@ -383,20 +383,20 @@ export function checklist(
       hint: "Per lavorare su codice che hai già. Per un prodotto nuovo il Sovrintendente crea il progetto da solo.",
       done: projects.length > 0,
       optional: true,
-      action: { label: "Progetti", run: () => go.hash("#projects") },
+      action: { label: "Progetti", run: () => go.hash("#work/projects") },
     },
     {
       id: "activity",
       label: "Guarda cosa è stato fatto",
-      hint: "Turni, agenti, modelli, costi e commit di ogni lavoro.",
+      hint: "Costi per giorno, goldfish, chiamate, azioni ed errori di ogni conversazione.",
       done: false,
       optional: true,
       action: { label: "Attività", run: () => go.hash("#activity") },
     },
     {
       id: "phone",
-      label: "Ricevi le decisioni sul telefono",
-      hint: "Collega Telegram per approvare o rifiutare da remoto i run delle pipeline.",
+      label: "Continua dal telefono",
+      hint: "Collega Telegram: le stesse conversazioni, domande e approvazioni con i pulsanti, /stato /errori /oggi.",
       done: !!(state?.messaging?.telegram || state?.messaging?.discord),
       optional: true,
       action: { label: "Messaggistica", run: () => go.hash("#settings/messaging") },

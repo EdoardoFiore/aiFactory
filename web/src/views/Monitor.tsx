@@ -50,6 +50,7 @@ export default function MonitorView(props: { onOpenRun: (id: string) => void }) 
   const [table, setTable] = useState(false);
   const [m, setM] = useState<Metrics | null>(null);
   const [now, setNow] = useState(Date.now() / 1000);
+  const [chats, setChats] = useState<Awaited<ReturnType<typeof api.ovLive>>>([]);
   const last = useRef(0);
   const w = WINDOWS[win];
 
@@ -58,6 +59,7 @@ export default function MonitorView(props: { onOpenRun: (id: string) => void }) 
     api.metrics(w.minutes, w.bucket).then(setM).catch(() => {});
   };
   useInterval(load, 4000, [win]);
+  useInterval(() => api.ovLive().then(setChats).catch(() => {}), 3000);
   useInterval(() => setNow(Date.now() / 1000), 1000);
   // refresh on every finished or started LLM call, at most twice a second
   useLive((batch) => {
@@ -137,7 +139,7 @@ export default function MonitorView(props: { onOpenRun: (id: string) => void }) 
         {!m ? (
           <Empty>Caricamento…</Empty>
         ) : inWindow.length === 0 ? (
-          <Empty>Nessuna chiamata LLM negli ultimi {w.key}. Avvia un run (tasto 3) e il grafico si aggiorna da solo.</Empty>
+          <Empty>Nessuna chiamata LLM negli ultimi {w.key}. Scrivi una richiesta nella Chat (tasto 1): il grafico si aggiorna da solo.</Empty>
         ) : table ? (
           <MetricTable m={m} metric={metric} providers={inWindow} />
         ) : (
@@ -146,7 +148,29 @@ export default function MonitorView(props: { onOpenRun: (id: string) => void }) 
       </Pane>
 
       <Pane title="In corso" className="area-live" right={<span className="dim small">aggiornato ogni secondo</span>}>
+        {chats.length > 0 && (
+          <>
+            <div className="section-title">Chat</div>
+            <ul className="live">
+              {chats.map((c) => (
+                <li key={c.id} className="live__row live__row--chat">
+                  <Status s={c.status === "working" ? "running" : "waiting"} />
+                  <a className="live__what" href={`#chat/${c.id}`}>
+                    {c.title.slice(0, 50)} <span className="dim">· {c.status === "waiting_user" ? "attende te" : c.status === "queued" ? "in coda" : c.doing}</span>
+                  </a>
+                  <span className="dim small">{usd(c.spent)}</span>
+                  {c.tasks.map((t) => (
+                    <button key={t.id} className="linklike live__run" onClick={() => props.onOpenRun(t.id)} title={t.label}>
+                      ◇ {t.task} {elapsed(Math.max(0, now - t.started))}
+                    </button>
+                  ))}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {!m || (m.inflight.length === 0 && m.running_steps.length === 0) ? (
+          chats.length ? null : 
           <Empty>Niente in esecuzione.</Empty>
         ) : (
           <>

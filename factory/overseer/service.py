@@ -35,6 +35,11 @@ class Overseer:
         self._boxes: dict[str, DevBox] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._lock = threading.RLock()
+        self.runner: Any = None  # set by the API: tasks are runs, clones are jobs
+        self.jobs: Any = None
+        self.start_clone: Any = None
+        from ..config import limits_config
+        self._slots = asyncio.Semaphore(int((limits_config().get("overseer") or {}).get("max_concurrent") or 4))
         from .devbox import adopt_running
         adopt_running({c["id"] for c in store.list_all()})
         for c in store.list_all():  # a turn cannot survive a restart: say so, the next message resumes the session
@@ -63,6 +68,11 @@ class Overseer:
         with self._lock:
             conv = store.load(cid)
             out = fn(conv)
+            cap = float(conv.get("max_usd") or 0)
+            spent = float(conv.get("spent") or 0)
+            if cap and spent >= 0.8 * cap and float(conv.get("warned_at") or 0) < cap:
+                conv["warned_at"] = cap  # once per budget: raising it re-arms the warning
+                store.add_item(conv, "budget", text=f"Speso ${spent:.2f} su ${cap:.2f} (80% del budget della conversazione).")
             store.save(conv)
         self.bus.notify(bus_id(cid), "ov", seq=conv.get("seq"), status=conv.get("status"))
         return out
@@ -70,37 +80,131 @@ class Overseer:
     def list(self) -> list[dict[str, Any]]:
         return store.list_all()
 
-    def activity(self, limit: int = 300) -> dict[str, Any]:
-        """Everything the overseer did, for «Attività»: per conversation and per turn, with the agents, the models
-        and the commits; totals by model and by kind of agent."""
-        convs, turns = [], []
+    def activity(self, limit: int = 300, cid: str | None = None, project: str | None = None,
+                 since: float | None = None) -> dict[str, Any]:
+        """Everything the overseer and its goldfish did, for «Attività»: per conversation, turn and task; costs by
+        model, by kind of task and by day (elephant vs goldfish); calls, actions, errors and one timeline. Filters:
+        a conversation, a project, a start time."""
+        import datetime as dt
+        convs, turns, tasks, errors, events = [], [], [], [], []
         by_model: dict[str, dict[str, float]] = {}
+        by_task: dict[str, dict[str, float]] = {}
         by_agent: dict[str, int] = {}
+        daily: dict[str, dict[str, float]] = {}
+        since = float(since or 0)
+
+        def day(ts: float) -> str:
+            return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+
+        def bump(m: str, cost: float, tin: int, tout: int, calls: int) -> None:
+            t = by_model.setdefault(m or "?", {"cost": 0.0, "tokens_in": 0, "tokens_out": 0, "calls": 0})
+            t["cost"] += cost
+            t["tokens_in"] += tin
+            t["tokens_out"] += tout
+            t["calls"] += calls
+
         for summary in store.list_all():
+            if cid and summary["id"] != cid:
+                continue
             try:
                 c = store.load(summary["id"])
             except (KeyError, ValueError, OSError):
                 continue
-            log = c.get("log") or []
+            if project and c.get("project_id") != project:
+                continue
             proj = self.db.get_project(c["project_id"]) if c.get("project_id") else None
-            agents = sum(len(e.get("agents") or []) for e in log)
-            convs.append({"id": c["id"], "title": c["title"], "status": c["status"], "spent": c.get("spent") or 0,
-                          "turns": len(log), "agents": agents, "commits": sum(len(e.get("commits") or []) for e in log),
-                          "project": (proj or {}).get("name"), "branch": c.get("branch"),
-                          "demo": (c.get("demo") or {}).get("url"), "updated_at": c.get("updated_at"),
-                          "delivered": any(i.get("kind") == "delivery" for i in c["items"])})
+            log = [e for e in c.get("log") or [] if (e.get("started") or 0) >= since]
+            ctasks = []
+            for t in c.get("tasks") or []:
+                if (t.get("started") or 0) < since:
+                    continue
+                r = self.db.get_run(t["id"]) or {}
+                steps = self.db.list_steps(t["id"]) if r else []
+                models = sorted({s["model"] for s in steps if s.get("model")})
+                cost = float(r.get("cost_usd") or t.get("cost") or 0)
+                row = {"id": t["id"], "task": t["task"], "label": t.get("label") or "", "cid": c["id"],
+                       "title": c["title"], "status": r.get("status") or t.get("status"), "outcome": r.get("outcome"),
+                       "cost": round(cost, 5), "calls": int(r.get("llm_calls") or 0),
+                       "tokens_in": int(r.get("tokens_in") or 0), "tokens_out": int(r.get("tokens_out") or 0),
+                       "started": t.get("started"), "ended": r.get("finished_at") or t.get("ended"), "models": models,
+                       "error": (r.get("error") or "")[:500] or None, "merge": t.get("merge"), "factory": t.get("factory")}
+                ctasks.append(row)
+                bt = by_task.setdefault(t["task"], {"count": 0, "cost": 0.0, "failed": 0})
+                bt["count"] += 1
+                bt["cost"] += cost
+                if row["status"] in ("failed", "budget_exceeded"):
+                    bt["failed"] += 1
+                    errors.append({"ts": row["ended"] or row["started"], "cid": c["id"], "title": c["title"],
+                                   "source": f"goldfish {t['task']}", "text": row["error"] or row["status"], "run": t["id"]})
+                d = daily.setdefault(day(t.get("started") or time.time()), {"elephant": 0.0, "goldfish": 0.0})
+                d["goldfish"] += cost
+                for s in steps:
+                    if s.get("model"):
+                        bump(s["model"], float(s.get("cost_usd") or 0), int(s.get("tokens_in") or 0),
+                             int(s.get("tokens_out") or 0), int(s.get("llm_calls") or 0))
+            tasks += ctasks
+            actions = 0
             for e in log:
                 turns.append({**e, "cid": c["id"], "title": c["title"]})
+                actions += sum((e.get("tools") or {}).values())
+                d = daily.setdefault(day(e.get("started") or time.time()), {"elephant": 0.0, "goldfish": 0.0})
+                d["elephant"] += float(e.get("cost") or 0)
                 for m, u in (e.get("models") or {}).items():
-                    t = by_model.setdefault(m, {"cost": 0.0, "tokens_in": 0, "tokens_out": 0})
-                    for k in t:
-                        t[k] += u.get(k) or 0
+                    bump(m, float(u.get("cost") or 0), int(u.get("tokens_in") or 0), int(u.get("tokens_out") or 0), 0)
+                if e.get("models"):
+                    first = max((e.get("models") or {}).items(), key=lambda kv: kv[1].get("cost") or 0)[0]
+                    by_model.setdefault(first, {"cost": 0.0, "tokens_in": 0, "tokens_out": 0, "calls": 0})["calls"] += \
+                        int(e.get("api_calls") or 0)
                 for a in e.get("agents") or []:
                     by_agent[a.get("type") or "?"] = by_agent.get(a.get("type") or "?", 0) + 1
+            for it in c["items"]:
+                ts = it.get("ts") or 0
+                if ts < since:
+                    continue
+                k = it.get("kind")
+                if k == "error":
+                    errors.append({"ts": ts, "cid": c["id"], "title": c["title"], "source": "conversazione",
+                                   "text": str(it.get("text") or "")[:500]})
+                elif k == "checks" and not it.get("ok"):
+                    errors.append({"ts": ts, "cid": c["id"], "title": c["title"], "source": "controlli",
+                                   "text": ", ".join(r["name"] for r in it.get("results") or [] if not r.get("ok"))
+                                   or str(it.get("note") or "")})
+                elif k == "verify" and it.get("verdict") == "fail":
+                    errors.append({"ts": ts, "cid": c["id"], "title": c["title"], "source": "verifica",
+                                   "text": "; ".join(it.get("blocking") or [])[:500], "run": it.get("run")})
+                ev = _event(it)
+                if ev:
+                    events.append({"ts": ts, "cid": c["id"], "title": c["title"], **ev})
+            spent = float(c.get("spent") or 0)
+            convs.append({"id": c["id"], "title": c["title"], "status": c["status"], "spent": spent,
+                          "tasks_spent": float(c.get("tasks_spent") or 0), "turns": len(log), "tasks": len(ctasks),
+                          "actions": actions, "agents": sum(len(e.get("agents") or []) for e in log),
+                          "commits": sum(len(e.get("commits") or []) for e in log),
+                          "project": (proj or {}).get("name"), "project_id": c.get("project_id"),
+                          "branch": c.get("branch"), "demo": (c.get("demo") or {}).get("url"),
+                          "updated_at": c.get("updated_at"),
+                          "delivered": any(i.get("kind") == "delivery" for i in c["items"]),
+                          "last_delivery": next(({"ts": i.get("ts"), "head": i.get("head"),
+                                                  "verify": (i.get("verify") or {}).get("verdict"),
+                                                  "summary": str(i.get("summary") or "")[:600],
+                                                  "waivers": len(i.get("waivers") or [])}
+                                                 for i in reversed(c["items"]) if i.get("kind") == "delivery"), None),
+                          "waiting": any(i.get("kind") == "card" and not i.get("answered") for i in c["items"][-40:])})
         turns.sort(key=lambda e: e.get("started") or 0, reverse=True)
-        return {"conversations": convs, "turns": turns[:limit], "by_model": by_model, "by_agent": by_agent,
-                "totals": {"cost": round(sum(c["spent"] for c in convs), 4), "turns": len(turns),
-                           "agents": sum(by_agent.values()), "conversations": len(convs)}}
+        tasks.sort(key=lambda e: e.get("started") or 0, reverse=True)
+        errors.sort(key=lambda e: e.get("ts") or 0, reverse=True)
+        events.sort(key=lambda e: e.get("ts") or 0, reverse=True)
+        el = sum(float(e.get("cost") or 0) for e in turns)
+        gf = sum(t["cost"] for t in tasks)
+        return {"conversations": convs, "turns": turns[:limit], "tasks": tasks[:limit], "errors": errors[:200],
+                "events": events[:500], "by_model": by_model, "by_agent": by_agent, "by_task": by_task,
+                "daily": [{"day": k, **v} for k, v in sorted(daily.items())][-60:],
+                "totals": {"cost": round(el + gf, 4), "elephant": round(el, 4), "goldfish": round(gf, 4),
+                           "turns": len(turns), "tasks": len(tasks), "agents": sum(by_agent.values()) + len(tasks),
+                           "calls": sum(int(e.get("api_calls") or 0) for e in turns) + sum(t["calls"] for t in tasks),
+                           "actions": sum(sum((e.get("tools") or {}).values()) for e in turns),
+                           "errors": len(errors), "conversations": len(convs),
+                           "deliveries": sum(1 for e in events if e["kind"] == "delivery")}}
 
     def get(self, cid: str) -> dict[str, Any]:
         conv = store.load(cid)
@@ -180,10 +284,66 @@ class Overseer:
             text += f"\n\nNota: {note.strip()}"
         return self.post(cid, text)
 
+    async def decide(self, cid: str, card_id: int, approve: bool, note: str = "") -> dict[str, Any]:
+        """The user's go or no on a plan card or an action card. An approved action is run by the factory (a job
+        for git operations); the outcome goes to the agent as the next message."""
+        note = str(note or "").strip()[:4000]
+        found: dict[str, Any] = {}
+
+        def mark(c: dict[str, Any]) -> None:
+            card = next((i for i in c["items"] if i.get("id") == card_id and i.get("kind") == "card"), None)
+            if not card or card.get("card") not in ("plan", "action"):
+                raise ValueError("scheda non trovata")
+            if card.get("answered"):
+                raise ValueError("scheda già decisa")
+            card.update(answered=True, approved=bool(approve), note=note)
+            found.update(card)
+            if card["card"] == "plan" and c.get("plan"):
+                c["plan"]["status"] = "approved" if approve else "rejected_by_user"
+                c["plan"]["user_note"] = note
+        self.update_conv(cid, mark)
+        if found["card"] == "plan":
+            text = ("Piano approvato: avvia la costruzione." if approve else
+                    "Piano da rivedere." ) + (f"\n\nNota: {note}" if note else "")
+            return self.post(cid, text)
+        if not approve:
+            return self.post(cid, f"Azione «{found.get('label')}» rifiutata." + (f"\n\nNota: {note}" if note else ""))
+        action, args = found.get("action"), dict((found.get("detail") or {}).get("args") or {})
+        if action == "budget":
+            self.settings(cid, max_usd=float(args["max_usd"]))
+            return self.post(cid, f"Budget della conversazione portato a ${float(args['max_usd']):.2f}.")
+        conv = store.load(cid)
+        proj = self.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        if not proj or self.jobs is None:
+            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non eseguibile qui (nessun progetto).")
+        from .. import gitops
+        try:
+            job = gitops.start_job(self.jobs, self.db, proj, action, args, (found.get("detail") or {}).get("title") or action)
+        except Exception as e:  # noqa: BLE001
+            return self.post(cid, f"Azione «{found.get('label')}» approvata ma non avviata: {e}")
+        self.update_conv(cid, lambda c: store.add_item(c, "job", job=job["id"], title=job.get("title"), status="running"))
+
+        async def follow() -> None:
+            for _ in range(3600):
+                await asyncio.sleep(1)
+                j = self.jobs.get(job["id"]) or {}
+                if j.get("status") in ("done", "failed", "cancelled"):
+                    res = json.dumps(j.get("result"), ensure_ascii=False, default=str)[:3000]
+                    self.post(cid, f"Azione «{found.get('label')}» approvata dall'utente ed eseguita dalla factory: "
+                                   f"{j['status']}." + (f" Errore: {j.get('error')}" if j.get("error") else "")
+                              + f"\nRisultato: {res}")
+                    return
+        asyncio.get_running_loop().create_task(follow())
+        return self.get(cid)
+
     async def stop(self, cid: str) -> dict[str, Any]:
         """Stop the running turn: the engine is asked to interrupt (so the turn ends with its cost known); a turn
         that does not end within 30 seconds is cancelled."""
         self.update_conv(cid, lambda c: c.update(queue=[]))
+        if self.runner is not None:
+            for task in store.load(cid).get("tasks") or []:
+                if task.get("status") not in ("done", "failed", "cancelled", "budget_exceeded", "interrupted"):
+                    self.runner.cancel(task["id"])
         t = self._tasks.get(cid)
         if t and not t.done():
             self._stopping.add(cid)
@@ -264,6 +424,7 @@ class Overseer:
         entry = {"n": int(conv.get("turns") or 0), "started": started, "ended": time.time(),
                  "request": text[:300], "auto": text.startswith("(messaggio automatico"),
                  "cost": round(float(res.get("cost") or 0), 5), "status": status,
+                 "api_calls": int(res.get("turns") or 0),
                  "subtype": res.get("subtype") or "", "model": res.get("model") or "",
                  "tools": stats.get("tools") or {}, "agents": stats.get("agents") or [],
                  "models": stats.get("models") or {}, "skills": stats.get("skills") or [],
@@ -327,8 +488,13 @@ class Overseer:
             if restored:
                 text = ("(nota della factory: la copia di lavoro è stata ripristinata dal branch; file non versionati "
                         "come node_modules e database locali vanno ricreati)\n\n" + text)
-            conv["turn_cap"] = self.turn_cap(conv)
-            res = await self.engine(conv).run(conv, text, tb, emit)
+            if self._slots.locked():
+                self.update_conv(cid, lambda c: c.update(status="queued"))
+            async with self._slots:
+                self.update_conv(cid, lambda c: c.update(status="working"))
+                conv = store.load(cid)
+                conv["turn_cap"] = self.turn_cap(conv)
+                res = await self.engine(conv).run(conv, text, tb, emit)
             cost = float(res.get("cost") or 0)
             budget.record(cost)
             if cost:
@@ -410,3 +576,41 @@ class Overseer:
             return None
         self.update_conv(cid, lambda x: store.add_item(x, "user", text=self.NUDGE, auto=True))
         return self.NUDGE
+
+
+EVENT_TEXT = {"plan": "piano", "task": "goldfish", "checks": "controlli", "verify": "verifica", "delivery": "consegna",
+              "demo": "demo", "project": "progetto", "job": "azione", "autonomy": "autonomia"}
+
+
+def _event(it: dict[str, Any]) -> dict[str, Any] | None:
+    """One conversation item as a line of the timeline, or None for the chatter (text, tool calls)."""
+    k = it.get("kind")
+    if k == "user" and not it.get("auto"):
+        return {"kind": "request", "text": str(it.get("text") or "").splitlines()[0][:200] if it.get("text") else ""}
+    if k == "card":
+        sub = it.get("card")
+        text = {"questions": f"{len(it.get('questions') or [])} domande", "plan": "piano da approvare",
+                "action": f"azione da approvare: {it.get('label')}"}.get(sub, sub)
+        return {"kind": f"card_{sub}", "text": text, "answered": it.get("answered")}
+    if k == "task":
+        return {"kind": "task", "text": f"{it.get('task')}{(': ' + it['label']) if it.get('label') else ''}",
+                "status": it.get("status"), "cost": it.get("cost"), "run": it.get("run")}
+    if k == "plan":
+        return {"kind": "plan", "text": f"critico, giro {it.get('round')}: {it.get('verdict')}", "status": it.get("status")}
+    if k == "checks":
+        return {"kind": "checks", "text": ("tutti superati" if it.get("ok") else "falliti") + f" su {str(it.get('head'))[:8]}",
+                "status": "ok" if it.get("ok") else "fail"}
+    if k == "verify":
+        return {"kind": "verify", "text": f"verifica giro {it.get('round')}: {it.get('verdict')}", "status": it.get("verdict"),
+                "run": it.get("run")}
+    if k == "delivery":
+        v = (it.get("verify") or {}).get("verdict")
+        return {"kind": "delivery", "text": f"consegna{(' · verifica ' + v) if v else ''}", "status": v or "ok"}
+    if k == "turn":
+        t = it.get("turn") or {}
+        return {"kind": "turn", "text": f"turno {t.get('n', 0) + 1}", "cost": t.get("cost"), "status": t.get("status")}
+    if k in ("demo", "project", "job", "error", "autonomy"):
+        return {"kind": k, "text": str(it.get("url") or it.get("name") or it.get("title") or it.get("text") or
+                                       it.get("mode") or "")[:200]}
+    return None
+

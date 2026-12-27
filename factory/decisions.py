@@ -84,7 +84,30 @@ def pending(db: Any, plans: Any = None, assistant: Any = None) -> list[dict[str,
                     out.append({**base, "id": f"asst:{row['id']}:{it['id']}", "kind": "proposal",
                                 "title": it.get("title") or "Proposta", "text": it.get("explanation") or "",
                                 "proposal": it.get("kind"), "options": APPROVE, "form": {"type": "note"}})
+    out += _chat_cards()
     out.sort(key=lambda d: float(d.get("created_at") or 0))
+    return out
+
+
+def _chat_cards() -> list[dict[str, Any]]:
+    """Cards of the chat waiting for the user (questions, plan, action): answered in the chat itself."""
+    from .overseer import store
+    out = []
+    for c in store.list_all()[:60]:
+        if c.get("status") != "waiting_user":
+            continue
+        try:
+            full = store.load(c["id"])
+        except (KeyError, ValueError, OSError):
+            continue
+        for it in full["items"][-40:]:
+            if it.get("kind") != "card" or it.get("answered"):
+                continue
+            kind = it.get("card") or "questions"
+            title = {"questions": "Domande", "plan": "Piano da avviare", "action": "Azione da approvare"}.get(kind, kind)
+            out.append({"source": "chat", "id": f"chat:{c['id']}:{it['id']}", "kind": f"chat_{kind}",
+                        "title": f"{title} · {c['title']}", "created_at": it.get("ts"), "where": f"#chat/{c['id']}",
+                        "text": str(it.get("intro") or it.get("why") or "")[:500], "options": [], "form": {"type": "none"}})
     return out
 
 

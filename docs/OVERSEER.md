@@ -1,56 +1,86 @@
-# The overseer
+# The overseer: one elephant, many goldfish
 
-The user talks to one agent, the overseer ("Sovrintendente" in the panel), in a chat. It understands the
-request, interviews the user when details are missing, plans, builds, verifies and delivers a whole piece of
-work: a branch with the change, tests that pass, a demo that runs, a short report. The panel's other views
-(runs, pipelines, monitor) stay available, but nothing requires them.
+The user talks to one agent, the overseer ("Sovrintendente" in the panel), in a chat in the panel or on
+Telegram. It is the **elephant**: it keeps the whole conversation in mind, interviews the user, decides the
+design and the plan, and coordinates the work. Single-purpose work goes to **goldfish**: fresh agents with
+no memory of the conversation, each a pipeline run with one task (study a domain's needs, check a plan,
+build one slice, review a diff, check security, critique the design, verify the delivery). The factory
+enforces the gates between them in code, not in the prompt.
 
 ## Why
 
-Pipelines split a task into steps that each see part of the context: a spec step, a plan step, a builder, five
-reviewers, an aggregator. Each step did its part, the whole was often wrong: facts fixed in the home page but
-not in /docs, a section emptied to satisfy a rule, limits put first on a promotional page, no one looking at
-the result. Claude Code does better on the same models because one agent keeps the whole task in mind,
-runs the code, looks at it and iterates until it is done.
-
-The overseer is that agent, with what the factory adds: projects and branches, an isolated machine with the
-project's toolchain, demos, screenshots, fresh-context reviewers, budgets, a record of everything it did.
+A single chat agent (Claude Code in the factory) did whole tasks well, but it reviewed its own work, kept
+everything in one context and spent like one: pipelines gave structure but split context badly. The elephant
+keeps the context where it matters (understanding and deciding); goldfish give each narrow job a fresh,
+cheaper context and, for checks, another provider's eyes. Everything a goldfish does is a run: visible,
+budgeted, resumable.
 
 ## Shape
 
-- **Engine**: the Claude Agent SDK (the engine of Claude Code) with Claude Code's own system prompt and
-  tools, plus `prompts/overseer/system.md`. One SDK session per conversation, resumed on every message.
-- **Dev box** (`factory/overseer/devbox.py`): one Docker container per conversation, with network, where
-  every shell command runs. A PreToolUse hook rewrites the Bash tool's command into `docker exec` on it.
-  The workspace and the project's git directory are mounted at their host paths, so paths, git and file
-  tools agree. Third-party code (installs, builds, the app) runs only there.
-- **File tools** (Read, Write, Edit, Glob, Grep) work on the host, limited by a hook to the conversation's
-  workspace and scratch directory (read-only: other registered projects and the skills).
-- **Factory tools** (an in-process MCP server): `ask_user` (question cards), `project_create`,
-  `project_open`, `project_list`, `demo` / `demo_stop` (start the app in the dev box and expose it on
-  127.0.0.1), `screenshot` (a real browser in a container), `set_autonomy`, `budget`, `deliver` (the final
-  report card).
-- **Workflows as skills** (`skills/overseer/`, loaded as a Claude Code plugin): new product from an idea,
-  feature on an existing repository, fresh-context review, demo and visual check, delivery. Vendored
-  plugins add ponytail (smallest complete change; skills only, its hooks are not installed), the
-  elephant-goldfish model (design with context, review without) and claude-code-setup.
-- **Subagents**: `goldfish` (reviews with no memory of the conversation), `worker` (implements a
-  self-contained part), `explorer` (fast reading of large code or documents).
-- **Autonomy**: `guided` (the default) asks before choices that change the result; `delegated` decides,
-  records the decisions in the report and asks only when blocked. Set by the user in the chat ("decidi
-  tu") or with the toggle.
-- **Costs**: each conversation has a budget (default $10), each turn runs with what is left
-  (`max_budget_usd`), every turn's cost is recorded in the usage table and counts towards the daily and
-  monthly caps.
+- **Elephant** (`factory/overseer/engine.py`): the Claude Agent SDK with Claude Code's system prompt and
+  tools plus `prompts/overseer/system.md`, one SDK session per conversation, resumed on every message
+  (role `overseer`). Bash runs in the conversation's **dev box** (`devbox.py`, Docker, network on); file tools
+  work on the host, limited to the workspace and scratch (other projects and the skills read-only).
+- **Goldfish tasks** (`pipelines/*.yaml` with a `task:` block: purpose, when, returns, writes, cost). The
+  catalog (`factory/overseer/tasks.py`) is injected in the elephant's prompt, so it knows every tool it has.
+
+  | task | does | model role |
+  |---|---|---|
+  | `needs` | what a domain or feature requires (rules, integrations, users), with sources and questions | `needs_analyst` |
+  | `plan-check` | critic of the plan, another provider (factory only) | `plan_approver` |
+  | `build` | one slice in its own worktree, branch and dev box (Claude Code, `engine: box`), tests, commit | `goldfish_builder` |
+  | `review` | fresh review of a diff + a second provider (+ security on request), REVIEW.md | `goldfish_reviewer`, `cross_reviewer` |
+  | `security` | security review of a function or a flow, second opinion of another provider | `reviewer_security`, `cross_reviewer` |
+  | `design-review` | looks at the screenshots against docs/DESIGN.md (frontend-design skill) | `design_reviewer` |
+  | `verify` | are the delivery's claims true at the delivered commit? another provider (factory only) | `outcome_verifier` |
+  | `research`, `security-audit`, `onboarding` | the larger pipelines, also callable as tasks | their roles |
+
+  Builders of independent slices run in parallel; the factory merges each finished branch into the
+  conversation's branch (`--no-ff`); on a conflict it reports the files and the elephant resolves it.
+- **Gates** (in `tools.py`, not in the prompt):
+  - `plan_submit`: the plan must be committed; `plan-check` judges it. Approved: the user's go in guided mode
+    (a card «Avvia la costruzione»), immediately in delegated mode. Rejected: one more round, then the user
+    decides. `build` refuses to start without an approved plan.
+  - `deliver` (when the branch changed since the last delivery): clean tree, approved plan, the project's
+    checks at the delivered commit (`checks.py`: commands from the project settings or detected from CI and
+    manifests, run on a copy in the dev box), a review of that commit, screenshots of that commit, then
+    `verify`. A failed verification sends the elephant back once; the second time the delivery reaches the
+    user with the findings and the elephant's answers. Any gate can be waived with a reason, shown on the card.
+- **Approvals**: push, pull request, local merge, branch deletion, pull and budget changes go through
+  `request_action`: a card; the factory runs the operation (a job) after the user's yes. Keys are never
+  visible to the elephant or the goldfish.
+- **Skills** (`skills/overseer/`): `interview` (design tree, rounds with recommended answers, facts looked up
+  by goldfish; adapted from Matt Pocock's grill-with-docs), `domain-docs` (GLOSSARY.md and docs/adr/ in the
+  repository), `new-product`, `feature`, `review`, `deliver`. The vendored `frontend-design` plugin
+  (Anthropic) guides every UI: the elephant writes docs/DESIGN.md, builders follow it, `design-review`
+  checks the screenshots.
+- **Autonomy**: `guided` (default) asks before choices that change the result and waits for the plan's go;
+  `delegated` decides, records decisions, and the critic's approval is enough.
+- **Concurrency** (`config/limits.yaml` → `overseer`): 4 conversations working at once (others wait,
+  status «in coda»), 6 goldfish per conversation, 12 in all; the global run and LLM-call limits apply.
+- **Costs**: each conversation has a budget (default $10) shared by its turns and its goldfish; a goldfish
+  run is capped by its task's `max_usd` and by what is left; at 80% the conversation warns (and Telegram).
+
+## Telegram
+
+The same conversations as the panel (`factory/overseer/telegram.py`): each paired chat has a current
+conversation; text and voice messages go to it, the overseer's messages come back. `/chats` resumes one
+(buttons), `/new [request]` starts one, `/stato` `/errori` `/oggi` are the reports also offered as quick
+commands in the panel (`reports.py`), `/stop` stops the current one. Question cards arrive one question at a
+time with option buttons («decidi tu», «decidi tu il resto», or type the answer); plan and action cards
+have Approve/Reject buttons. A conversation that is not current in any chat notifies the primary chat when it
+needs the user, delivers, fails or reaches 80% of its budget. Goldfish runs never notify on their own.
 
 ## Records
 
-Every turn leaves a record in the conversation and in «Attività»: the request, the duration and cost,
-the cost per model, the overseer's tool calls and skills, each subagent (type, task, model, its tool
-calls), and the commits added to the branch.
+Every turn leaves a record (request, duration, cost per model, API calls, tool calls, skills, subagents,
+commits). «Attività» joins turns, goldfish runs and conversation events: spend per day (elephant and goldfish),
+calls, actions, deliveries, problems, a timeline, the goldfish table (task, models, cost, duration, merge),
+filterable by conversation, project and period. «Monitor» shows live conversations with their running
+goldfish next to the open LLM calls and jobs.
 
 ## Boundaries
 
-- Nothing leaves the machine without the user asking in the chat: no push, pull request or deploy.
+- Nothing leaves the machine without the user's approval: push, pull request and deploy are action cards.
 - A repository's own `.claude/` settings, hooks and MCP servers are never loaded.
-- Secrets stay on the host: the dev box gets no API key or token.
+- Secrets stay on the host: dev boxes get no API key or token.

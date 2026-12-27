@@ -1,0 +1,31 @@
+title: Analisi delle necessità
+category: studia
+task:
+  purpose: What a product or a feature will need or touch in its domain (people and their workflows, data, rules and laws, integrations, risks), with sources, and the questions this raises for the user.
+  when: For a new product or a feature in a domain with its own rules and habits (healthcare, payments, education, public sector...), before the interview rounds that decide scope. Several in parallel on different areas (focus).
+  returns: needs, integrations, regulations, risks and questions with a recommended answer each (JSON)
+  writes: false
+  cost: "0.10-0.60 $"
+description: >
+  Un goldfish studia il dominio del prodotto o della funzione richiesta: chi lo usa e come, dati, norme,
+  integrazioni tipiche, rischi. Restituisce le necessità con le fonti e le domande da porre, ciascuna con la
+  risposta consigliata. Usato dal Sovrintendente durante l'intervista.
+workspace: read
+needs_project: false
+result: needs
+inputs:
+  - {name: subject, type: text, required: true, label: "Prodotto o funzione"}
+  - {name: context, type: text, label: "Cosa si sa già (risposte dell'utente, vincoli, utenti)"}
+  - {name: focus, type: text, label: "Area su cui concentrarsi (vuoto = tutte)"}
+  - {name: country, type: text, default: Italia, label: "Paese per norme e abitudini"}
+limits: {max_usd: 1.5, max_wall_minutes: 20, max_web_searches: 25, max_web_fetches: 30, pause_on_warn: false}
+steps:
+  - id: needs
+    name: Necessità del dominio
+    type: agent
+    role: needs_analyst
+    tools: [web]
+    max_steps: 30
+    style: concise
+    prompt: tasks/needs.md
+    schema: tasks/needs.schema.json

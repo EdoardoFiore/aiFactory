@@ -5,44 +5,36 @@ import { ProviderIcon, setLocalServers } from "./components/Provider";
 import { GettingStarted, Tour, checklist } from "./components/Tour";
 import { tourSteps } from "./tourSteps";
 import { useInterval, useKeys, useLive } from "./hooks";
-import { KnowledgeView, ProjectsView } from "./views/Config";
 import MonitorView from "./views/Monitor";
 import NewRunView, { type RunPreset } from "./views/NewRun";
 import RunsView from "./views/Runs";
 import SettingsView from "./views/Settings";
-import AssistantView from "./views/Assistant";
-import PlansView from "./views/Plans";
 import OverseerView from "./views/Overseer";
+import WorkView from "./views/Work";
 import ActivityView from "./views/Activity";
 import { Crash } from "./components/Crash";
 
-// The work flow first (talk to the overseer, see projects and what was done); the pipeline tools of the
-// previous flow stay reachable under «avanzate».
+// The factory is run from the chat: few sections, each about what the chat does. A run's detail and the manual
+// start of a pipeline stay reachable by link (#runs/<id>, #new), not in the menu.
 const VIEWS = [
-  { key: "0", id: "chat", label: "Sovrintendente", adv: false },
-  { key: "1", id: "projects", label: "Progetti", adv: false },
-  { key: "2", id: "activity", label: "Attività", adv: false },
-  { key: "3", id: "settings", label: "Impostazioni", adv: false },
-  { key: "4", id: "runs", label: "Run", adv: true },
-  { key: "5", id: "new", label: "Avvia pipeline", adv: true },
-  { key: "6", id: "plans", label: "Piani", adv: true },
-  { key: "7", id: "monitor", label: "Monitor", adv: true },
-  { key: "8", id: "knowledge", label: "Knowledge", adv: true },
-  { key: "9", id: "assistant", label: "Assistente setup", adv: true },
+  { key: "1", id: "chat", label: "Chat", hidden: false },
+  { key: "2", id: "work", label: "Lavori", hidden: false },
+  { key: "3", id: "activity", label: "Attività", hidden: false },
+  { key: "4", id: "monitor", label: "Monitor", hidden: false },
+  { key: "5", id: "settings", label: "Impostazioni", hidden: false },
+  { key: "", id: "runs", label: "Run", hidden: true },
+  { key: "", id: "new", label: "Avvia pipeline", hidden: true },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
 
 const HINTS: Record<ViewId, [string, string][]> = {
   chat: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
+  work: [],
   activity: [],
   runs: [["j k", "muovi"], ["Tab", "pannello"], ["Enter", "apri"], ["a", "approva"], ["r", "rifiuta"], ["x", "ferma"], ["f", "filtra eventi"], ["n", "nuovo"]],
   monitor: [["c s k", "chiamate / costo / token"], ["[ ]", "finestra"], ["t", "tabella"]],
   new: [["j k", "pipeline"], ["Enter", "avvia"]],
-  projects: [],
-  knowledge: [],
   settings: [["j k", "sezione"]],
-  assistant: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
-  plans: [],
 };
 
 /** Calls per minute over the last 30 minutes: a glance at whether the factory is busy. */
@@ -68,6 +60,9 @@ function parseHash(): { view: ViewId; run: string | null; conv: string | null } 
   // old links: the pipeline list is now part of «Avvia», skills a section of the settings
   if (location.hash === "#pipelines") history.replaceState(null, "", "#new");
   if (location.hash === "#skills") history.replaceState(null, "", "#settings/skills");
+  const OLD: Record<string, string> = { projects: "#work/projects", knowledge: "#work/knowledge", plans: "#activity", assistant: "#chat" };
+  const first = location.hash.slice(1).split("/")[0];
+  if (OLD[first]) history.replaceState(null, "", OLD[first] + (first === "projects" && location.hash.split("/")[1] ? "" : ""));
   const [v, rest] = location.hash.slice(1).split("/");
   const view = (VIEWS.some((x) => x.id === v) ? v : "chat") as ViewId;
   return { view, run: view === "runs" && rest ? rest : null, conv: view === "chat" && rest ? rest : null };
@@ -80,7 +75,7 @@ function DecisionsMenu(props: { count: number; go: (hash: string) => void }) {
   useEffect(() => {
     if (open) api.decisions().then((r) => setItems(r.items)).catch(() => setItems([]));
   }, [open, props.count]);
-  const SRC: Record<string, string> = { run: "run", plan: "piano", assistant: "assistente" };
+  const SRC: Record<string, string> = { run: "run", plan: "piano", assistant: "assistente", chat: "chat" };
   return (
     <span className="decmenu">
       <button className="topbar__item topbar__alert" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -123,6 +118,7 @@ export default function App() {
   const [tour, setTour] = useState(false);
   const [preset, setPreset] = useState<RunPreset | null>(null);
   const [convs, setConvs] = useState(0); // overseer conversations, for the first steps
+  const [chatKey, setChatKey] = useState(0);
   useEffect(() => {
     api.ovList().then((l) => setConvs(l.length)).catch(() => {});
   }, [view]);
@@ -201,18 +197,22 @@ export default function App() {
     setTour(false);
   };
 
-  const startDemo = async () => {
+  // a request from another section (a project, an issue): a new conversation with it, opened in the chat
+  const ask = async (text: string) => {
+    if (!text.trim()) {
+      setChatKey((k) => k + 1);
+      location.hash = "#chat";
+      return;
+    }
     try {
-      const p = await api.createDemo();
-      refreshProjects();
-      setPreset({ pipeline: "onboarding", projectId: p.id, simulate: true });
-      setHelp(false);
-      setView("new");
-      notify("Progetto demo pronto: premi «Avvia run» per l'onboarding simulato", "ok");
+      const c = await api.ovNew(text);
+      location.hash = `#chat/${c.id}`;
+      setChatKey((k) => k + 1);
     } catch (e) {
       notify(String(e), "bad");
     }
   };
+  const startDemo = () => ask("Mostrami come lavori con un esempio piccolo: un'app per la lista della spesa condivisa, in simulazione.");
   const steps = checklist(state, projects, convs, { hash: go, demo: startDemo });
   const required = steps.filter((s) => !s.optional);
   const doneCount = required.filter((s) => s.done).length;
@@ -232,7 +232,7 @@ export default function App() {
 
   useKeys(
     (e) => {
-      const v = VIEWS.find((x) => x.key === e.key);
+      const v = VIEWS.find((x) => x.key && x.key === e.key);
       if (v) {
         setView(v.id);
         return;
@@ -291,8 +291,8 @@ export default function App() {
             primi passi {doneCount}/{required.length}
           </button>
         )}
-        <button className="topbar__item linklike asst__top" onClick={() => setView("chat")} title="Sovrintendente (0)">
-          ✦ sovrintendente
+        <button className="topbar__item linklike asst__top" onClick={() => setView("chat")} title="Chat con il sovrintendente (1)">
+          ✦ chat
         </button>
         <button className="topbar__item linklike" onClick={() => setHelp(true)}>
           <Kbd>?</Kbd> aiuto
@@ -300,31 +300,28 @@ export default function App() {
       </header>
 
       <nav className="tabs" aria-label="Sezioni">
-        {VIEWS.map((v, i) => [
-          v.adv && !VIEWS[i - 1]?.adv ? (
-            <span key="sep" className="tabs__sep" aria-hidden="true">
-              avanzate ·
-            </span>
-          ) : null,
+        {VIEWS.filter((v) => !v.hidden || view === v.id).map((v) => (
           <button
             key={v.id}
-            className={`tab ${view === v.id ? "tab--on" : ""} ${v.adv ? "tab--adv" : ""}`}
+            className={`tab ${view === v.id ? "tab--on" : ""} ${v.hidden ? "tab--adv" : ""}`}
             onClick={() => setView(v.id)}
             aria-current={view === v.id ? "page" : undefined}
           >
-            <span className="tab__key">{v.key}</span>
+            {v.key && <span className="tab__key">{v.key}</span>}
             {v.label}
-          </button>,
-        ])}
+          </button>
+        ))}
       </nav>
 
       <main className="main">
         <Crash key={view} label={view}>
-        {view === "activity" && <ActivityView openConv={(id) => (location.hash = `#chat/${id}`)} openRuns={() => setView("runs")} />}
+        {view === "activity" && <ActivityView projects={projects} initialConv={location.hash.split("/")[1] || null} />}
+        {view === "work" && <WorkView projects={projects} reload={refreshProjects} notify={notify} ask={ask} openRun={openRun} />}
         {view === "chat" && (
           <OverseerView
+            key={chatKey}
             notify={notify}
-            initial={initial.view === "chat" ? initial.conv : null}
+            initial={parseHash().conv}
             onOpen={(id) => history.replaceState(null, "", id ? `#chat/${id}` : "#chat")}
           />
         )}
@@ -358,37 +355,7 @@ export default function App() {
             }}
           />
         )}
-        {view === "projects" && (
-          <ProjectsView
-            projects={projects}
-            reload={refreshProjects}
-            notify={notify}
-            onOnboard={(pid) => {
-              setPreset({ pipeline: "onboarding", projectId: pid });
-              setView("new");
-            }}
-            onNewProject={() => {
-              setPreset({ pipeline: "new-project" });
-              setView("new");
-            }}
-            onStarted={(id) => {
-              refreshRuns();
-              setSelected(id);
-              setView("runs");
-            }}
-            onFeatureMore={(pid, inputs) => {
-              setPreset({ pipeline: "feature", projectId: pid, inputs });
-              setView("new");
-            }}
-            onRunPreset={(pipeline, pid, inputs) => {
-              setPreset({ pipeline, projectId: pid, inputs });
-              setView("new");
-            }}
-          />
-        )}
-        {view === "knowledge" && <KnowledgeView projects={projects} notify={notify} />}
         {view === "monitor" && <MonitorView onOpenRun={openRun} />}
-        {view === "plans" && <PlansView projects={projects} onOpenRun={openRun} notify={notify} />}
         {view === "settings" && (
           <SettingsView
             state={state}
@@ -400,9 +367,6 @@ export default function App() {
             }}
           />
         )}
-        {view === "assistant" && (
-          <AssistantView projects={projects} notify={notify} openRun={openRun} refreshProjects={refreshProjects} />
-        )}
         </Crash>
       </main>
 
@@ -413,7 +377,7 @@ export default function App() {
           </span>
         ))}
         <span className="hint">
-          <Kbd>0-9</Kbd> sezioni
+          <Kbd>1-5</Kbd> sezioni
         </span>
         <span className="topbar__spacer" />
         {toast && <span className={`toast t-${toast.tone}`}>{toast.msg}</span>}
@@ -440,7 +404,7 @@ export default function App() {
               <table className="table">
                 <tbody>
                   {[
-                    ["1 … 8", "cambia sezione"],
+                    ["1 … 5", "cambia sezione"],
                     ["c s k · [ ]", "monitor: misura e finestra del grafico"],
                     ["Tab / Shift+Tab", "pannello successivo / precedente"],
                     ["j k ↑ ↓", "muovi la selezione"],

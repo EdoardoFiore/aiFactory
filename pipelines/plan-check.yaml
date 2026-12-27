@@ -1,0 +1,30 @@
+title: Approvazione del piano
+category: verifica
+task:
+  purpose: Independent approval of the overseer's plan by a model of another provider, before any build starts.
+  when: Started by the factory when the overseer submits its plan (plan_submit); not started by hand.
+  returns: verdict (approve or revise), what must change and why, questions for the user (JSON)
+  writes: false
+  cost: "0.02-0.30 $"
+description: >
+  Un critico di un altro provider legge la richiesta, la spec e il piano del Sovrintendente nel repository e
+  approva o chiede revisioni motivate, prima che parta la costruzione.
+workspace: read
+ref_input: head
+result: check
+inputs:
+  - {name: request, type: text, required: true, label: "Richiesta dell'utente e decisioni prese"}
+  - {name: plan, type: text, required: true, label: "Piano"}
+  - {name: head, type: text, default: HEAD, label: "Commit da leggere"}
+  - {name: round, type: int, default: 1, label: "Giro di revisione"}
+  - {name: previous, type: text, label: "Rilievi del giro precedente e risposte"}
+limits: {max_usd: 1, max_wall_minutes: 15, pause_on_warn: false}
+steps:
+  - id: check
+    name: Critica del piano
+    type: agent
+    role: plan_approver
+    tools: [read]
+    max_steps: 25
+    prompt: tasks/plan_check.md
+    schema: tasks/plan_check.schema.json

@@ -1,73 +1,61 @@
 ---
 name: new-product
-description: Turn an idea into a working product the user can try in a demo. Interview in rounds (with explicit consent before building), write the product brief and spec, choose a simple stack, build in verified steps, look at every page, review with fresh eyes, deliver with a running demo. Use when the user describes something that does not exist yet ("vorrei un gestionale per…", "fammi un'app che…").
+description: "Turn an idea into a working product the user can try in a demo, as the elephant: interview in rounds with goldfish studying the domain, spec and glossary, a plan approved by a critic and the user, slices built by goldfish in parallel, checks, independent review and verification, delivery with a running demo. Use when the user describes something that does not exist yet (\"vorrei un gestionale per…\", \"fammi un'app che…\")."
 ---
 
 # New product from an idea
 
 The result is a product a non-technical user can open and use: real pages, real data flows, realistic demo
-data, no placeholders. Not a prototype of screens, not a scaffold.
+data, no placeholders. You orchestrate; goldfish study, build and judge.
 
-## 1. Interview (ask_user, in rounds)
+## 1. Understand the domain (goldfish, in parallel)
 
-Before any code. Each round: 3 to 6 questions, each with short options, the best one first and marked
-`recommended`, and a `why`. After the user answers, summarise in 3-6 lines what you understood and, in the
-next card, ask whether to continue with more questions or to start building (an explicit choice, e.g. "Altre
-domande su …" / "Basta così, procedi"). Typical rounds, skip what the idea already answers:
+Right after the first message, before the first card: create the project (`project_create`) and start 2-3
+`needs` tasks on different areas of the domain (e.g. "workflows and roles", "data, laws and privacy",
+"integrations and public systems"), with what the user said as `context`. While they run you can prepare
+the first round; `task_wait` for them before you send it, and use their findings in the questions.
 
-1. **Purpose and users**: who uses it (roles), what problem it solves first, how many users, on which devices.
-2. **First version scope**: the core flows (list them back as options, multiple choice), what is explicitly
-   out of scope for now.
-3. **Data and rules**: the main entities and their key fields, statuses and their transitions, rules that
-   matter (no double bookings, mandatory consent, numbering of invoices), what must be searchable or exported.
-4. **Look and language**: language of the interface, tone, brand colours or a style reference, light/dark.
-5. **Constraints**: privacy (e.g. health data under GDPR: consent, access by role, audit), integrations
-   (calendar, email, payments) — for the demo usually simulated —, hosting expectations.
-6. **Demo**: realistic sample data (names, dates around today), demo accounts per role.
+## 2. Interview (aifactory:interview)
 
-In delegated mode ask only round 1 and 2 in one card, then decide the rest and write the decisions down.
+Rounds of `ask_user` cards over the design tree: purpose and users, first-version scope (list the flows as a
+multiple choice, with what the goldfish found the domain expects), data and rules, look and language,
+constraints (privacy, laws, integrations — usually simulated in the demo), demo data and accounts. Every
+question has a recommended answer. From round two on, the explicit choice to continue or to stop. Settle terms
+into `GLOSSARY.md` as they resolve; ADRs only for decisions that qualify.
 
-## 2. Product brief and spec (files in the repository)
+## 3. Spec and plan
 
-- `docs/PRODUCT.md`: the brief in the user's language: purpose, users and roles, the flows of the first version,
-  out of scope, decisions taken (with who decided: the user, or you by delegation).
-- `docs/SPEC.md`: per flow, the screens, the data, the rules and the acceptance checks (Given/When/Then lines
-  you will actually verify). Keep it short and concrete.
-- Show the user a short summary and go on (no approval card needed unless the mode is guided and you made
-  choices the user did not see).
+- `docs/PRODUCT.md` and `docs/SPEC.md` (acceptance criteria as Given/When/Then), `GLOSSARY.md`, ADRs. Commit.
+- Stack: the simplest that runs as one process with a file database, so the demo needs nothing else. Default
+  for a web management app: Next.js (App Router) + TypeScript + Tailwind, SQLite with better-sqlite3, migrations
+  run at startup and a `seed` with realistic data, session cookie with bcryptjs and demo accounts per role,
+  vitest for rules and data, Playwright for the main flows. Scripts: dev (binds 0.0.0.0, uses PORT), build,
+  start, test, lint, typecheck, seed. Choose otherwise when the idea calls for it and say why.
+- **Design** (the product is the factory's business card): load `frontend-design:frontend-design` and write
+  `docs/DESIGN.md` from the subject and its users: palette (4-6 named hex values), typefaces and scale, layout
+  concept with ASCII wireframes of the main screens, components (tables, forms, navigation), principles; review
+  it against the generic defaults the skill lists and revise. The user's own visual directions always win.
+- **Slice 0 is the foundation**, built first and alone: scaffold, data model with migrations and seed, auth and
+  roles, the design tokens and the layout and navigation of DESIGN.md, the test setup. Then **vertical slices** (one flow end to end each: data, rules,
+  screens, tests), sized for one fresh agent, marked parallel when they share no files.
+- `docs/PLAN.md`: per slice the scope, the files it owns, its acceptance criteria and how they are verified,
+  its dependencies; then checks, review, security for sensitive flows, demo. An estimate of the cost.
+- `plan_submit` with the request and all decisions. Revise on the critic's findings; in guided mode wait for
+  the user's go.
 
-## 3. Stack
+## 4. Build (goldfish)
 
-Choose the simplest stack that does the job and runs as one process with a file database, so the demo needs
-nothing else. Default for a web management app:
-
-- **Next.js (App Router) + TypeScript + Tailwind CSS**, server actions or route handlers for writes;
-- **SQLite** with `better-sqlite3` (synchronous, no server) and plain SQL or Drizzle; migrations as SQL files
-  run at startup; a `seed` script with realistic demo data;
-- authentication: a simple session cookie with hashed passwords (`bcryptjs`) and demo accounts per role; no
-  external providers in the first version;
-- tests: `vitest` for rules and data functions; the screenshot tool for pages.
-
-Use something else when the idea calls for it (a Python data tool, a mobile-first PWA…), and say why.
-Scripts in `package.json`: `dev` (binds 0.0.0.0, uses PORT), `build`, `start`, `test`, `lint`, `typecheck`,
-`seed`. README with how to run, the demo accounts and the structure.
-
-## 4. Build
-
-- Scaffold by hand or with the official generator in the dev box (`npx create-next-app@latest . --ts
-  --tailwind --eslint --app --src-dir --use-npm --yes` in an empty directory; move the README aside first).
-- Plan with TodoWrite: data model and seed → layout and navigation → each flow end to end (list, detail,
-  create, edit, rules) → roles and permissions → polish (empty states, validation messages, responsive) → docs.
-- After each flow: typecheck, tests, build, start the demo and take screenshots of its pages. Fix before moving on.
-- Parallel `worker` subagents only for flows that do not share files, after the data model and the layout exist.
-- UI quality: a consistent layout (sidebar or top bar), readable tables with search and filters, forms with
-  labels, validation and clear errors, dates and currency in the user's locale, a dashboard that shows what
-  matters today. Real copy in the user's language, no lorem ipsum.
+- `task_start build` for slice 0, `task_wait`. Read its result, run `checks_run`, fix small issues yourself.
+- Then the independent slices together (several `task_start build`, one `task_wait`), then the dependent ones.
+  Each brief: the slice from PLAN.md, the acceptance criteria, the files it owns, the conventions slice 0 set
+  (paths, components, how to query the database, how tests are written), the commands to verify.
+- After each merge round: `checks_run`; on conflicts or failures, fix in the dev box or send a fix slice.
 
 ## 5. Verify, review, deliver
 
-- `aifactory:demo`: run the app, screenshots of every main page on desktop and phone, go through each flow of
-  the spec and tick its acceptance checks. Zero console errors.
-- `aifactory:review`: the goldfish reviewer on the spec, the code and the pages; fix the real findings.
-- `aifactory:deliver`: commit, demo running, the delivery card (what was built, URL and demo accounts, decisions,
-  checks with results, open points and suggested next steps).
+- `aifactory:demo`: seed, run, screenshots of every main page on desktop and phone, every flow of the spec.
+- `design-review` on those screenshots (paths from the screenshot tool); fix the high and medium findings (a
+  fix slice that loads frontend-design), new screenshots.
+- `review` (with security on when there are accounts or personal data) and `security` on the sensitive flows;
+  fix what is real (a fix slice or by hand), then review again on the new commit if the fixes were large.
+- `aifactory:deliver`.

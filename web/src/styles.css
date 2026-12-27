@@ -803,3 +803,86 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .tabs__sep { align-self: center; color: var(--faint); font-size: 11px; padding: 0 0.6ch 0 1.6ch; text-transform: lowercase; }
 .tab--adv { color: var(--faint); }
 .ov-turn__snip { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
+
+/* -- goldfish, plan, actions, verification in the chat ------------------------------------------ */
+.ov-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4ch 1ch; padding: 0.15rem 1ch; margin: 0.2rem 0;
+  border-left: 2px solid var(--rule); color: var(--muted); }
+.ov-task--run { border-left-color: var(--run); }
+.ov-task--ok { border-left-color: var(--ok); }
+.ov-task--bad { border-left-color: var(--bad); }
+.ov-task__fish { color: var(--cost); }
+.ov-task__name { color: var(--text); }
+.ov-task__label { color: var(--tool); }
+.ov-task__st--run { color: var(--run); }
+.ov-task__st--ok { color: var(--ok); }
+.ov-task__st--bad { color: var(--bad); }
+.ov-plan__head { display: flex; flex-wrap: wrap; gap: 0.6ch 1ch; align-items: baseline; margin-bottom: 0.4rem; }
+.ov-slices { margin: 0.3rem 0 0.5rem; padding-left: 3ch; }
+.ov-slices li { margin: 0.1rem 0; }
+.ov-plan__critic { border-left: 2px solid var(--rule); padding-left: 1ch; margin: 0.4rem 0; }
+.ov-plan__fix { color: var(--bad); margin-top: 0.2rem; }
+.ov-plan__q { color: var(--wait); margin-top: 0.2rem; }
+.ov-verify { border: 1px solid var(--rule); padding: 0.4rem 1ch; margin: 0.4rem 0; }
+.ov-verify--fail { border-color: var(--bad); color: var(--bad); }
+.ov-verify--fail .dim { color: var(--muted); }
+.ov-fish { margin: 0.2rem 0 0.6rem; }
+.ov-fish__row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-fish--running a { color: var(--run); }
+.ov-fish--failed a, .ov-fish--budget_exceeded a, .ov-fish--cancelled a { color: var(--bad); }
+.ov-quick { display: flex; flex-wrap: wrap; gap: 0.6ch; padding: 0.3rem 0; }
+.ov-report { position: relative; border: 1px solid var(--rule); background: var(--raise); padding: 0.4rem 1ch; margin: 0.3rem 0;
+  max-height: 16rem; overflow: auto; }
+.ov-report pre { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: var(--fs); }
+.ov-report__x { position: absolute; top: 0.2rem; right: 0.6ch; }
+.t-warn { color: var(--wait); }
+.t-bad { color: var(--bad); }
+.ov-st--queued { color: var(--wait); }
+
+/* -- Lavori ------------------------------------------------------------------------------------ */
+.work { height: 100%; display: flex; flex-direction: column; gap: 0.6rem; min-height: 0; }
+.work__tabs { display: flex; gap: 2ch; padding: 0 1ch; }
+.work__tabs .on { color: var(--focus); }
+.work > .pane, .work > .grid, .work > div:not(.work__tabs) { flex: 1; min-height: 0; }
+.work-cards { display: grid; gap: 1ch; grid-template-columns: repeat(auto-fill, minmax(46ch, 1fr)); }
+.work-card { border: 1px solid var(--rule); background: var(--raise); padding: 0.6rem 1.2ch; display: flex; flex-direction: column; gap: 0.35rem; }
+.work-card--wait { border-color: var(--wait); }
+.work-card__head { display: flex; justify-content: space-between; gap: 1ch; align-items: baseline; }
+.work-card__title { color: var(--text); font-weight: 600; text-decoration: none; }
+.work-card__title:hover { color: var(--focus); }
+.work-card__delivery { display: flex; flex-wrap: wrap; gap: 0.6ch; align-items: baseline; }
+.work-card__summary { flex-basis: 100%; max-height: 9.5rem; overflow: hidden; color: var(--muted);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.work-card__actions { display: flex; gap: 0.8ch; margin-top: auto; padding-top: 0.3rem; }
+
+/* -- Attività ---------------------------------------------------------------------------------- */
+.act { height: 100%; display: flex; flex-direction: column; gap: 0.7rem; min-height: 0; }
+.act-filters { display: flex; flex-wrap: wrap; gap: 1rem 2ch; align-items: center; padding: 0 1ch; }
+.act-filters select { background: var(--bg); color: var(--text); border: 1px solid var(--rule); font: inherit; padding: 0.1rem 0.6ch; max-width: 40ch; }
+.act-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(20ch, 1fr)); gap: 1ch; }
+.act-tile { border: 1px solid var(--rule); background: var(--panel); padding: 0.5rem 1.2ch; }
+.act-tile__value { font-size: 1.6em; color: var(--text); font-variant-numeric: tabular-nums; }
+.act-tile__label { color: var(--muted); }
+.act-grid { flex: 1; min-height: 0; display: grid; gap: 1rem 1ch; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "cost models" "main models"; }
+.act-cost { grid-area: cost; }
+.act-models { grid-area: models; overflow: auto; }
+.act-main { grid-area: main; overflow: auto; min-height: 16rem; }
+@media (max-width: 1100px) { .act-grid { grid-template-columns: 1fr; grid-template-areas: "cost" "main" "models"; } }
+.act-chart__svg { width: 100%; height: auto; display: block; }
+.act-chart__axis { stroke: var(--rule); stroke-width: 1; }
+.act-chart__tick { fill: var(--muted); font-size: 10px; font-family: var(--mono); }
+.act-chart__legend { display: flex; gap: 2ch; align-items: center; margin-bottom: 0.3rem; }
+.act-chart__legend i { display: inline-block; width: 1.2ch; height: 0.8em; border-radius: 2px; vertical-align: -1px; margin-right: 0.4ch; }
+.act-chart__tip { color: var(--text); margin-top: 0.2rem; }
+.act-events { margin: 0; }
+.act-ev { display: grid; grid-template-columns: 12ch 12ch minmax(0, 1fr) auto auto; gap: 1ch; align-items: baseline; padding: 0.15rem 0;
+  border-bottom: 1px solid var(--rule-soft); }
+.act-ev__k { justify-self: start; }
+.act-ev__text { overflow-wrap: anywhere; }
+.act-ev__conv { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 28ch; }
+.act-ev--delivery .act-ev__k { color: var(--ok); }
+.act-ev--error .act-ev__k { color: var(--bad); }
+.preset { background: var(--raise); border: 1px solid var(--rule); color: var(--text); cursor: pointer; }
+.preset:hover, .preset:focus-visible { border-color: var(--focus); }
+.asst__input textarea, .quickfeat textarea { background: var(--bg); border: 1px solid var(--rule); color: var(--text); padding: 0.3rem 0.8ch; }
+.asst__input textarea:focus, .quickfeat textarea:focus { outline: none; border-color: var(--focus); }

@@ -1,0 +1,75 @@
+title: Revisione indipendente
+category: verifica
+task:
+  purpose: Fresh-eyes review of the conversation's changes (base..head) by two reviewers of different providers in parallel, plus a security reviewer when asked.
+  when: After the slices are merged and the checks pass, and again after significant fixes; delivery needs a review of the current commit.
+  returns: findings by severity from each reviewer, with file, line and fix (Markdown report)
+  writes: false
+  cost: "0.10-1.50 $"
+description: >
+  Due revisori senza memoria della conversazione, di provider diversi, leggono le modifiche e il codice e
+  riportano i problemi per gravità; con security attivo anche un revisore di sicurezza.
+workspace: read
+ref_input: head
+result: report
+inputs:
+  - {name: base, type: text, required: true, label: "Commit base"}
+  - {name: head, type: text, default: HEAD, label: "Commit da rivedere"}
+  - {name: focus, type: text, label: "Cosa deve fare il cambiamento e i criteri di accettazione"}
+  - {name: security, type: bool, default: false, label: "Anche revisione di sicurezza"}
+limits: {max_usd: 2.5, max_wall_minutes: 30, pause_on_warn: false}
+steps:
+  - id: diff
+    type: builtin
+    fn: diff
+    args: {base: "{{ inputs.base }}"}
+  - id: reviews
+    type: parallel
+    when: "not a.diff.empty"
+    steps:
+      - id: fresh
+        name: Revisore Claude
+        type: agent
+        role: goldfish_reviewer
+        tools: [read]
+        max_steps: 30
+        prompt: tasks/review.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: cross
+        name: Revisore di un altro provider
+        type: agent
+        role: cross_reviewer
+        tools: [read]
+        max_steps: 30
+        prompt: tasks/review.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+      - id: security
+        name: Revisore di sicurezza
+        type: agent
+        role: reviewer_security
+        light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
+        when: "inputs.security"
+        tools: [read]
+        max_steps: 35
+        prompt: tasks/security.md
+        schema: shared/review.schema.json
+        continue_on_error: true
+  - id: save
+    type: write
+    path: "{{ run_dir }}/REVIEW.md"
+    content: |
+      # Revisione {{ inputs.base[:10] }}..{{ inputs.head[:10] }}
+      {% if a.diff.empty %}Nessuna modifica tra base e head.{% endif %}
+      Diff: {{ a.diff.stats.changed or 0 }} file, +{{ a.diff.stats.added or 0 }} / -{{ a.diff.stats.removed or 0 }}
+      {% for key, label in [('fresh', 'Revisore Claude'), ('cross', 'Revisore di un altro provider'), ('security', 'Sicurezza')] %}{% set r = a[key] %}{% if r %}
+      ## {{ label }}: {{ r.verdict }}
+      {{ r.summary }}
+      {% for f in r.findings %}- [{{ f.severity }}] {{ f.title }} ({{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}, confidenza {{ f.confidence }}): {{ f.description }} → {{ f.fix }}
+      {% endfor %}{% endif %}{% endfor %}
+    output: report_file
+  - id: report
+    type: builtin
+    fn: read
+    args: {path: "{{ run_dir }}/REVIEW.md"}

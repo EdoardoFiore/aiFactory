@@ -2,17 +2,21 @@
 
 # aiFactory
 
-You talk to one agent, the **overseer** («Sovrintendente», tab 0). Describe an idea or a change. It
-interviews you in rounds, with recommended answers and an explicit «go» before large work. Then it
-plans, builds in a Docker dev box, looks at the result in a real browser and has it reviewed by a
-fresh-context subagent. It delivers a branch, a running demo and a report. To change something
-afterwards, just write it in the same chat. «Attività» shows what every turn did: how long it took,
-what it cost, the models and subagents used, and the commits it left. The overseer runs on the
-Claude Agent SDK and follows workflows written as skills (`skills/overseer/`). Design notes are in
-[docs/OVERSEER.md](docs/OVERSEER.md).
+You talk to one agent, the **overseer** («Sovrintendente», tab 1 Chat, or Telegram). It is the
+*elephant*: it keeps the conversation, interviews you in rounds (recommended answers, domain needs
+studied first, glossary and decisions written in the repository), writes the plan and coordinates the
+work. Each single-purpose job goes to a *goldfish*, a fresh agent run as a visible pipeline: domain
+needs, plan critic (another provider), builders of the plan's slices (in parallel, each in its own
+worktree and Docker dev box), review, security, design review, final verification (another provider).
+The factory enforces the gates: no build without an approved plan (your go in guided mode), no delivery
+without the project's checks, a review and screenshots of the delivered commit and the verifier's
+verdict. Pushes, PRs and budget changes are cards you approve. It delivers a branch, a running demo and
+a report. Design notes: [docs/OVERSEER.md](docs/OVERSEER.md).
 
-The YAML pipelines below are the previous flow. They are still available under the panel's
-«avanzate» tabs, for fixed, repeatable procedures.
+The panel has five tabs: **1 Chat**, **2 Lavori** (deliveries, demos, projects, knowledge),
+**3 Attività** (spend per day, goldfish, calls, actions, errors, timeline), **4 Monitor** (everything
+running now) and **5 Impostazioni**. The YAML pipelines below are what the goldfish run; they can still
+be started by hand.
 
 Multi-model, multi-provider pipeline factory for analysing code and writing new features.
 Every pipeline is a YAML file; each step runs with a role whose model is configured in
@@ -123,11 +127,13 @@ request for the same project. The tour state lives in the browser (`localStorage
 
 | Tab | What it is for |
 |---|---|
-| **0 Sovrintendente** | The chat with the overseer: question cards, live activity, plan, demo link, budget, autonomy (guidata / delegata), stop. |
-| **1 Progetti** | Repositories, their sandbox settings, preview. Products the overseer creates appear here too. |
-| **2 Attività** | What was done: each conversation and turn, with cost, models, subagents and commits. |
-| **3 Impostazioni** | Keys, connections, messaging, models (overseer roles included), limits, **Skill** (the overseer's workflows and plugins, the pipelines' skills), maintenance. |
-| avanzate: **4 Run**, **5 Avvia pipeline**, **6 Piani**, **7 Monitor**, **8 Knowledge**, **9 Assistente setup** | The pipeline flow: start and follow runs, plans of several runs, live calls and spend, what onboarding learned, the setup assistant. |
+| **1 Chat** | The chat with the overseer: question, plan and approval cards, goldfish of the conversation, demo link, budget, autonomy (guidata / delegata), stop, quick commands `/stato` `/errori` `/oggi`. |
+| **2 Lavori** | Deliveries with demo and verifier verdict; projects (repositories, sandbox settings, «Chiedi al sovrintendente»); knowledge. |
+| **3 Attività** | Filter by conversation, project and period: spend per day (overseer vs goldfish), calls, actions, deliveries, problems; timeline, goldfish runs, turns, errors, spend per model and task. |
+| **4 Monitor** | Live: conversations at work with their goldfish, open LLM calls, running steps, portal jobs, spend per provider. |
+| **5 Impostazioni** | Keys, connections, messaging, models (one role per goldfish task), limits, **Skill**, maintenance. |
+
+Runs (`#runs`) and the pipeline launcher (`#new`) are still reachable from links and the tour.
 
 A pipeline is the process you start; a skill is an ingredient some of its steps use, never started
 on its own. When unsure which pipeline fits, ask **7 Assistente**.
@@ -197,18 +203,14 @@ it sees the result and continues with the next step.
 
 ### From Telegram
 
-In a linked chat, any message that is not a command or an answer to a run's questions goes to the
-assistant (one conversation per chat, also visible in **7 Assistente**; `/new` starts a fresh one).
-Ask "a che punto è la feature di export?", "cosa aspetta me?", "verifica l'ultimo run di X",
-"fai una ricerca su …", "progetta (solo piano) …", "nuovo progetto: …". Its questions come with
-option buttons (or type an answer); every action is a card with ✅ Approva / ✖ Rifiuta showing the
-pipeline, project, inputs and maximum spend, and the card is edited with the outcome. A daily summary
-(runs, spend, failures, what waits for you; no model calls) can be sent at a chosen hour
-(Impostazioni → Messaggistica), or any time with `/digest`. Optionally a model summary goes on top
-(role `digest`, Haiku, about $0.001, capped by `digest.max_usd`; once with `/digest ai`).
-
-`/help` lists the commands; the same list is the chat's «/» menu. `/project NAME` and `/model NAME`
-choose the project and model of the chat's conversation.
+Telegram is a second window on the **chat** (the overseer's conversations, not the setup assistant):
+text and voice messages go to the chat's current conversation and its replies come back; `/chats`
+resumes a conversation (buttons), `/new [request]` starts one, `/stop` stops it; `/stato`, `/errori`,
+`/oggi` are monitoring reports. Questions arrive one at a time with option buttons; plan and action
+cards with Approve / Reject. Notifications: questions and approvals, deliveries, errors and the 80%
+budget warning. Goldfish runs are reported by their conversation, never on their own. See
+[docs/OVERSEER.md](docs/OVERSEER.md#telegram). Runs started by hand keep their own notifications and
+buttons, described below.
 
 **After a run with commits**, its Telegram message has the panel's options: «Apri PR», «PR in bozza»,
 «Unisci in locale», «Unisci e pubblica», «Descrizione» (the PR text), «Scarta il branch», «Anteprima»;

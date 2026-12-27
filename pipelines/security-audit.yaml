@@ -1,5 +1,11 @@
 title: Security audit (skill Cloudflare)
 category: verifica
+task:
+  purpose: Full security audit of a whole project with Cloudflare's security-audit skill (units reviewed one by one, second check, cross-unit pass).
+  when: Before a first release of a product that handles personal data, money or accounts, or when the user asks for an audit. For one flow use security.
+  returns: brief of the verified findings (Markdown)
+  writes: false
+  cost: "2-8 $"
 use_when: >
   Un audit di sicurezza completo del progetto, prima di un rilascio o periodicamente.
 produces: >

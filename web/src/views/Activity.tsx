@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ago, api, usd, type OvActivity, type OvTurn } from "../api";
+import { ago, api, usd, type OvActivity, type OvTurn, type Project } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { useLive } from "../hooks";
 
@@ -96,110 +96,362 @@ export function TurnCard({ t, compact = false }: { t: OvTurn; compact?: boolean 
   );
 }
 
-export default function ActivityView(props: { openConv: (id: string) => void; openRuns: () => void }) {
+const TASK: Record<string, string> = {
+  needs: "analisi necessità",
+  "plan-check": "critico del piano",
+  build: "costruttore",
+  review: "revisione",
+  security: "sicurezza",
+  verify: "verificatore",
+  "design-review": "revisione design",
+  research: "ricerca",
+  "security-audit": "audit sicurezza",
+  onboarding: "onboarding",
+};
+const EV: Record<string, string> = {
+  request: "richiesta",
+  card_questions: "domande",
+  card_plan: "piano",
+  card_action: "approvazione",
+  task: "goldfish",
+  plan: "critico",
+  checks: "controlli",
+  verify: "verifica",
+  delivery: "consegna",
+  turn: "turno",
+  demo: "demo",
+  project: "progetto",
+  job: "azione",
+  error: "errore",
+  autonomy: "autonomia",
+};
+// categorical slots 1-2 of the dataviz reference palette, validated on the panel surface (#121a21)
+const C_EL = "#338ced";
+const C_GF = "#e76624";
+
+function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="act-tile">
+      <div className="act-tile__value">{value}</div>
+      <div className="act-tile__label">{label}</div>
+      {sub && <div className="act-tile__sub dim small">{sub}</div>}
+    </div>
+  );
+}
+
+/** Cost per day, elephant and goldfish stacked; hover shows the day's numbers. */
+function DailyChart({ data }: { data: OvActivity["daily"] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const [table, setTable] = useState(false);
+  if (!data.length) return <div className="dim small">Nessuna spesa nel periodo.</div>;
+  const W = 640;
+  const H = 120;
+  const pad = 18;
+  const max = Math.max(0.01, ...data.map((d) => d.elephant + d.goldfish));
+  const bw = Math.max(4, Math.min(28, (W - pad) / data.length - 4));
+  const x = (i: number) => pad + i * ((W - pad) / data.length) + 2;
+  const y = (v: number) => (v / max) * (H - 16);
+  const h = hover !== null ? data[hover] : null;
+  return (
+    <div className="act-chart">
+      <div className="act-chart__legend small">
+        <span>
+          <i style={{ background: C_EL }} /> sovrintendente
+        </span>
+        <span>
+          <i style={{ background: C_GF }} /> goldfish
+        </span>
+        <span className="dim">massimo {usd(max)} al giorno</span>
+        <button className="linklike small" onClick={() => setTable(!table)}>
+          {table ? "grafico" : "tabella"}
+        </button>
+      </div>
+      {table ? (
+        <table className="table small">
+          <thead>
+            <tr>
+              <th>giorno</th>
+              <th>sovrintendente</th>
+              <th>goldfish</th>
+              <th>totale</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((d) => (
+              <tr key={d.day}>
+                <td>{d.day}</td>
+                <td>{usd(d.elephant)}</td>
+                <td>{usd(d.goldfish)}</td>
+                <td>{usd(d.elephant + d.goldfish)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <svg viewBox={`0 0 ${W} ${H + 14}`} className="act-chart__svg" role="img" aria-label="spesa per giorno" onMouseLeave={() => setHover(null)}>
+          <line x1={pad} x2={W} y1={H} y2={H} className="act-chart__axis" />
+          {data.map((d, i) => {
+            const he = y(d.elephant);
+            const hg = y(d.goldfish);
+            return (
+              <g key={d.day} onMouseEnter={() => setHover(i)}>
+                <rect x={x(i) - 2} y={0} width={bw + 4} height={H} fill="transparent" />
+                {he > 0 && <rect x={x(i)} y={H - he} width={bw} height={Math.max(1, he - (hg > 0 ? 1 : 0))} rx={hg > 0 ? 0 : 2} fill={C_EL} />}
+                {hg > 0 && <rect x={x(i)} y={H - he - hg - (he > 0 ? 1 : 0)} width={bw} height={Math.max(1, hg)} rx={2} fill={C_GF} />}
+                {(i === 0 || i === data.length - 1 || hover === i) && (
+                  <text x={x(i) + bw / 2} y={H + 12} textAnchor="middle" className="act-chart__tick">
+                    {d.day.slice(5)}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      )}
+      {h && !table && (
+        <div className="act-chart__tip small">
+          {h.day}: sovrintendente {usd(h.elephant)} · goldfish {usd(h.goldfish)} · totale {usd(h.elephant + h.goldfish)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PERIODS: [string, number][] = [
+  ["oggi", 1],
+  ["7 giorni", 7],
+  ["30 giorni", 30],
+  ["tutto", 0],
+];
+
+export default function ActivityView(props: { projects: Project[]; initialConv: string | null }) {
   const [a, setA] = useState<OvActivity | null>(null);
-  const [sel, setSel] = useState<string | null>(null);
-  const load = () => api.ovActivity().then(setA).catch(() => {});
-  useEffect(() => {
-    load();
-  }, []);
+  const [all, setAll] = useState<OvActivity["conversations"]>([]);
+  const [cid, setCid] = useState<string>(props.initialConv || "");
+  const [project, setProject] = useState("");
+  const [days, setDays] = useState(30);
+  const [tab, setTab] = useState<"timeline" | "goldfish" | "turns" | "errors">("timeline");
+  const load = () => {
+    const since = days ? (days === 1 ? new Date(new Date().setHours(0, 0, 0, 0)).getTime() / 1000 : Date.now() / 1000 - days * 86400) : undefined;
+    api.ovActivity({ cid: cid || undefined, project: project || undefined, since }).then(setA).catch(() => {});
+    api.ovActivity().then((x) => setAll(x.conversations)).catch(() => {});
+  };
+  useEffect(load, [cid, project, days]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive((batch) => {
-    if (batch.some((e) => e.kind === "ov" && e.data.status !== "working")) load();
+    if (batch.some((e) => (e.kind === "ov" && e.data.status !== "working") || e.kind === "run")) load();
   });
   if (!a) return <div className="dim">…</div>;
-  const turns = sel ? a.turns.filter((t) => t.cid === sel) : a.turns;
+  const t = a.totals;
   const models = Object.entries(a.by_model).sort((x, y) => y[1].cost - x[1].cost);
-  const agents = Object.entries(a.by_agent).sort((x, y) => y[1] - x[1]);
+  const tasks = Object.entries(a.by_task).sort((x, y) => y[1].cost - x[1].cost);
+  const projs = props.projects.filter((p) => all.some((c) => c.project_id === p.id));
   return (
-    <div className="ov-grid ov-grid--activity">
-      <Pane title="Lavori" className="ov-list">
-        {a.conversations.length === 0 && <Empty>Ancora nessun lavoro: inizia dal Sovrintendente.</Empty>}
-        <ul className="list">
-          <li className={`row ${!sel ? "row--sel" : ""}`} onClick={() => setSel(null)}>
-            <span className="row__main">
-              <span className="row__title">Tutti</span>
-              <span className="row__sub">
-                {a.totals.conversations} lavori · {a.totals.turns} turni · {usd(a.totals.cost)}
-              </span>
-            </span>
-          </li>
-          {a.conversations.map((c) => (
-            <li key={c.id} className={`row ${sel === c.id ? "row--sel" : ""}`} onClick={() => setSel(c.id)}>
-              <span className="row__main">
-                <span className="row__title">{c.title}</span>
-                <span className="row__sub">
-                  {c.project || "nessun progetto"} · {c.turns} turni · {c.agents} agenti · {c.commits} commit · {usd(c.spent)}
-                  {c.delivered ? " · consegnato" : ""} · {ago(c.updated_at)}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Pane>
-      <Pane
-        title={sel ? a.conversations.find((c) => c.id === sel)?.title || "Turni" : "Cronologia dei turni"}
-        className="ov-chat"
-        focused
-        right={
-          sel ? (
-            <button className="linklike small" onClick={() => props.openConv(sel)}>
-              apri la conversazione →
+    <div className="act">
+      <div className="act-filters">
+        <label>
+          conversazione{" "}
+          <select value={cid} onChange={(e) => setCid(e.target.value)}>
+            <option value="">tutte</option>
+            {all.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title.slice(0, 60)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          progetto{" "}
+          <select value={project} onChange={(e) => setProject(e.target.value)}>
+            <option value="">tutti</option>
+            {projs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="seg">
+          {PERIODS.map(([l, d]) => (
+            <button key={l} className={`seg__btn ${days === d ? "seg__btn--on" : ""}`} onClick={() => setDays(d)}>
+              {l}
             </button>
-          ) : undefined
-        }
-      >
-        {turns.length === 0 && <Empty>Nessun turno registrato.</Empty>}
-        <div className="ov-turns">
-          {turns.map((t) => (
-            <div key={`${t.cid}-${t.n}-${t.started}`}>
-              {!sel && (
-                <div className="small dim">
-                  <button className="linklike" onClick={() => setSel(t.cid || null)}>
-                    {t.title}
-                  </button>{" "}
-                  · {ago(t.started)}
-                </div>
-              )}
-              <TurnCard t={t} compact />
-            </div>
           ))}
-        </div>
-      </Pane>
-      <Pane title="Riepilogo" className="ov-sidepane">
-        <dl className="kv">
-          <dt>spesa</dt>
-          <dd>{usd(a.totals.cost)}</dd>
-          <dt>turni</dt>
-          <dd>{a.totals.turns}</dd>
-          <dt>agenti avviati</dt>
-          <dd>{a.totals.agents}</dd>
-        </dl>
-        <div className="section-title">Per modello</div>
-        <ul className="plain small">
-          {models.map(([m, u]) => (
-            <li key={m}>
-              {shortModel(m)} · {usd(u.cost)} · {Math.round(u.tokens_in / 1000)}k in · {Math.round(u.tokens_out / 1000)}k out
-            </li>
-          ))}
-          {!models.length && <li className="dim">—</li>}
-        </ul>
-        <div className="section-title">Per tipo di agente</div>
-        <ul className="plain small">
-          {agents.map(([t, n]) => (
-            <li key={t}>
-              {agentLabel(t)} · {n}
-            </li>
-          ))}
-          {!agents.length && <li className="dim">nessun subagente</li>}
-        </ul>
-        <p className="dim small">
-          I run delle pipeline (il flusso precedente) restano consultabili in{" "}
-          <button className="linklike" onClick={props.openRuns}>
-            Avanzate → Run
-          </button>
-          .
-        </p>
-      </Pane>
+        </span>
+        {cid && (
+          <a className="btn btn--small" href={`#chat/${cid}`}>
+            apri la chat
+          </a>
+        )}
+      </div>
+      <div className="act-tiles">
+        <Tile label="spesa" value={usd(t.cost)} sub={`sovrintendente ${usd(t.elephant)} · goldfish ${usd(t.goldfish)}`} />
+        <Tile label="goldfish" value={String(t.tasks)} sub={`${tasks.length} tipi di compito`} />
+        <Tile label="chiamate ai modelli" value={String(t.calls)} sub={`${t.turns} turni del sovrintendente`} />
+        <Tile label="azioni" value={String(t.actions)} sub="strumenti usati dal sovrintendente" />
+        <Tile label="consegne" value={String(t.deliveries)} sub={`${t.conversations} conversazioni`} />
+        <Tile label="problemi" value={String(t.errors)} sub="errori, controlli e verifiche fallite" />
+      </div>
+      <div className="act-grid">
+        <Pane title="Spesa per giorno" className="act-cost">
+          <DailyChart data={a.daily} />
+        </Pane>
+        <Pane title="Per modello" className="act-models">
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>modello</th>
+                <th>costo</th>
+                <th>chiamate</th>
+                <th>token</th>
+              </tr>
+            </thead>
+            <tbody>
+              {models.map(([m, u]) => (
+                <tr key={m}>
+                  <td>{shortModel(m)}</td>
+                  <td>{usd(u.cost)}</td>
+                  <td>{u.calls || "—"}</td>
+                  <td>
+                    {Math.round(u.tokens_in / 1000)}k → {Math.round(u.tokens_out / 1000)}k
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="section-title">Per tipo di goldfish</div>
+          <table className="table small">
+            <tbody>
+              {tasks.map(([k, v]) => (
+                <tr key={k}>
+                  <td>{TASK[k] || k}</td>
+                  <td>× {v.count}</td>
+                  <td>{usd(v.cost)}</td>
+                  <td className={v.failed ? "bad" : "dim"}>{v.failed ? `${v.failed} falliti` : "—"}</td>
+                </tr>
+              ))}
+              {Object.entries(a.by_agent).map(([k, n]) => (
+                <tr key={k} className="dim">
+                  <td>subagente {agentLabel(k)}</td>
+                  <td>× {n}</td>
+                  <td colSpan={2}>nel costo del sovrintendente</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Pane>
+        <Pane
+          title="Cosa è stato fatto"
+          className="act-main"
+          right={
+            <span className="tabs-mini" role="tablist">
+              {(
+                [
+                  ["timeline", "Cronologia"],
+                  ["goldfish", `Goldfish ${a.tasks.length}`],
+                  ["turns", `Turni ${a.turns.length}`],
+                  ["errors", `Problemi ${a.errors.length}`],
+                ] as const
+              ).map(([k, l]) => (
+                <button key={k} role="tab" aria-selected={tab === k} className={`linklike small ${tab === k ? "on" : ""}`} onClick={() => setTab(k)}>
+                  {l}
+                </button>
+              ))}
+            </span>
+          }
+        >
+          {tab === "timeline" &&
+            (a.events.length ? (
+              <ul className="plain act-events">
+                {a.events.map((e, i) => (
+                  <li key={i} className={`act-ev act-ev--${e.kind}`}>
+                    <span className="dim small act-ev__ts">{new Date(e.ts * 1000).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                    <span className={`tag act-ev__k ${e.status === "fail" || e.status === "failed" ? "tag--bad" : ""}`}>{EV[e.kind] || e.kind}</span>
+                    <span className="act-ev__text">
+                      {e.text}
+                      {e.cost ? <span className="dim"> · {usd(e.cost)}</span> : null}
+                      {e.status && !["ok", "idle", "pass", "done", "approve"].includes(e.status) && <span className="dim"> · {e.status}</span>}
+                    </span>
+                    {!cid && (
+                      <a className="dim small act-ev__conv" href={`#chat/${e.cid}`}>
+                        {e.title.slice(0, 40)}
+                      </a>
+                    )}
+                    {e.run && (
+                      <a className="linklike small" href={`#runs/${e.run}`}>
+                        run
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>Niente nel periodo.</Empty>
+            ))}
+          {tab === "goldfish" && (
+            <table className="table small">
+              <thead>
+                <tr>
+                  <th>compito</th>
+                  <th>conversazione</th>
+                  <th>modelli</th>
+                  <th>stato</th>
+                  <th>costo</th>
+                  <th>chiamate</th>
+                  <th>durata</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {a.tasks.map((x) => (
+                  <tr key={x.id} title={x.error || ""}>
+                    <td>
+                      {TASK[x.task] || x.task}
+                      {x.label && <span className="dim"> · {x.label.slice(0, 40)}</span>}
+                    </td>
+                    <td className="dim">{x.title.slice(0, 30)}</td>
+                    <td className="dim">{x.models.map(shortModel).join(", ") || "—"}</td>
+                    <td className={x.status === "done" ? "" : x.status === "running" ? "t-warn" : "bad"}>
+                      {x.status}
+                      {x.merge?.merged ? " · unito" : x.merge && !x.merge.merged ? " · conflitto" : ""}
+                    </td>
+                    <td>{usd(x.cost)}</td>
+                    <td>{x.calls}</td>
+                    <td className="dim">{x.ended ? `${Math.max(1, Math.round((x.ended - x.started) / 60))} min` : ago(x.started)}</td>
+                    <td>
+                      <a className="linklike" href={`#runs/${x.id}`}>
+                        apri
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {tab === "turns" && (a.turns.length ? a.turns.map((x, i) => <TurnCard key={`${x.cid}-${x.n}-${i}`} t={x} compact />) : <Empty>Nessun turno nel periodo.</Empty>)}
+          {tab === "errors" &&
+            (a.errors.length ? (
+              <ul className="plain act-events">
+                {a.errors.map((e, i) => (
+                  <li key={i} className="act-ev">
+                    <span className="dim small act-ev__ts">{new Date(e.ts * 1000).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                    <span className="tag tag--bad act-ev__k">{e.source}</span>
+                    <span className="act-ev__text">{e.text}</span>
+                    <a className="dim small act-ev__conv" href={`#chat/${e.cid}`}>
+                      {e.title.slice(0, 40)}
+                    </a>
+                    {e.run && (
+                      <a className="linklike small" href={`#runs/${e.run}`}>
+                        run
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>Nessun problema nel periodo.</Empty>
+            ))}
+        </Pane>
+      </div>
     </div>
   );
 }

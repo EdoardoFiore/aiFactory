@@ -86,6 +86,8 @@ async def lifespan(app: FastAPI):
     S.plans.start()
     from .overseer import Overseer
     S.overseer = Overseer(S.db, S.bus)
+    S.overseer.runner, S.overseer.jobs, S.overseer.start_clone = S.runner, S.jobs, start_clone_job
+    S.messenger.attach_overseer(S.overseer)
     from . import janitor, procs
     S.janitor_report = None
 
@@ -533,8 +535,61 @@ def ov_list() -> list[dict]:
 
 
 @app.get("/api/ov-activity")
-def ov_activity() -> dict:
-    return S.overseer.activity()
+def ov_activity(cid: str | None = None, project: str | None = None, since: float | None = None) -> dict:
+    return S.overseer.activity(cid=cid or None, project=project or None, since=since)
+
+
+@app.get("/api/ov-report/{kind}")
+def ov_report(kind: str) -> dict:
+    """The ready-made reports of Telegram's palette (/stato, /errori, /oggi), for the panel's quick commands."""
+    from .overseer.reports import REPORTS
+    if kind not in REPORTS:
+        raise HTTPException(404, "report sconosciuto")
+    return {"kind": kind, "text": REPORTS[kind](S.overseer)}
+
+
+@app.get("/api/ov-live")
+def ov_live() -> list[dict]:
+    """The conversations doing something now, with their running goldfish and demo (Monitor)."""
+    from .overseer import store
+    out = []
+    for c in store.list_all()[:60]:
+        if c["status"] not in ("working", "queued", "waiting_user"):
+            continue
+        try:
+            full = store.load(c["id"])
+        except (KeyError, ValueError, OSError):
+            continue
+        last = next((i for i in reversed(full["items"]) if i.get("kind") == "activity"), None)
+        out.append({"id": c["id"], "title": c["title"], "status": c["status"], "spent": c.get("spent") or 0,
+                    "since": full.get("updated_at"), "demo": (full.get("demo") or {}).get("url"),
+                    "doing": f"{last.get('tool')} {str(last.get('target') or '')[:80]}" if last else "",
+                    "tasks": [{"id": t["id"], "task": t["task"], "label": t.get("label") or "", "started": t.get("started")}
+                              for t in full.get("tasks") or [] if t.get("status") == "running"]})
+    return out
+
+
+@app.get("/api/ov-tasks")
+def ov_tasks() -> list[dict]:
+    """The goldfish task catalog (pipelines with a `task:` block)."""
+    from .overseer.tasks import catalog
+    return catalog()
+
+
+class OvDecideIn(BaseModel):
+    card: int
+    approve: bool
+    note: str = ""
+
+
+@app.post("/api/ov/{cid}/decide")
+async def ov_decide(cid: str, body: OvDecideIn) -> dict:
+    try:
+        return await S.overseer.decide(cid, body.card, body.approve, body.note)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/ov")

@@ -132,6 +132,8 @@ class Messenger:
         self._git_pending: dict[str, dict[str, Any]] = {}  # key → a git operation waiting for its confirmation
         self._issue_pending: dict[str, dict[str, Any]] = {}  # key → an issue run waiting for its confirmation
         self.plans: Any = None  # factory.plans.Plans
+        self._task_runs: dict[str, bool] = {}
+        self.ov: Any = None     # factory.overseer.telegram.OvTelegram: the chat on Telegram
         self._plan_q: dict[tuple[int, int], str] = {}  # (chat, message) of a plan's question → plan id
         self._dc: dict[str, dict] = {}  # short key of a decision message (factory.decisions) → its id and options
         self._asst_cards: dict[str, tuple[str, str, list[str]]] = {}       # key → (session, card, options)
@@ -207,7 +209,15 @@ class Messenger:
         try:
             while True:
                 e = await q.get()
+                if e["kind"] == "ov" or str(e.get("run_id") or "").startswith("ov-"):
+                    if e["kind"] == "ov" and self.ov:
+                        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+                        if token and AS.load_prefs()["telegram"]["enabled"]:
+                            self._spawn(self._ov_conv(token, e["run_id"][3:]))
+                    continue
                 try:
+                    if e.get("run_id") and self._is_task(e["run_id"]):
+                        continue  # a goldfish: its conversation reports it
                     note = self._note_for(e)
                 except Exception:  # never let a formatting bug stop notifications
                     log.exception("notification formatting failed")
@@ -244,6 +254,23 @@ class Messenger:
                     self._spawn(self._ci_note(e["run_id"], e["data"]))
         finally:
             self.bus.unsubscribe(q)
+
+    def _is_task(self, rid: str) -> bool:
+        if rid not in self._task_runs:
+            from .overseer.telegram import is_task_run
+            r = self.db.get_run(rid)
+            if r is None:
+                return False
+            self._task_runs[rid] = is_task_run(r)
+        return self._task_runs[rid]
+
+    async def _ov_conv(self, token: str, cid: str) -> None:
+        lock = self._card_lock.setdefault(f"ov-{cid}", asyncio.Lock())
+        async with lock:  # one conversation's items in order, each once
+            try:
+                await self.ov.on_conv(token, cid)
+            except Exception:  # noqa: BLE001 - a Telegram hiccup never touches the conversation
+                log.exception("telegram: conversation update failed")
 
     def _spawn(self, coro) -> None:
         t = asyncio.create_task(coro)
@@ -382,6 +409,10 @@ class Messenger:
                            text=(text + f"\n\n<b>{label}</b>" + (f": {html.escape(note)}" if note else ""))[:4000])
 
     # -- Telegram: the live message of a run ---------------------------------------------
+    def attach_overseer(self, overseer: Any) -> None:
+        from .overseer.telegram import OvTelegram
+        self.ov = OvTelegram(self, overseer)
+
     def _quiet(self) -> bool:
         """Panel open and in use: Telegram messages arrive without a sound."""
         return bool(AS.load_prefs()["notify"].get("quiet_when_panel", True)) \
@@ -1376,7 +1407,9 @@ class Messenger:
         if me.get("ok"):
             self.tg_username = me["result"].get("username")
             # the "/" menu of the chat: the same list as /help
-            await self._tg(token, "setMyCommands", commands=[{"command": c, "description": d} for c, d, _ in COMMANDS])
+            from .overseer.telegram import COMMANDS as OV_COMMANDS
+            menu = OV_COMMANDS if self.ov else COMMANDS
+            await self._tg(token, "setMyCommands", commands=[{"command": c, "description": d} for c, d, _ in menu])
         else:
             self.tg_error = me.get("description") or "token non valido"
         offset: int | None = None
@@ -1413,7 +1446,9 @@ class Messenger:
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
-            if chat_id is not None and self._authorized(chat_id) and data.startswith("fu:"):
+            if chat_id is not None and self._authorized(chat_id) and self.ov and data[:4] in ("ovc:", "ovq:", "ovp:", "ova:"):
+                answer = await self.ov.callback(token, chat_id, cq.get("message", {}).get("message_id"), data)
+            elif chat_id is not None and self._authorized(chat_id) and data.startswith("fu:"):
                 answer = await self._followup_callback(token, chat_id, data)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("gk:"):
                 who = cq.get("from", {}).get("username") or cq.get("from", {}).get("first_name") or "telegram"
@@ -1459,7 +1494,10 @@ class Messenger:
             if text and self._authorized(chat_id) and await self._plan_reply(token, msg):
                 return
             if text and self._authorized(chat_id) and not await self._question_text(token, msg):
-                await self._asst_text(token, msg)
+                if self.ov:  # the chat: the same conversations as the panel
+                    await self.ov.text(token, chat_id, text)
+                else:
+                    await self._asst_text(token, msg)
             elif text and not self._authorized(chat_id):
                 await self._reply(token, chat_id, "Questa chat non è collegata. In aiFactory apri Impostazioni → "
                                   "Messaggistica, genera un codice e invia <code>/pair CODICE</code> qui.")
@@ -1477,6 +1515,11 @@ class Messenger:
                               "genera un codice e invia <code>/pair CODICE</code> qui.")
             return
 
+        if self.ov:
+            if not await self.ov.command(token, chat_id, cmd, rest):
+                from .overseer.telegram import HELP as OV_HELP
+                await self._reply(token, chat_id, OV_HELP)
+            return
         if cmd in ("/start", "/help"):
             await self._reply(token, chat_id, HELP)
         elif cmd == "/status":

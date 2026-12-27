@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from ..config import PROMPTS_DIR, ROOT, SKILLS_DIR, role_config
 from . import store
+from .tasks import _cfg as _task_cfg, catalog_text
 from .tools import ToolBox
 
 SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|WEBHOOK|CREDENTIAL", re.I)
@@ -72,7 +73,9 @@ def _env(cfg_dir: Path) -> dict[str, str]:
                # a turn ends when the agent stops: nothing may wait in the background or wake it later
                CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", CLAUDE_CODE_DISABLE_CRON="1",
                # TodoWrite (one list, rewritten whole) is the plan the panel shows beside the chat
-               CLAUDE_CODE_ENABLE_TASKS="0", CLAUDE_CODE_ENABLE_TODO_TOOLS="1")
+               CLAUDE_CODE_ENABLE_TASKS="0", CLAUDE_CODE_ENABLE_TODO_TOOLS="1",
+               # task_wait and deliver block while goldfish runs work: allow long factory tool calls
+               MCP_TOOL_TIMEOUT="5400000")
     return env
 
 
@@ -83,6 +86,7 @@ def system_text(conv: dict[str, Any], tb: ToolBox) -> str:
         "conv": conv, "project": proj, "scratch": str(store.cdir(conv["id"]) / "scratch"),
         "workdir": tb.workdir(), "autonomy": conv.get("autonomy") or "guided",
         "projects": [{"id": p["id"], "name": p["name"]} for p in tb.svc.db.list_projects()][:40],
+        "tasks": catalog_text(), "limits": _task_cfg(),
     })
 
 
@@ -181,18 +185,112 @@ class RealEngine:
         async def budget(a: dict[str, Any]) -> dict[str, Any]:
             return ok(tb.budget())
 
-        @tool("deliver", "Hand the finished work to the user: a card with the summary (Markdown, Italian: what was "
-              "built, how to use it, decisions taken), the checks run with their result, and the open points. The "
-              "branch and the demo link are added by the factory.",
+        obj = {"type": "object"}
+
+        @tool("task_start", "Start a goldfish task: a run of its own with a fresh context (see «Goldfish tasks» in your "
+              "instructions for the catalog and the inputs of each). Returns its id at once; start independent tasks "
+              "one after the other, then wait for them together with task_wait. `label`: a short name (the slice).",
+              {"type": "object", "properties": {"task": {"type": "string"}, "inputs": obj, "label": {"type": "string"}},
+               "required": ["task", "inputs"]})
+        async def task_start(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.task_start(str(a.get("task") or ""), a.get("inputs") or {}, str(a.get("label") or "")))
+
+        @tool("task_wait", "Wait until the given tasks end (or timeout_min passes, default 20) and return their results: "
+              "status, cost, the result (JSON or Markdown), and for build tasks the merge into your branch. No ids: all "
+              "running tasks of this conversation.",
+              {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}},
+                                                "timeout_min": {"type": "number"}}})
+        async def task_wait(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.task_wait([str(x) for x in a.get("ids") or []], float(a.get("timeout_min") or 20)))
+
+        @tool("task_status", "The tasks of this conversation: status, cost, merge.", {})
+        async def task_status(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(tb.task_status())
+
+        @tool("task_cancel", "Stop a running task.", {"id": str})
+        async def task_cancel(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.task_cancel(str(a.get("id") or "")))
+
+        @tool("plan_submit", "Submit the build plan for approval before any build task. The spec, glossary and plan "
+              "files must be committed. A critic of another provider approves or asks for revisions (two rounds at "
+              "most); then, in guided mode, the user gives the go on a card. `request`: what the user asked and every "
+              "decision taken (the critic checks the plan against it); `plan`: the plan in Markdown (slices with scope, "
+              "files, acceptance criteria and how each is verified, order, checks, review, demo); `slices`: [{id, "
+              "title, depends: [ids], parallel}]; `estimate_usd`; `answers`: in round 2, your answer to each finding.",
+              {"type": "object", "properties": {"request": {"type": "string"}, "plan": {"type": "string"},
+                                                "slices": {"type": "array", "items": obj},
+                                                "estimate_usd": {"type": "number"}, "answers": {"type": "string"}},
+               "required": ["request", "plan", "slices"]})
+        async def plan_submit(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.plan_submit(str(a.get("request") or ""), str(a.get("plan") or ""), a.get("slices") or [],
+                                           float(a.get("estimate_usd") or 0), str(a.get("answers") or "")))
+
+        @tool("checks_run", "Run the project's checks now, as the factory runs them at delivery (lint, typecheck, test, "
+              "build from the project's settings, CI and manifests, plus the extra checks): on a copy of the workspace "
+              "at its last commit, in the dev box. Returns each command with exit code and output tail.", {})
+        async def checks_run(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.checks_run())
+
+        @tool("checks_list", "The check commands the factory will run for this project.", {})
+        async def checks_list(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(tb.checks_list())
+
+        @tool("checks_set", "Record extra checks for the project (kept in its settings, run at every delivery): "
+              "[{name, cmd, dir}], e.g. the end-to-end suite. Replaces the previous extra checks.",
+              {"type": "object", "properties": {"checks": {"type": "array", "items": obj}}, "required": ["checks"]})
+        async def checks_set(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(tb.checks_set(a.get("checks") or []))
+
+        @tool("factory_status", "The factory now: spend today and this month against the caps, the budget this "
+              "conversation has left, the model template, projects (and whether they have knowledge), conversations, "
+              "active runs, limits, the task names.", {})
+        async def factory_status(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(tb.factory_status())
+
+        @tool("project_settings", "Read a project's settings (check commands, sandbox, dev box image `devbox_image`), "
+              "or change them with `changes` (a dict of keys to set; secrets are never settable).",
+              {"type": "object", "properties": {"project_id": {"type": "string"}, "changes": obj}})
+        async def project_settings(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(tb.project_settings(str(a.get("project_id") or ""), a.get("changes") or None))
+
+        @tool("project_clone", "Clone a git repository (GitHub URL or owner/repo) and register it as a project; waits "
+              "for the clone and returns the project id.",
+              {"type": "object", "properties": {"url": {"type": "string"}, "name": {"type": "string"},
+                                                "branch": {"type": "string"}}, "required": ["url"]})
+        async def project_clone(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.project_clone(str(a.get("url") or ""), str(a.get("name") or ""), str(a.get("branch") or "")))
+
+        @tool("request_action", "Ask the user to approve an action outside this conversation's own work; the factory "
+              "runs it after approval and tells you the outcome. action: publish (push the branch to origin), pr (open "
+              "a pull request: args.title, args.body, args.draft), merge_local (merge the branch into the main branch), "
+              "delete_branch (args.branch), pull (update the main branch from origin), budget (args.max_usd: raise this "
+              "conversation's budget). `why`: one paragraph for the user. Then end your turn.",
+              {"type": "object", "properties": {"action": {"type": "string"}, "args": obj, "why": {"type": "string"}},
+               "required": ["action", "why"]})
+        async def request_action(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.request_action(str(a.get("action") or ""), a.get("args") or {}, str(a.get("why") or "")))
+
+        @tool("deliver", "Hand the finished work to the user. The factory checks it first: committed, plan approved, "
+              "the project's checks passing on the last commit (it runs them), a review task and screenshots of that "
+              "commit, then a verifier of another provider checks your claims. A refusal says what is missing. "
+              "summary: Markdown in Italian (what was built, how to use it, decisions taken); claims: each thing you "
+              "say is done, one per item; criteria: the acceptance criteria; open_points; waivers: [{check: "
+              "plan|checks|<check name>|review|screenshots, reason}] for a gate that cannot apply; answers: [{finding, "
+              "reason}] for a verifier finding you reject. Work with no code change (an analysis) is delivered as is.",
               {"type": "object", "properties": {"summary": {"type": "string"},
-                                                "checks": {"type": "array", "items": {"type": "string"}},
-                                                "open_points": {"type": "array", "items": {"type": "string"}}},
+                                                "claims": {"type": "array", "items": {"type": "string"}},
+                                                "criteria": {"type": "array", "items": {"type": "string"}},
+                                                "open_points": {"type": "array", "items": {"type": "string"}},
+                                                "waivers": {"type": "array", "items": obj},
+                                                "answers": {"type": "array", "items": obj}},
                "required": ["summary"]})
         async def deliver(a: dict[str, Any]) -> dict[str, Any]:
-            return ok(tb.deliver(str(a.get("summary") or ""), a.get("checks") or [], a.get("open_points") or []))
+            return ok(await tb.deliver(str(a.get("summary") or ""), a.get("claims") or [], a.get("criteria") or [],
+                                       a.get("open_points") or [], a.get("waivers") or [], a.get("answers") or []))
 
         tools = [ask_user, project_list, project_create, project_open, demo, demo_stop, screenshot, set_autonomy,
-                 budget, deliver]
+                 budget, deliver, task_start, task_wait, task_status, task_cancel, plan_submit, checks_run, checks_list,
+                 checks_set, factory_status, project_settings, project_clone, request_action]
         server = create_sdk_mcp_server("factory", tools=tools)
 
         async def pre_tool(inp: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
@@ -215,26 +313,14 @@ class RealEngine:
                     return _deny(why)
             return {}
 
-        role_models = {r: _model(r) for r in ("overseer", "overseer_worker", "overseer_reviewer", "overseer_explorer")}
-        model, fallback = role_models["overseer"]
+        model, fallback = _model("overseer")
         agents = {
-            "goldfish": AgentDefinition(
-                description="Fresh-eyes reviewer with no memory of this conversation. Give it only what a reviewer "
-                            "needs (the request in one paragraph, paths of the spec and the code, the demo URL "
-                            "path list) and ask for findings by severity. Use it before delivering.",
-                prompt=(PROMPTS_DIR / "overseer" / "goldfish.md").read_text(encoding="utf-8"),
-                model=role_models["overseer_reviewer"][0], mcpServers=["factory"]),
-            "worker": AgentDefinition(
-                description="Implements one self-contained part of a plan (a module, a page, a set of tests) when "
-                            "the parts are independent and can be built in parallel. Give it the exact scope, the "
-                            "files it owns, the conventions and how to check its work.",
-                prompt=(PROMPTS_DIR / "overseer" / "worker.md").read_text(encoding="utf-8"),
-                model=role_models["overseer_worker"][0]),
             "explorer": AgentDefinition(
-                description="Fast reader for large code bases or documents: finds where things are and summarises.",
+                description="Fast reader for large code bases or documents: finds where things are and summarises. "
+                            "For building, reviewing or verifying use the goldfish tasks, not subagents.",
                 prompt="You read code and documents quickly and report precisely where things are, with paths and "
                        "line numbers. You never edit files.",
-                model=role_models["overseer_explorer"][0], tools=["Read", "Glob", "Grep", "Bash"]),
+                model=_model("overseer_explorer")[0], tools=["Read", "Glob", "Grep", "Bash"]),
         }
         cfg_dir = store.cdir(cid) / "claude"
         cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -389,7 +475,7 @@ class MockEngine:
         else:
             emit("text", {"text": f"(simulazione) Ricevuto: {text[:200]}"})
             emit("tool", {"name": "deliver", "target": "consegna", "sub": False})
-            tb.deliver("(simulazione) Nessun lavoro reale: il motore simulato non scrive codice.",
+            await tb.deliver("(simulazione) Nessun lavoro reale: il motore simulato non scrive codice.",
                        ["simulazione"], [])
         return {"cost": 0.0, "session_id": conv.get("sdk_session") or f"mock-{conv['id']}", "subtype": "success",
                 "is_error": False, "turns": 1, "model": "mock", "tokens_in": 0, "tokens_out": 0, "cached_in": 0,

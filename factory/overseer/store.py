@@ -12,7 +12,7 @@ from ..config import DATA_DIR
 
 ROOT = DATA_DIR / "overseer"
 AUTONOMY = ("guided", "delegated")
-STATUSES = ("idle", "working", "waiting_user", "interrupted", "error")
+STATUSES = ("idle", "queued", "working", "waiting_user", "interrupted", "error")
 
 
 def _atomic(path: Path, text: str) -> None:

@@ -921,6 +921,34 @@ class Engine:
             engine == "sdk" or (engine == "auto" and sdk_agent.wants_sdk(model)))  # the SDK writes to the workspace
         if engine == "sdk" and not sdk_agent.available():
             raise StepFailed("engine sdk: the Claude Agent SDK is not installed (pip install claude-agent-sdk)")
+        if engine == "box" and not mock and ctx.ws is not None:
+            if not sdk_agent.available():
+                raise StepFailed("engine box: the Claude Agent SDK is not installed (pip install claude-agent-sdk)")
+            from . import goldfish
+            schema = _schema(step)
+            sys_prompt = system + (schema_instruction(schema) + "\nGive the JSON only as your final reply, after the "
+                                   "work is committed." if schema else "")
+            ctx.bus.publish(ctx.run_id, "log", sid, message=f"engine: goldfish builder ({model}, own dev box)")
+            out = await goldfish.run(ctx, role=role, system=sys_prompt,
+                                     user=user_prompt(step, tc, ctx, sid, reserve_chars=len(sys_prompt)), step_id=sid,
+                                     model=model, max_turns=max_steps, read_roots=read_roots)
+            if out["files"]:
+                ctx.bus.publish(ctx.run_id, "log", sid, message=f"files written: {', '.join(out['files'][:60])}")
+            if out["stopped"]:
+                ctx.bus.publish(ctx.run_id, "warning", sid, message=f"agent stopped: {out['stopped']}")
+            if not schema:
+                return out["text"]
+            try:
+                result = parse_json(out["text"])
+                validate(result, schema)
+            except Exception as e:
+                result, _ = await ctx.llm.repair_json(role, [{"role": "system", "content": sys_prompt},
+                                                             {"role": "user", "content": "(task above)"}],
+                                                      _Bad(out["text"], model), e, schema, sid)
+            if isinstance(result, dict):
+                result["files_written"] = out["files"]
+                result["stopped"] = out["stopped"]
+            return result
         try:
             if use_sdk:
                 schema = _schema(step)

@@ -1,0 +1,32 @@
+title: Revisione del design
+category: verifica
+task:
+  purpose: A designer with fresh eyes looks at the demo's screenshots (desktop and phone) against docs/DESIGN.md and the frontend-design principles, and says what looks generic, broken or unprofessional, with concrete fixes.
+  when: After the screenshots of a product with a UI, before the review and the delivery; again after large visual changes.
+  returns: verdict (pass or changes), what works, findings per page with severity and the fix (JSON)
+  writes: false
+  cost: "0.15-0.80 $"
+description: >
+  Un goldfish designer guarda le schermate della demo (desktop e telefono) e le confronta con
+  docs/DESIGN.md e i principi della skill frontend-design: cosa sembra generico, rotto o poco curato, e
+  come correggerlo.
+workspace: read
+ref_input: head
+result: design
+inputs:
+  - {name: brief, type: text, required: true, label: "Prodotto, pubblico, cosa deve comunicare"}
+  - {name: shots, type: text, required: true, label: "Schermate: un percorso per riga, con la pagina"}
+  - {name: head, type: text, default: HEAD, label: "Commit"}
+  - {name: shots_root, type: text, label: "Cartella delle schermate (la imposta la fabbrica)"}
+limits: {max_usd: 1.2, max_wall_minutes: 20, pause_on_warn: false}
+steps:
+  - id: design
+    name: Critica visiva
+    type: agent
+    role: design_reviewer
+    engine: box
+    tools: [read]
+    read_roots: ["{{ inputs.shots_root or '' }}"]
+    max_steps: 40
+    prompt: tasks/design_review.md
+    schema: tasks/design_review.schema.json
