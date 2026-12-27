@@ -1034,22 +1034,49 @@ class Engine:
     async def h_loop(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:
         default_rounds = limits_config().get("loops", {}).get("max_rounds", 3)
         max_rounds = int(evaluate(step.get("max_rounds", default_rounds), tc) or default_rounds)
+        # `extend_if`: past max_rounds, one more round at a time while the expression holds (the work is still
+        # getting better), up to `hard_max_rounds`, and only while the run's budget can pay for a round as
+        # costly as the average one so far
+        hard = max(max_rounds, int(evaluate(step.get("hard_max_rounds", max_rounds), tc) or max_rounds))
         exhausted = True
         r = 0
+        extended = 0
+        spent0 = self.ctx.budget.spent if self.ctx.budget else 0.0
         reset = list(step.get("reset_each_round") or [])
-        for r in range(1, max_rounds + 1):
+        while r < hard:
+            if r >= max_rounds:
+                why = self._extend(step, sc, r, spent0)
+                if why:
+                    self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"no extra round: {why}")
+                    break
+                extended += 1
+                self.ctx.bus.publish(self.ctx.run_id, "log", sid,
+                                     message=f"extra round {r + 1} (up to {hard}): the last round made progress")
+            r += 1
             sc = {**scope, "round": r}
             for name in reset:  # drop last round's outputs of steps that may be skipped this round
                 self.ctx.artifacts.pop(name, None)
-            self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"round {r}/{max_rounds}")
+            self.ctx.bus.publish(self.ctx.run_id, "log", sid, message=f"round {r}/{max_rounds + extended}")
             await self.run_steps(step.get("steps", []), sc, f"{sid}.r{r}.")
             if "until" in step and _truthy(evaluate(step["until"], self.ctx.tctx(sc))):
                 exhausted = False
                 break
+        max_rounds = r
         if exhausted and "until" in step:
             self.ctx.bus.publish(self.ctx.run_id, "warning", sid, message=f"loop ended after {max_rounds} rounds "
                                  "without meeting its exit condition")
-        return {"rounds": r, "exhausted": exhausted and "until" in step}
+        return {"rounds": r, "extra_rounds": extended, "exhausted": exhausted and "until" in step}
+
+    def _extend(self, step: dict, sc: dict, r: int, spent0: float) -> str:
+        """Why the loop may not run another round past max_rounds ('' = it may)."""
+        if not step.get("extend_if") or not _truthy(evaluate(step["extend_if"], self.ctx.tctx(sc))):
+            return "no progress in the last round" if step.get("extend_if") else "max rounds reached"
+        b = self.ctx.budget
+        if b:
+            per_round = (b.spent - spent0) / max(1, r)
+            if b.spent + per_round * 1.2 > b.max_usd:
+                return f"the budget left (${b.max_usd - b.spent:.2f}) cannot pay for another round (~${per_round:.2f})"
+        return ""
 
     async def h_human(self, step: dict, scope: dict, sid: str, tc: dict, role: str | None) -> Any:
         ctx = self.ctx
@@ -1681,19 +1708,26 @@ class Engine:
         key = args.get("key", "findings")
         hist = self.ctx.history.get(name, [])
         if len(hist) < 2:
-            return {"stalled": False, "overlap": 0.0}
+            return {"stalled": False, "overlap": 0.0, "fewer": True}
 
         def titles(v: Any) -> set[str]:
             items = (v or {}).get(key) or [] if isinstance(v, dict) else []
             return {str(x.get("title", x) if isinstance(x, dict) else x).strip().lower()[:120] for x in items}
 
+        def weight(v: Any) -> int:  # what is left to fix: a high finding counts as three medium ones
+            items = (v or {}).get(key) or [] if isinstance(v, dict) else []
+            w = {"critical": 5, "high": 3, "medium": 1}
+            return sum(w.get(str(x.get("severity", "")).lower(), 0) for x in items if isinstance(x, dict))
+
         cur, prev = titles(hist[-1]), titles(hist[-2])
         overlap = len(cur & prev) / max(1, len(cur))
         stalled = bool(cur) and overlap >= float(args.get("threshold", 0.6))
+        left, before = weight(hist[-1]), weight(hist[-2])
         if stalled:
             self.ctx.bus.publish(self.ctx.run_id, "warning", sid,
                                  message=f"same findings came back ({overlap:.0%} overlap): escalating to a human")
-        return {"stalled": stalled, "overlap": round(overlap, 2)}
+        return {"stalled": stalled, "overlap": round(overlap, 2), "left": left, "before": before,
+                "fewer": left < before}
 
     async def b_run_gates(self, args: dict, sid: str) -> Any:
         """Deterministic gates: project typecheck/lint/test/build in the sandbox, secret scan on the host.

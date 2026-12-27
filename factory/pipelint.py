@@ -19,7 +19,7 @@ STEP_KEYS = {
     "context", "context_tokens", "no_brief", "skills", "tools", "max_steps", "web", "read_roots", "coverage",
     "requires", "allow_writes", "connections", "areas", "escalation_level", "light_if", "warm", "scratch", "run", "cwd", "sandbox",
     "timeout_s", "ok_codes", "allow_fail", "steps", "step", "items", "as", "concurrency", "max_rounds", "until",
-    "per_round", "reset_each_round", "message", "on_reject", "auto_approve_if", "scope", "questions",
+    "per_round", "reset_each_round", "hard_max_rounds", "extend_if", "message", "on_reject", "auto_approve_if", "scope", "questions",
     "auto_answer_if", "summary", "path", "content", "fn", "args", "pipeline", "inputs", "fold", "limit", "title",
 }
 TOP_KEYS = {"name", "title", "description", "category", "use_when", "produces", "inputs", "limits", "workspace",

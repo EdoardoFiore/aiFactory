@@ -183,6 +183,10 @@ steps:
     type: loop
     when: "not inputs.plan_only"
     max_rounds: "=inputs.max_rounds"
+    # past max_rounds the loop goes on while each round leaves less to fix (and the budget allows it):
+    # a run that is converging finishes by itself instead of stopping half done
+    hard_max_rounds: "=inputs.max_rounds * 2"
+    extend_if: "a.aggregate.route == 'build' and a.stall.fewer"
     until: "a.aggregate.route in ['done', 'human'] or a.stall.stalled or (a.diff and a.diff.too_large)"
     reset_each_round: [diff, gates, reviews, security, sec_packet, sec_review, sec_gate, sec_comment,
                        security_generic, bugs, tests, style, ux, stall, diagnose, holdout]
