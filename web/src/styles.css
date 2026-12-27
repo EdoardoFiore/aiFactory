@@ -865,8 +865,8 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .act-grid { flex: 1; min-height: 0; display: grid; gap: 1rem 1ch; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "cost models" "main models"; }
 .act-cost { grid-area: cost; }
-.act-models { grid-area: models; overflow: auto; }
-.act-main { grid-area: main; overflow: auto; min-height: 16rem; }
+.act-models { grid-area: models; min-height: 0; }
+.act-main { grid-area: main; min-height: 16rem; }
 @media (max-width: 1100px) { .act-grid { grid-template-columns: 1fr; grid-template-areas: "cost" "main" "models"; } }
 .act-chart__svg { width: 100%; height: auto; display: block; }
 .act-chart__axis { stroke: var(--rule); stroke-width: 1; }

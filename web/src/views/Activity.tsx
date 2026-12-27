@@ -242,7 +242,14 @@ export default function ActivityView(props: { projects: Project[]; initialConv: 
   });
   if (!a) return <div className="dim">…</div>;
   const t = a.totals;
-  const models = Object.entries(a.by_model).sort((x, y) => y[1].cost - x[1].cost);
+  // one row per model: the same model can be recorded with and without its provider prefix
+  const merged: Record<string, OvActivity["by_model"][string]> = {};
+  for (const [m, u] of Object.entries(a.by_model)) {
+    const k = shortModel(m);
+    const o = merged[k] || { cost: 0, tokens_in: 0, tokens_out: 0, calls: 0 };
+    merged[k] = { ...o, cost: o.cost + u.cost, tokens_in: o.tokens_in + u.tokens_in, tokens_out: o.tokens_out + u.tokens_out, calls: (o.calls || 0) + (u.calls || 0) };
+  }
+  const models = Object.entries(merged).sort((x, y) => y[1].cost - x[1].cost);
   const tasks = Object.entries(a.by_task).sort((x, y) => y[1].cost - x[1].cost);
   const projs = props.projects.filter((p) => all.some((c) => c.project_id === p.id));
   return (
@@ -308,7 +315,7 @@ export default function ActivityView(props: { projects: Project[]; initialConv: 
             <tbody>
               {models.map(([m, u]) => (
                 <tr key={m}>
-                  <td>{shortModel(m)}</td>
+                  <td>{m}</td>
                   <td>{usd(u.cost)}</td>
                   <td>{u.calls || "—"}</td>
                   <td>
