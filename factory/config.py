@@ -342,6 +342,14 @@ def _peak(rule: dict[str, Any], at: float) -> bool:
     return any(int(a) <= tm.tm_hour < int(b) for a, b in rule.get("peak_utc") or [])
 
 
+def context_step(model: str) -> int | None:
+    """The prompt size above which the model's price per token rises (its lowest `above` step), or None. Agents
+    on such a model compact their context below it: past the step every turn, cache hits included, costs more."""
+    p = models_config().get("prices", {}).get(model) or models_config().get("prices", {}).get(f"anthropic/{model}")
+    steps = [int(k) for k in (p.get("above") or {})] if isinstance(p, dict) else []
+    return min(steps) if steps else None
+
+
 def price_for(model: str, prompt_tokens: int = 0, at: float | None = None,
               estimate: bool = False) -> tuple[float, float, float] | None:
     """USD per 1M tokens (input, output, cached input) for one call.

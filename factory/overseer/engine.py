@@ -64,8 +64,12 @@ def check_path(tool: str, args: dict[str, Any], write_roots: list[Path], read_ro
     return None
 
 
-def _env(cfg_dir: Path) -> dict[str, str]:
+def _env(cfg_dir: Path, model: str | None = None) -> dict[str, str]:
     env = {k: "" for k in os.environ if SECRET_ENV.search(k) and k != "ANTHROPIC_API_KEY"}
+    from ..config import context_step
+    step = context_step(model) if model else None
+    if step:  # compact before the long-prompt price step (the window's own buffer keeps it below)
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(step)
     env.update(CLAUDE_CONFIG_DIR=str(cfg_dir), CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", DISABLE_TELEMETRY="1",
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1", DISABLE_ERROR_REPORTING="1",
                CLAUDE_AGENT_SDK_CLIENT_APP="aiFactory", BASH_DEFAULT_TIMEOUT_MS="600000",
@@ -331,7 +335,7 @@ class RealEngine:
             disallowed_tools=DISALLOWED,
             setting_sources=[], plugins=[{"type": "local", "path": str(p)} for p in plugin_dirs()],
             agents=agents, mcp_servers={"factory": server}, resume=conv.get("sdk_session") or None,
-            max_turns=600, max_budget_usd=round(left, 3), env=_env(cfg_dir), effort="high",
+            max_turns=600, max_budget_usd=round(left, 3), env=_env(cfg_dir, model), effort="high",
             settings=json.dumps({"autoMemoryEnabled": False}),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])]},
             add_dirs=[str(store.cdir(cid) / "scratch")], stderr=lambda line: None)

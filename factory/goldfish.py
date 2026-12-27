@@ -74,7 +74,7 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
         cwd=str(ws), permission_mode="bypassPermissions",
         disallowed_tools=[*DISALLOWED, "Agent", "Task", "TodoWrite"], setting_sources=[],
         plugins=[{"type": "local", "path": str(p)} for p in plugin_dirs() if p.name != "overseer"],
-        max_turns=max_turns, max_budget_usd=round(left, 3), env=_env(cfg_dir), effort="high",
+        max_turns=max_turns, max_budget_usd=round(left, 3), env=_env(cfg_dir, model), effort="high",
         settings=json.dumps({"autoMemoryEnabled": False}),
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])]}, stderr=lambda line: None)
     texts: list[str] = []
