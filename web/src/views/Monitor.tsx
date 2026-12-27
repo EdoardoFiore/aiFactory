@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, usd, type Metric, type Metrics } from "../api";
+import { api, usd, type DockerInfo, type Metric, type Metrics } from "../api";
 import { Empty, Pane, Status } from "../components/ui";
 import { ModelTag, PROVIDERS, ProviderIcon } from "../components/Provider";
 import { useInterval, useJobs, useKeys, useLive } from "../hooks";
@@ -217,6 +217,8 @@ export default function MonitorView(props: { onOpenRun: (id: string) => void }) 
       <Pane title="Oggi per provider" className="area-today">
         <TodayByProvider m={m} />
       </Pane>
+
+      <DockerPane onOpenRun={props.onOpenRun} />
     </div>
   );
 }
@@ -436,6 +438,109 @@ function JobsPane() {
             ))}
           </ul>
         </>
+      )}
+    </Pane>
+  );
+}
+
+/** What Docker holds for the factory: containers with their purpose and owner, images by size, disk. */
+function DockerPane(props: { onOpenRun: (id: string) => void }) {
+  const [d, setD] = useState<DockerInfo | null>(null);
+  const [allImages, setAllImages] = useState(false);
+  useInterval(() => api.docker().then(setD).catch(() => {}), 10000);
+  const running = d ? d.containers.filter((c) => c.state === "running").length : 0;
+  const images = d ? (allImages ? d.images : d.images.filter((i) => i.factory || i.in_use)) : [];
+  return (
+    <Pane
+      title="Docker"
+      className="area-docker"
+      right={<span className="dim small">{d ? (d.available ? `${running} container attivi · ogni 10 s` : "non disponibile") : ""}</span>}
+    >
+      {!d ? (
+        <Empty>Caricamento…</Empty>
+      ) : !d.available ? (
+        <Empty>Docker non risponde: {d.error}</Empty>
+      ) : (
+        <div className="dock">
+          <ul className="dock__disk plain">
+            {d.disk.map((x) => (
+              <li key={x.type}>
+                <span className="dim">{x.type}</span> <b>{x.size}</b>{" "}
+                <span className="dim small">
+                  {x.count} ({x.active} in uso) · recuperabili {x.reclaimable}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="dock__cols">
+            <table className="table small">
+              <thead>
+                <tr>
+                  <th>container della factory</th>
+                  <th>di</th>
+                  <th>stato</th>
+                  <th>CPU</th>
+                  <th>memoria</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.containers.map((c) => (
+                  <tr key={c.name} title={`${c.name} · ${c.image}${c.ports ? " · " + c.ports : ""}`}>
+                    <td>{c.kind}</td>
+                    <td>
+                      {c.owner === "chat" && c.ref ? (
+                        <a href={`#chat/${c.ref}`}>chat {c.ref.slice(0, 6)}</a>
+                      ) : c.owner === "run" && c.ref ? (
+                        <button className="linklike" onClick={() => props.onOpenRun(c.ref!)}>
+                          run {c.ref.slice(-4)}
+                        </button>
+                      ) : (
+                        <span className="dim">{c.name}</span>
+                      )}
+                    </td>
+                    <td className={c.state === "running" ? "" : "dim"}>{c.status}</td>
+                    <td>{c.cpu || "—"}</td>
+                    <td className="dim">{c.mem || "—"}</td>
+                  </tr>
+                ))}
+                {!d.containers.length && (
+                  <tr>
+                    <td colSpan={5} className="dim">
+                      Nessun container della factory.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <table className="table small">
+              <thead>
+                <tr>
+                  <th>
+                    immagini{" "}
+                    <button className="linklike small" onClick={() => setAllImages(!allImages)}>
+                      {allImages ? "solo factory" : `tutte (${d.images.length})`}
+                    </button>
+                  </th>
+                  <th>dimensione</th>
+                  <th>creata</th>
+                </tr>
+              </thead>
+              <tbody>
+                {images.map((i) => (
+                  <tr key={i.id + i.name}>
+                    <td>
+                      {i.name}
+                      {i.in_use && <span className="tag small"> in uso</span>}
+                      {!i.factory && <span className="dim small"> · esterna</span>}
+                    </td>
+                    <td>{i.size}</td>
+                    <td className="dim">{i.created}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </Pane>
   );

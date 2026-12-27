@@ -548,6 +548,13 @@ def ov_report(kind: str) -> dict:
     return {"kind": kind, "text": REPORTS[kind](S.overseer)}
 
 
+@app.get("/api/docker")
+async def docker_info() -> dict:
+    """Containers, images and disk of Docker for the Monitor (factory/dockerinfo.py)."""
+    from . import dockerinfo
+    return await dockerinfo.snapshot()
+
+
 @app.get("/api/ov-live")
 def ov_live() -> list[dict]:
     """The conversations doing something now, with their running goldfish and demo (Monitor)."""

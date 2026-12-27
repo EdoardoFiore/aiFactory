@@ -364,8 +364,8 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .grid-monitor {
   height: 100%; display: grid; gap: 1.1rem 1ch;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.8fr);
-  grid-template-rows: minmax(0, 0.85fr) minmax(0, 1.15fr);
-  grid-template-areas: "chart chart chart" "live jobs today";
+  grid-template-rows: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  grid-template-areas: "chart chart chart" "live jobs today" "docker docker docker";
 }
 .area-jobs { grid-area: jobs; }
 .area-chart { grid-area: chart; }
@@ -373,7 +373,7 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .area-today { grid-area: today; }
 .area-chart .pane__body { display: flex; flex-direction: column; gap: 0.6rem; }
 @media (max-width: 1100px) {
-  .grid-monitor { grid-template-columns: 1fr; grid-template-rows: minmax(20rem, 1fr) auto auto auto; grid-template-areas: "chart" "live" "jobs" "today"; height: auto; }
+  .grid-monitor { grid-template-columns: 1fr; grid-template-rows: minmax(20rem, 1fr) auto auto auto auto; grid-template-areas: "chart" "live" "jobs" "today" "docker"; height: auto; }
   .grid-monitor > .pane { min-height: 14rem; }
 }
 
@@ -886,3 +886,9 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .preset:hover, .preset:focus-visible { border-color: var(--focus); }
 .asst__input textarea, .quickfeat textarea { background: var(--bg); border: 1px solid var(--rule); color: var(--text); padding: 0.3rem 0.8ch; }
 .asst__input textarea:focus, .quickfeat textarea:focus { outline: none; border-color: var(--focus); }
+
+.area-docker { grid-area: docker; }
+.dock { display: flex; flex-direction: column; gap: 0.5rem; }
+.dock__disk { display: flex; flex-wrap: wrap; gap: 0.3rem 3ch; margin: 0; }
+.dock__cols { display: grid; gap: 2ch; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 1100px) { .dock__cols { grid-template-columns: 1fr; } }

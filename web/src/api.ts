@@ -854,6 +854,7 @@ export const api = {
   ovActivity: (f: { cid?: string; project?: string; since?: number } = {}) =>
     req<OvActivity>("GET", `/api/ov-activity?${new URLSearchParams(Object.entries(f).filter(([, v]) => v).map(([k, v]) => [k, String(v)])).toString()}`),
   ovReport: (kind: "stato" | "errori" | "oggi") => req<{ kind: string; text: string }>("GET", `/api/ov-report/${kind}`),
+  docker: () => req<DockerInfo>("GET", "/api/docker"),
   ovLive: () =>
     req<{ id: string; title: string; status: string; spent: number; since: number; demo: string | null; doing: string; tasks: { id: string; task: string; label: string; started: number }[] }[]>("GET", "/api/ov-live"),
   ovTasks: () => req<OvTaskInfo[]>("GET", "/api/ov-tasks"),
@@ -1145,3 +1146,12 @@ export interface IssueList {
   repo?: string;
   issues: Issue[];
 }
+
+export type DockerInfo = {
+  available: boolean;
+  error?: string;
+  at: number;
+  containers: { name: string; kind: string; owner: "chat" | "run" | "job" | null; ref: string | null; image: string; state: string; status: string; ports: string; cpu: string | null; mem: string | null; mem_pct: string | null; size: string }[];
+  images: { id: string; name: string; size: string; created: string; factory: boolean; in_use: boolean }[];
+  disk: { type: string; size: string; reclaimable: string; count: string; active: string }[];
+};
