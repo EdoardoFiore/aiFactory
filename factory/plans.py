@@ -303,23 +303,28 @@ class Plans:
             s = next((x for x in plan["steps"] if x["id"] == step_id), None)
             if not s or s["status"] not in ("done", "failed", "skipped", "cancelled"):
                 raise ValueError("si può riprovare solo un passo concluso")
-            later = self._after(plan, step_id)
-            if any(x["status"] in ("running", "waiting") for x in plan["steps"] if x["id"] in later):
-                raise ValueError("un passo che dipende da questo è in corso: fermalo prima")
-            if s.get("run_id"):
-                s.setdefault("previous_runs", []).append(s["run_id"])
-            s.update(status="pending", run_id=None, cost=0.0, note="", started_at=None, finished_at=None)
-            for x in plan["steps"]:
-                if x["id"] in later and x["status"] in ("skipped", "done", "failed"):
-                    if x.get("run_id"):
-                        x.setdefault("previous_runs", []).append(x["run_id"])
-                    x.update(status="pending", run_id=None, cost=0.0, note="")
+            later = self._reset(plan, s)
             self._log(plan, "retry", f"Passo «{s['title']}» da rifare{who}" +
                       (f" (e {len(later)} passi dopo)" if later else ""), step_id=step_id)
             save(plan)
         self._publish(plan, "step")
         self._poke(pid)
         return plan
+
+    def _reset(self, plan: dict[str, Any], s: dict[str, Any]) -> set[str]:
+        """Step `s` and the steps after it go back to pending (a new run each); returns the ids after it."""
+        later = self._after(plan, s["id"])
+        if any(x["status"] in ("running", "waiting") for x in plan["steps"] if x["id"] in later):
+            raise ValueError("un passo che dipende da questo è in corso: fermalo prima")
+        if s.get("run_id"):
+            s.setdefault("previous_runs", []).append(s["run_id"])
+        s.update(status="pending", run_id=None, cost=0.0, note="", started_at=None, finished_at=None)
+        for x in plan["steps"]:
+            if x["id"] in later and x["status"] in ("skipped", "done", "failed"):
+                if x.get("run_id"):
+                    x.setdefault("previous_runs", []).append(x["run_id"])
+                x.update(status="pending", run_id=None, cost=0.0, note="")
+        return later
 
     @staticmethod
     def _after(plan: dict[str, Any], sid: str) -> set[str]:
@@ -700,6 +705,23 @@ class Plans:
                 notes.append(f"«{st['title']}» ({st['pipeline']}) " + ("aggiunto" if auto else "proposto: serve la tua approvazione"))
             self._check_deps(plan["steps"])
             self._log(plan, "decision", (msg + " — " if msg else "") + "; ".join(notes), step_id=sid)
+        elif action == "retry":
+            target = next((s for s in plan["steps"] if s["id"] == str(d.get("step") or sid)), None)
+            why = ""
+            if not target or target["status"] not in ("done", "failed", "skipped", "cancelled"):
+                why = "si può rifare solo un passo concluso"
+            elif len(target.get("previous_runs") or []) >= 1:
+                why = "questo passo è già stato rifatto una volta"
+            if why:  # what the supervisor wanted cannot happen: the user decides, and is told why
+                plan["status"] = "waiting_user"
+                plan["question"] = {"text": f"Il supervisore voleva rifare un passo, ma {why}. Come procedo?",
+                                    "options": ["Continua il piano", "Ferma il piano"], "step_id": sid,
+                                    "at": time.time()}
+                self._log(plan, "question", (msg + " — " if msg else "") + plan["question"]["text"], step_id=sid)
+            else:
+                later = self._reset(plan, target)
+                self._log(plan, "retry", (msg + " — " if msg else "") + f"Passo «{target['title']}» da rifare" +
+                          (f" (e {len(later)} passi dopo)" if later else ""), step_id=target["id"])
         elif action == "ask_user":
             q = str(d.get("question") or msg or "Come procedo?")[:1000]
             plan["status"] = "waiting_user"

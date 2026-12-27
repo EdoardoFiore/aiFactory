@@ -258,3 +258,17 @@ async def test_telegram_pending_lists_plan_decisions_with_buttons(env, superviso
     assert await m._decision_callback("T", 42, 99, buttons[1]["callback_data"], "me") == "Fatto"
     p = await _until(plans, plan["id"], lambda p: p["status"] in PL.PLAN_END)
     assert p["answers"][-1]["answer"] == "No"
+
+
+async def test_the_supervisor_can_retry_a_finished_step_once(env, supervisor):
+    db, bus, runner, jobs, plans, pid = env
+    replies, seen = supervisor
+    # after a: run a again (e.g. the user fixed the sandbox); after its second run a retry is refused
+    replies.append({"action": "retry", "reason": "sandbox sistemata", "message": "Rifaccio il passo a."})
+    replies.append({"action": "retry", "step": "a", "reason": "ancora", "message": "Rifaccio ancora a."})
+    plan = plans.create(_spec(pid), "test")
+    p = await _until(plans, plan["id"], lambda p: p["status"] == "waiting_user")
+    a = p["steps"][0]
+    assert len(a["previous_runs"]) == 1 and a["status"] == "done" and a["run_id"] != a["previous_runs"][0]
+    assert "già stato rifatto" in p["question"]["text"]
+    assert any(x["kind"] == "retry" for x in p["log"])

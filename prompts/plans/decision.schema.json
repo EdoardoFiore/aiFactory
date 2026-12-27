@@ -1,7 +1,8 @@
 {
   "type": "object",
   "properties": {
-    "action": {"type": "string", "enum": ["continue", "add_steps", "ask_user", "stop", "done"]},
+    "action": {"type": "string", "enum": ["continue", "retry", "add_steps", "ask_user", "stop", "done"]},
+    "step": {"type": "string", "description": "Only for retry: the id of the step to run again (default: the one that just ended)."},
     "reason": {"type": "string", "description": "Why, in one or two sentences, for the plan's log."},
     "message": {"type": "string", "description": "What the user reads (Italian), short."},
     "steps": {"type": "array", "description": "Only for add_steps: the steps to add.", "items": {
