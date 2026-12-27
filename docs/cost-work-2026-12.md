@@ -77,3 +77,17 @@ itself, but brings BuildKit and its own image layout: useful only as a second op
   written by another model into the run directory (outside the builder's read roots), run by the gates
   or judged by a cheap model, with only pass/fail and the scenario title shown to the builder. That
   catches "fixed the test, not the behaviour" before the reviewers run, which is where review rounds go.
+
+## Adopted from the projects studied (2026-12-27)
+
+Ideas only, no code copied: no third-party notice needed.
+
+| From | What | Where | Expected effect |
+|---|---|---|---|
+| Aider | Repository map ranked with PageRank over file → used-definition edges, personalised by the request's identifiers and file names (`feature`) or the changed files (`code-review`) | `factory/repomap.py` `rank`, `build(query, focus)` | the 15000-character symbol map in prompts without PROJECT.md shows the relevant files, not the first ones in path order. No cost change; fewer planner/reviewer misses on large repositories (not measured) |
+| OpenHands | Summary of the dropped steps before a compaction (`summarizer`, Haiku), folding in the previous summary; recent 6 tool results verbatim | `factory/agent.py` `_summarize`, `_compact(summary=)`; `agent_defaults.compaction_summary` | about $0.002–0.005 per compaction (≤100K chars in, ≤4K out on Haiku); saves the re-reads after a compaction, each a tool round trip of a whole prompt (not measured) |
+| Attractor / StrongDM | Hidden acceptance scenarios: `scenario_writer` (Sonnet, once per run) from spec and plan; `scenario_judge` (Haiku agent, read + commands on a throwaway copy: new `scratch` step option) each round with the reviewers; the aggregator gets title, status and observed behaviour only | `pipelines/feature.yaml` `scenarios`, `holdout`; input `holdout` (default on) | about $0.05–0.1 per run for the scenarios and a few cents per judged round; pays off when it turns a "fixed the test, not the behaviour" round into an early `build` finding instead of a later review or human round (not measured) |
+
+Not adopted: tree-sitter tags for the repository map (the regex symbols are enough for the ranking
+so far), Attractor's DOT pipelines (the YAML engine covers the same ground), OpenHands' runtime images
+(the prepared images already do this).
