@@ -130,7 +130,12 @@ class DevBox:
             return None
 
     async def _remove(self) -> None:
-        for fwd, _ in self.exposed.values():
+        fwds = {fwd for fwd, _ in self.exposed.values()}
+        # after a restart this object may not know its forwarders: find them by name too
+        code, out = await docker("ps", "-a", "--filter", f"name=factory-devfwd-{self.cid}-", "--format", "{{.Names}}",
+                                 timeout=30)
+        fwds |= {n.strip() for n in out.splitlines() if n.strip().startswith(f"factory-devfwd-{self.cid}-")} if not code else set()
+        for fwd in fwds:
             await procs.docker_kill(fwd, remove=True)
             procs.CONTAINERS.discard(fwd)
         self.exposed = {}
