@@ -205,6 +205,8 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.21 | fatto | Git/GitHub dal pannello e dall'assistente: stato del principale rispetto a origin, pull solo avanzamento, run dal principale (pull facoltativo prima), pubblica, PR, unisci PR, aggiorna branch (merge/rebase con lease), cherry-pick, revert, merge locale, cancella; anteprima e job; pipeline sync-branch per i conflitti; hook git disattivati |
 | F1.22 | fatto | CI: comandi dal workflow che controlla push/PR, dipendenze Node e strumenti di sistema nell'immagine preparata; stato GitHub Actions per progetto e branch, motivo del fallimento con log mascherati, sorveglianza dopo il push, pipeline ci-fix (anche automatica), sync-branch da una sorgente esterna, strumento ci_status dell'assistente |
 | F1.17b | da fare | Ambiente del progetto come dato: Compose/devcontainer, servizi di appoggio (DB, cache, finto SMTP/S3/API), seed e variabili di test, stessa descrizione per test, anteprima e demo; classificazione A/B/C nell'onboarding (§11.10) |
+| F1.23 | da fare | Telegram come menu pulito: home con highlights (notifiche, errori, allarmi), chat, riepilogo per periodo, monitor; sottomenu, indietro e home che ripuliscono la chat; una chat aperta viene riprodotta come se fosse nata lì; domande una alla volta con avanti, indietro e risposta libera, risposte mantenute |
+| F1.24 | da fare | Tipo di deploy e sua prova: scelto in progettazione (ADR, condiziona lo stack), goldfish `package` che scrive configurazione e istruzioni di installazione, prova nella factory in container dedicati, controllo della consegna; account e dati demo solo dietro un flag (§11.12) |
 | F1.19 | da fare | Ambiente demo esterno per progetto: chiave SSH generata dalla factory, impronta fissata, strumenti `demo_*` eseguiti dalla factory, modalità «solo comandi dichiarati» o «shell agente», sync dal branch, snapshot/reset, eventi e limiti (§11.11) |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
@@ -549,4 +551,34 @@ tetti di spesa e di tempo, si torna indietro con uno snapshot e il branch resta 
   TLS, accesso con token e scadenza. Etichette e janitor valgono anche lì.
 - **Alternativa leggera**: se serve solo aprire l'anteprima dal telefono, un tunnel (Tailscale o
   Cloudflare Tunnel) verso le anteprime locali, senza server né chiavi.
+
+### 11.12 F1.24 Tipo di deploy, prova e istruzioni di installazione
+
+Un prodotto è completo quando si sa dove va, come ci arriva e lo si è visto partire lì. Oggi la demo gira
+nel dev box con i comandi di sviluppo: non c'è un target, né configurazione, né istruzioni.
+
+- **In progettazione**: l'intervista chiede dove andrà l'app; la scelta è un ADR e condiziona lo stack
+  (un hosting web condiviso porta a PHP/MySQL, dati sanitari a hosting in UE o sul server dello studio).
+  Risposta consigliata dai vincoli raccolti dai goldfish `needs`, mai un default fisso.
+- **Target tipici** (l'elenco è aperto: il target è un dato, non un caso nel codice):
+  - *immagine Docker*: Dockerfile e compose con struttura sensata (build multi-stage, utente non root,
+    volumi per i dati, healthcheck, variabili documentate), decisa in progettazione; prova: build e avvio
+    sull'host della factory in un progetto compose dedicato ed etichettato, rete propria, porta locale,
+    healthcheck e una passata di screenshot; poi tutto rimosso (janitor).
+  - *hosting web gestito* (web + DB): ambiente simulato con immagini equivalenti (es. Apache-PHP e
+    MariaDB), installazione con il file/script prodotto, prova del sito; consegna con le istruzioni per
+    l'hosting reale (upload, creazione DB, configurazione).
+  - *VM o server*: container dell'OS indicato (Ubuntu di default, o quello dell'utente), installazione dei
+    requisiti con lo script prodotto, avvio come servizio, prova; consegna con le istruzioni reali (che
+    sono quelle simulate).
+  - *altri*: app desktop o mobile (pacchetto e build), libreria (pubblicazione su registry in dry run),
+    sito statico (build e server statico), funzioni serverless (emulatore locale), rete locale dello studio.
+- **Goldfish `package`**: dato il target, scrive configurazione, script e INSTALL.md (requisiti, passi,
+  variabili, backup, aggiornamento) senza modalità demo; la factory esegue la prova nel sandbox del
+  target e il risultato è un controllo della consegna (saltabile con un motivo solo se il prodotto non
+  si installa).
+- **Demo e produzione separati**: account, seed e dati di fantasia solo dietro un flag esplicito
+  (es. `DEMO=1`); la revisione lo verifica e la prova di installazione parte senza il flag.
+- **Deploy vero**: solo su un ambiente dichiarato dall'utente (F1.19) e con una scheda di approvazione.
+  In futuro, con Kubernetes, il deploy nello spazio «prod» collegato alla factory, sempre approvato.
 
