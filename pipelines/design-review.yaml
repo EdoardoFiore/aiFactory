@@ -5,7 +5,7 @@ task:
   when: After the screenshots of a product with a UI, before the review and the delivery; again after large visual changes.
   returns: verdict (pass or changes), what works, findings per page with severity and the fix (JSON)
   writes: false
-  cost: "0.15-0.80 $"
+  cost: "0.03-0.20 $"
 description: >
   Un goldfish designer guarda le schermate della demo (desktop e telefono) e le confronta con
   docs/DESIGN.md e i principi della skill frontend-design: cosa sembra generico, rotto o poco curato, e

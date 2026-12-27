@@ -163,24 +163,28 @@ roles:
     max_tokens: 32000
   # Goldfish tasks the overseer starts (pipelines with a `task:` block). Critics and verifiers sit on another
   # provider than the overseer, so the work is judged by different eyes; builders run Claude Code (engine box).
+  # Goldfish (single-purpose tasks of the overseer): cheap models write, read and look; the strong checks are
+  # another provider (plan_approver, cross_reviewer, outcome_verifier). Sonnet only as the last fallback of those.
   needs_analyst:        # domain needs, laws and integrations with sources (task needs)
-    model: anthropic/claude-sonnet-5-6
-    fallback: [anthropic/claude-haiku-5-5]
+    model: anthropic/claude-haiku-5-5
+    fallback: [gemini/gemini-3.8-flash]
     params: {reasoning_effort: medium}
   plan_approver:        # approves or rejects the overseer's plan (task plan-check)
     model: deepseek/deepseek-v4-pro
     fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
-  goldfish_builder:     # implements one slice in its own worktree and dev box (task build)
-    model: anthropic/claude-sonnet-5-6
-    fallback: [anthropic/claude-haiku-5-5]
-  goldfish_reviewer:    # fresh-eyes review on Claude (task review)
-    model: anthropic/claude-sonnet-5-6
-    params: {reasoning_effort: medium}
+  goldfish_builder:     # implements one slice in its own worktree and dev box (task build): Claude Code, Anthropic only
+    model: anthropic/claude-haiku-5-5
+  goldfish_reviewer:    # fresh-eyes review on Claude (task review); cross_reviewer is the strong second
+    model: anthropic/claude-haiku-5-5
+    params: {reasoning_effort: high}
+  goldfish_security:    # security review of a diff, a function or a flow (tasks review, security); cross_reviewer seconds it
+    model: anthropic/claude-haiku-5-5
+    params: {reasoning_effort: high}
   cross_reviewer:       # the second reviewer, another provider (tasks review and security)
     model: deepseek/deepseek-v4-pro
     fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
-  design_reviewer:      # looks at the demo's screenshots with fresh eyes (task design-review): needs vision
-    model: anthropic/claude-sonnet-5-6
+  design_reviewer:      # looks at the demo's screenshots with fresh eyes (task design-review): vision, Claude Code
+    model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: medium}
   outcome_verifier:     # checks the delivery's claims against the evidence (task verify)
     model: deepseek/deepseek-v4-pro

@@ -5,7 +5,7 @@ task:
   when: For a new product or a feature in a domain with its own rules and habits (healthcare, payments, education, public sector...), before the interview rounds that decide scope. Several in parallel on different areas (focus).
   returns: needs, integrations, regulations, risks and questions with a recommended answer each (JSON)
   writes: false
-  cost: "0.10-0.60 $"
+  cost: "0.02-0.15 $"
 description: >
   Un goldfish studia il dominio del prodotto o della funzione richiesta: chi lo usa e come, dati, norme,
   integrazioni tipiche, rischi. Restituisce le necessità con le fonti e le domande da porre, ciascuna con la

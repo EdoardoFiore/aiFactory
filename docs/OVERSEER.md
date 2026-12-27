@@ -29,11 +29,14 @@ budgeted, resumable.
   | `needs` | what a domain or feature requires (rules, integrations, users), with sources and questions | `needs_analyst` |
   | `plan-check` | critic of the plan, another provider (factory only) | `plan_approver` |
   | `build` | one slice in its own worktree, branch and dev box (Claude Code, `engine: box`), tests, commit | `goldfish_builder` |
-  | `review` | fresh review of a diff + a second provider (+ security on request), REVIEW.md | `goldfish_reviewer`, `cross_reviewer` |
-  | `security` | security review of a function or a flow, second opinion of another provider | `reviewer_security`, `cross_reviewer` |
+  | `review` | fresh review of a diff + a second provider (+ security on request), REVIEW.md | `goldfish_reviewer`, `cross_reviewer`, `goldfish_security` |
+  | `security` | security review of a function or a flow, second opinion of another provider | `goldfish_security`, `cross_reviewer` |
   | `design-review` | looks at the screenshots against docs/DESIGN.md (frontend-design skill) | `design_reviewer` |
   | `verify` | are the delivery's claims true at the delivered commit? another provider (factory only) | `outcome_verifier` |
   | `research`, `security-audit`, `onboarding` | the larger pipelines, also callable as tasks | their roles |
+
+  Models (Produzione): the elephant on Sonnet; goldfish that write, read or look on Haiku; the strong checks
+  (plan critic, second reviewer, verifier) on another provider (DeepSeek, then Gemini).
 
   Builders of independent slices run in parallel; the factory merges each finished branch into the
   conversation's branch (`--no-ff`); on a conflict it reports the files and the elephant resolves it.

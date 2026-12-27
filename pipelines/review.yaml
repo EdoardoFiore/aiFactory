@@ -5,7 +5,7 @@ task:
   when: After the slices are merged and the checks pass, and again after significant fixes; delivery needs a review of the current commit.
   returns: findings by severity from each reviewer, with file, line and fix (Markdown report)
   writes: false
-  cost: "0.10-1.50 $"
+  cost: "0.05-0.60 $"
 description: >
   Due revisori senza memoria della conversazione, di provider diversi, leggono le modifiche e il codice e
   riportano i problemi per gravità; con security attivo anche un revisore di sicurezza.
@@ -48,7 +48,7 @@ steps:
       - id: security
         name: Revisore di sicurezza
         type: agent
-        role: reviewer_security
+        role: goldfish_security
         light_if: "not a.diff.stats.sensitive and (a.diff.stats.added + a.diff.stats.removed) < (limits.strong_review_lines or 300)"
         when: "inputs.security"
         tools: [read]
