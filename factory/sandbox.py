@@ -130,10 +130,20 @@ async def _docker(*args: str, timeout: int = 60, on_line: Callable[[str], None] 
 # walking up the parent folders of /work, and /node_modules/.bin is put on PATH, so `npx eslint`,
 # `npm run build` and imports work without network, while the mounted repository stays as it is.
 def _egress(cfg: dict[str, Any]) -> list[str]:
-    """Hosts the project allows its offline commands to reach through the egress proxy (none: no network)."""
-    if str(cfg.get("network", "none")) != "none":
+    """Hosts the project allows its offline commands to reach through the egress proxy (none: no network).
+    Network `registries`: the install allowlist too, for stacks that install into the project folder at the
+    start of each command (PHP's vendor/), instead of the whole network."""
+    net = str(cfg.get("network", "none"))
+    if net == "registries":
+        return egress.install_hosts(cfg)
+    if net != "none":
         return []
     return egress.hosts(cfg.get("egress"))
+
+
+def _network(cfg: dict[str, Any]) -> str:
+    net = str(cfg.get("network", "none"))
+    return "none" if net == "registries" else net
 
 
 class EnvUnavailable(Exception):
@@ -182,7 +192,9 @@ async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str]
                          announce_ready: bool = True) -> tuple[str, str | None]:
     """The project's image with its dependencies installed.
 
-    The install command runs once, with network, as root, with the repository mounted read-only at /work;
+    The install command runs once, as root, with the repository mounted read-only at /src; its network is the
+    egress proxy with the registry allowlist (install_network "proxy", the default), or a docker network named
+    by install_network (e.g. "bridge": everything);
     the container is then committed as aifactory-prep:<digest>. Later commands run from that image without
     network. Returns (image, error)."""
     image, install = cfg["image"], (cfg.get("install") or "").strip()
@@ -200,19 +212,43 @@ async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str]
         if on_line:
             on_line(f"costruzione di {tag} da {image}: {install[:300]}")
         name = f"factory-prep-{uuid.uuid4().hex[:10]}"
-        net = cfg.get("install_network", "bridge")
+        net, penv, allow = str(cfg.get("install_network") or "proxy"), [], []
+        if net == "proxy":
+            # the install reaches the package registries and toolchain downloads only, through the egress proxy
+            allow = egress.install_hosts(cfg)
+            if not allow:
+                return image, "install network is 'proxy' but no host is allowed (sandbox.install_egress)"
+            try:
+                net, penv = await egress.acquire(allow)
+            except Exception as e:  # noqa: BLE001 - reported as a preparation failure
+                return image, f"outbound proxy for the install: {e}"
+            penv += egress.git_https_env(allow)
+            if on_line:
+                on_line(f"install via proxy: {len(allow)} host consentiti (registry e toolchain)")
+        started = time.time()
         procs.CONTAINERS.add(name)
         try:
-            return await _build(name, net, tag, image, install, cwd, cfg, on_line)
+            tag_out, err = await _build(name, net, tag, image, install, cwd, cfg, on_line, penv)
+            if allow:
+                blocked = await egress.denied(allow, since=started - 1)
+                if blocked:
+                    if on_line:
+                        on_line("host bloccati durante l'install: " + ", ".join(blocked))
+                    if err:
+                        err += ("\nhosts the install tried and the allowlist blocked: " + ", ".join(blocked)
+                                + " (add them to the project's install hosts, sandbox_install_egress)")
+            return tag_out, err
         finally:
             # also when cancelled or failed: a stopped container keeps its disk until removed
             await asyncio.shield(procs.docker_kill(name, remove=True))
             procs.CONTAINERS.discard(name)
+            if allow:
+                await asyncio.shield(egress.release(allow))
 
 
 async def _build(name: str, net: str, tag: str, image: str, install: str, cwd: Path, cfg: dict[str, Any],
-                 on_line: Callable[[str], None] | None) -> tuple[str, str | None]:
-    code, out = await _docker("run", "--name", name, *LABELS, "--network", net,
+                 on_line: Callable[[str], None] | None, penv: list[str] | None = None) -> tuple[str, str | None]:
+    code, out = await _docker("run", "--name", name, *LABELS, "--network", net, *[x for e in penv or [] for x in ("-e", e)],
                               "--memory", str(cfg.get("memory", "2g")), "--cpus", str(cfg.get("cpus", 2)),
                               "--pids-limit", "1024", "--security-opt", "no-new-privileges",
                               "-v", f"{cwd}:/src:ro", "-w", "/",
@@ -312,7 +348,7 @@ async def run(cmd: str, cwd: Path, cfg: dict[str, Any], timeout: int = 300,
                     "env_error": "sandbox preparation failed: " + err[-1500:]}
         name = f"factory-{uuid.uuid4().hex[:10]}"
         allow = _egress(cfg)
-        net, penv = str(cfg.get("network", "none")), []
+        net, penv = _network(cfg), []
         if allow:
             try:
                 net, penv = await egress.acquire(allow)
@@ -388,7 +424,7 @@ class Session:
         if err:
             return "sandbox preparation: " + err
         name = f"factory-s-{uuid.uuid4().hex[:10]}"
-        net, penv = str(self.cfg.get("network", "none")), []
+        net, penv = _network(self.cfg), []
         allow = _egress(self.cfg)
         if allow:
             try:

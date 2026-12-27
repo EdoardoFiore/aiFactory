@@ -545,14 +545,16 @@ def _component(c: dict[str, Any], steps: list[dict[str, Any]], root: Path, rel: 
     elif lang == "JavaScript/TypeScript":
         v = _resolve(str(vers.get("node-version", "")), vers) or "22"
         comp["image"] = f"node:{v.split('.')[0]}-bookworm"
-        comp["install_command"] = ""
-        comp["network"] = "bridge"
-        ci = "npm ci --no-audit --no-fund" if (root / d / "package-lock.json").is_file() else "npm install --no-audit --no-fund"
-        test = [f"{ci} && {x}" for x in test[:1]]
+        # once into the prepared image (/node_modules, found from the component's folder): commands stay offline
+        comp["install_command"] = ("npm ci --no-audit --no-fund" if (root / d / "package-lock.json").is_file()
+                                   else "npm install --no-audit --no-fund")
+        test = test[:1]
     elif lang == "PHP":
         comp["image"] = "composer:2"
         comp["install_command"] = ""
-        comp["network"] = "bridge"
+        # vendor/ must sit in the project folder (its autoloader resolves paths from there), so composer installs
+        # at the start of the command: through the egress proxy, to the registries only
+        comp["network"] = "registries"
         test = [f"composer install -q && {x}" for x in test[:1]]
     comp["test_command"] = " && ".join(dict.fromkeys(test))
     comp["lint_command"] = " && ".join(dict.fromkeys(lint))

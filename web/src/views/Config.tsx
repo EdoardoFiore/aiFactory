@@ -26,7 +26,9 @@ const SETTINGS: [string, string, string][] = [
   ["sandbox_image", "Immagine sandbox Docker", "es. node:22-bookworm, python:3.12-slim"],
   ["sandbox_network", "Rete sandbox", "none (default) o bridge per installare dipendenze"],
   ["sandbox_egress", "Host raggiungibili dalla sandbox (solo questi, via proxy)", "es. fonts.googleapis.com, fonts.gstatic.com, *.example.com"],
-  ["install_command", "Comando install (una volta, con rete, in un'immagine preparata)", "es. pip install -r requirements.txt"],
+  ["install_command", "Comando install (una volta, in un'immagine preparata, solo verso registry e toolchain)", "es. pip install -r requirements.txt"],
+  ["sandbox_install_egress", "Host in più per l'install (oltre a registry e toolchain noti)", "es. registry interno, mirror: pkgs.example.com"],
+  ["sandbox_install_network", "Rete dell'install", "proxy (default: solo host consentiti) o bridge (tutta la rete)"],
   ["test_command", "Comando test", "vuoto = rilevato dall'onboarding"],
   ["lint_command", "Comando lint", ""],
   ["typecheck_command", "Comando typecheck", ""],
@@ -501,6 +503,7 @@ function Components(props: { value: Json[]; onChange: (v: Json[]) => void }) {
               <span>Rete per i comandi</span>
               <select value={c.network || ""} onChange={(e) => set(i, { network: e.target.value })}>
                 <option value="">none</option>
+                <option value="registries">registries (solo registry, via proxy)</option>
                 <option value="bridge">bridge</option>
               </select>
             </label>

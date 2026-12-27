@@ -1,4 +1,8 @@
 """Cost controls: model escalation, context compaction size, prepared images and network of the install."""
+import asyncio
+
+import pytest
+
 from factory.config import role_config
 from factory.pipeline import _model_override, load_pipeline
 from factory.templating import evaluate, render_file
@@ -121,3 +125,59 @@ async def test_warm_session_replaces_its_container_when_the_dependencies_change(
         r = await s.run("pytest")
         assert r["code"] == 1 and "nosuchpkg" in r["output"] and "env_error" not in r
     assert len(started) == 2 and s.name == "c1" and execs[-1] == "c1"
+
+
+async def test_install_goes_through_the_proxy_with_the_registry_allowlist(tmp_path, monkeypatch):
+    from factory import egress, envcheck, sandbox
+    from factory.projects import clean_settings
+    (tmp_path / "requirements.txt").write_text("flask\n")
+    st = {"sandbox_image": "python:3.12-slim", "install_command": "pip install -r requirements.txt",
+          "sandbox_install_egress": "pkgs.example.com", "sandbox_egress": "fonts.example.org"}
+    cfg = envcheck.cfg_for(clean_settings(st))
+    allow = egress.install_hosts(cfg)
+    assert {"pypi.org", "registry.npmjs.org", "crates.io", "proxy.golang.org", "repo.packagist.org",
+            "github.com", "pkgs.example.com", "fonts.example.org"} <= set(allow)
+    runs, held = [], []
+
+    async def docker(*args, **kw):
+        if args[0] == "run":
+            runs.append(args)
+            return 1, "ERROR: Could not install packages: Tunnel connection failed: 403 Forbidden"
+        return (1, "") if args[:2] == ("image", "inspect") else (0, "")
+
+    async def acquire(a):
+        held.append(a)
+        return "factory-egressnet-x", ["HTTPS_PROXY=http://egress:3128"]
+
+    async def release(a):
+        held.remove(a)
+
+    async def denied(a, since=None):
+        assert since
+        return ["evil.example.net"]
+
+    monkeypatch.setattr(sandbox, "_docker", docker)
+    monkeypatch.setattr(egress, "acquire", acquire)
+    monkeypatch.setattr(egress, "release", release)
+    monkeypatch.setattr(egress, "denied", denied)
+    monkeypatch.setattr(sandbox.procs, "docker_kill", lambda *a, **k: asyncio.sleep(0))
+    lines = []
+    _, err = await sandbox.prepared_image(tmp_path, cfg, lines.append)
+    args = runs[0]
+    assert args[args.index("--network") + 1] == "factory-egressnet-x"  # not bridge
+    env = [args[i + 1] for i, a in enumerate(args) if a == "-e"]
+    assert "HTTPS_PROXY=http://egress:3128" in env
+    i = env.index("GIT_CONFIG_VALUE_0=git@pypi.org:") if "GIT_CONFIG_VALUE_0=git@pypi.org:" in env else None
+    assert i is not None and "GIT_CONFIG_KEY_0=url.https://pypi.org/.insteadOf" in env
+    assert any(e.startswith("GIT_CONFIG_VALUE_") and e.endswith("=git@github.com:") for e in env)
+    assert "evil.example.net" in err and "sandbox_install_egress" in err
+    assert any("evil.example.net" in ln for ln in lines) and held == []  # proxy released
+    # a project that needs the whole network says so
+    runs.clear()
+    st2 = clean_settings({**st, "sandbox_install_network": "bridge"})
+    await sandbox.prepared_image(tmp_path, envcheck.cfg_for(st2))
+    assert runs[0][runs[0].index("--network") + 1] == "bridge"
+    with pytest.raises(ValueError):
+        clean_settings({"sandbox_install_network": "host"})
+    with pytest.raises(ValueError):
+        clean_settings({"sandbox_install_egress": "not a host"})

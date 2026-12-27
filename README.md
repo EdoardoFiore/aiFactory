@@ -668,8 +668,22 @@ worktree, so the repository is not touched.
   with `run_command(component=…)`. Detection builds them from the CI job that checks each stack;
   for Rust it fetches the toolchain of `rust-toolchain.toml` and the crates in the install step,
   then runs cargo with `--offline`.
-- Stacks that install dependencies inside the project folder (Node, PHP) run their component
-  commands with network (`bridge`), installing at the start of the test command.
+- **The install reaches registries only.** The dependency install (once per prepared image, as root)
+  runs on the same kind of internal network, through the egress proxy, with an allowlist of package
+  registries and toolchain downloads (`sandbox.install_egress` in `config/limits.yaml`: PyPI, npm,
+  Yarn, crates.io and rustup, the Go proxy, Packagist, RubyGems, GitHub and GitLab, Debian, Ubuntu
+  and Alpine packages). Git dependencies named over SSH or `git://` on an allowed host are fetched
+  over HTTPS. The hosts the proxy refused are listed in the install log and in the preparation error;
+  add them in «Host in più per l'install» (`sandbox_install_egress`), or set «Rete dell'install»
+  (`sandbox_install_network`) to `bridge` for the whole network.
+- **Warm sessions follow the dependencies.** Agents that keep one container for a whole step
+  (quick, issue, ci-fix, sync-branch) hash the dependency files again before each command: when the
+  agent changed them, the new prepared image is built and the container replaced. A dependency that
+  does not install is reported to the agent as a command error.
+- Node components install once into the prepared image like the main stack, so their commands run
+  without network. PHP components install `vendor/` at the start of the test command (its autoloader
+  must sit in the project folder) on network `registries`: the install allowlist through the proxy,
+  not the whole network.
 
 ## Limits, and running a pipeline again
 

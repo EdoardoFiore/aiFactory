@@ -153,8 +153,8 @@ class Previews:
         from . import sandbox
         cfg = _cfg()
         st = project.get("settings") or {}
-        base = limits_config().get("sandbox") or {}
-        scfg = {**base, "image": st["sandbox_image"], "install": st.get("install_command") or "",
+        from .envcheck import cfg_for
+        scfg = {**cfg_for(st), "image": st["sandbox_image"], "install": st.get("install_command") or "",
                 "network": st.get("sandbox_network") or "none"}
         app, proxy, net = f"factory-prev-{job.id}", f"factory-prevproxy-{job.id}", f"factory-prevnet-{job.id}"
         host_port = _free_port()
@@ -173,7 +173,7 @@ class Previews:
             procs.NETWORKS.add(net)
             job.step(f"avvio: {plan['command']} (da {plan['source']}, porta {plan['port']}, senza rete verso l'esterno)")
             run_args = ["run", "-d", "--name", app, *procs.LABELS, "--network", net, "--network-alias", "app",
-                        "--memory", str(base.get("memory", "2g")), "--cpus", str(base.get("cpus", 2)),
+                        "--memory", str(scfg.get("memory", "2g")), "--cpus", str(scfg.get("cpus", 2)),
                         "--pids-limit", "512", "--security-opt", "no-new-privileges",
                         "-v", f"{w['ws']}:/work", "-w", "/work", "-e", "HOME=/tmp", "-e", f"PORT={plan['port']}",
                         "-e", "HOST=0.0.0.0", "-e", "CI=1"]

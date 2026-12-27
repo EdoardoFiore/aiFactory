@@ -139,9 +139,39 @@ STACKS = {
         "gen": ("rust:1-bookworm", "cargo generate-lockfile"),
         "expect": {"test": "ok"},
     },
+    "python-git-dependency": {  # a dependency from a git host, named over SSH: fetched over HTTPS via the proxy
+        "files": {"app.py": "import six\n\n\ndef double(x):\n    return 2 * x\n",
+                  "tests/test_app.py": "from app import double\n\n\ndef test_double():\n    assert double(2) == 4\n",
+                  "requirements.txt": "pytest\nsix @ git+ssh://git@github.com/benjaminp/six.git@1.16.0\n"},
+        "settings": {"install_command": "apt-get update -qq && apt-get install -y -qq --no-install-recommends git "
+                                        ">/dev/null && pip install -q -r requirements.txt"},
+        "expect": {"test": "ok"},
+    },
+    "install-blocked-host": {  # the install reaches registries only: another host is refused and named
+        "files": {**PY_LIB, "requirements.txt": "pytest\n"},
+        "settings": {"install_command": "pip install -q -r requirements.txt && "
+                                        "python -c \"import urllib.request; urllib.request.urlopen('https://example.com')\""},
+        "expect": {"test": "prepare"},
+        "prepare_error": "example.com",
+    },
     "build-needs-network": {"files": NET_BUILD, "expect": {"build": "network"}},
     "build-with-egress-allowlist": {"files": NET_BUILD, "settings": {"sandbox_egress": "fonts.googleapis.com"},
                                     "expect": {"build": "ok"}},
+    "monorepo-python-php": {  # composer installs into vendor/ at the start of the command, via the registries proxy
+        "files": {**PY_LIB, "pyproject.toml": ('[project]\nname = "calc"\nversion = "0.1.0"\n'
+                                              '[project.optional-dependencies]\ntest = ["pytest"]\n[tool.setuptools]\npackages = ["calc"]\n'),
+                  "php/composer.json": json.dumps({"name": "x/hi", "require-dev": {"phpunit/phpunit": "^10.5"},
+                                                   "autoload": {"psr-4": {"Hi\\": "src/"}}}),
+                  "php/src/Hi.php": "<?php\nnamespace Hi;\nclass Hi { public static function hi(): string { return 'hi'; } }\n",
+                  "php/tests/HiTest.php": ("<?php\nuse PHPUnit\\Framework\\TestCase;\nfinal class HiTest extends TestCase {\n"
+                                           "  public function testHi(): void { $this->assertSame('hi', \\Hi\\Hi::hi()); }\n}\n"),
+                  ".github/workflows/ci.yml": _ci(
+                      ("backend", "", "- uses: actions/setup-python@v5\n  with:\n    python-version: '3.12'",
+                       ["pip install -e .[test]", "pytest -q"]),
+                      ("php", "php", "- uses: shivammathur/setup-php@v2\n  with:\n    php-version: '8.3'",
+                       ["composer install", "vendor/bin/phpunit tests"]))},
+        "expect": {"test": "ok", "test[php]": "ok"},
+    },
     "monorepo-python-node": {
         "files": {**{f"backend/{k}": v for k, v in PY_LIB.items()},
                   "backend/pyproject.toml": ('[project]\nname = "calc"\nversion = "0.1.0"\n'
@@ -187,5 +217,7 @@ def test_stack_environment(name, tmp_path):
     wrong = {g: (k, got.get(g, "not detected")) for g, k in spec["expect"].items() if got.get(g) != k}
     detail = {g: r["output"][-700:] for g, r in envcheck.by_gate(base).items() if g in wrong}
     prep = [t["prepared"]["error"][-1500:] for t in base.get("targets", []) if not t["prepared"]["ok"]]
+    if spec.get("prepare_error"):
+        assert any(spec["prepare_error"] in e for e in prep), f"{name}: blocked host not reported: {prep}"
     assert not wrong, (f"{name}: expected vs got {wrong}\nsettings: {json.dumps(settings, indent=1)}\n"
                        f"prepare errors: {prep}\noutputs: {json.dumps(detail, indent=1)}\nlog tail: {lines[-15:]}")

@@ -53,6 +53,10 @@ def cfg_for(settings: dict[str, Any], component: str | None = None) -> dict[str,
     cfg = dict(limits_config().get("sandbox", {}))
     if settings.get("sandbox_egress"):
         cfg["egress"] = settings["sandbox_egress"]  # hosts offline commands may reach through the egress proxy
+    if settings.get("sandbox_install_egress"):
+        cfg["install_egress_extra"] = settings["sandbox_install_egress"]  # more hosts for the install only
+    if settings.get("sandbox_install_network"):
+        cfg["install_network"] = settings["sandbox_install_network"]  # proxy (allowlist) or bridge (everything)
     if component:
         c = next((x for x in settings.get("components") or [] if x.get("name") == component), None)
         if not c:

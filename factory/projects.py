@@ -10,7 +10,8 @@ import re
 SETTINGS_KEYS = {"sandbox_image", "sandbox_network", "test_command", "lint_command", "typecheck_command", "build_command",
                  "install_command", "notes", "components", "web_access", "web_domains", "web_blocked",
                  "preview_command", "preview_port", "pull_before_run", "ci_autofix", "related_projects",
-                 "sandbox_egress"}
+                 "sandbox_egress", "sandbox_install_egress", "sandbox_install_network"}
+INSTALL_NETWORKS = ("proxy", "bridge")
 WEB_ACCESS = ("off", "docs", "open")
 COMPONENT_KEYS = ("image", "install_command", "test_command", "lint_command", "typecheck_command", "build_command",
                   "network")
@@ -53,14 +54,17 @@ def clean_settings(settings: dict[str, Any]) -> dict[str, Any]:
             if bad:
                 raise ValueError(f"{k}: not a domain: {', '.join(bad[:3])}")
             out[k] = "\n".join(doms[:100])
-    if out.get("sandbox_egress"):
-        from .egress import hosts
-        raw = [h.strip() for h in out["sandbox_egress"].replace(",", "\n").splitlines() if h.strip()]
-        ok = hosts(raw)
-        if len(ok) != len(set(h.lower() for h in raw)):
-            bad = [h for h in raw if h.lower() not in ok]
-            raise ValueError(f"sandbox_egress: not a host name: {', '.join(bad[:3])}")
-        out["sandbox_egress"] = "\n".join(ok)
+    for k in ("sandbox_egress", "sandbox_install_egress"):
+        if out.get(k):
+            from .egress import hosts
+            raw = [h.strip() for h in out[k].replace(",", "\n").splitlines() if h.strip()]
+            ok = hosts(raw)
+            if len(ok) != len(set(h.lower() for h in raw)):
+                bad = [h for h in raw if h.lower() not in ok]
+                raise ValueError(f"{k}: not a host name: {', '.join(bad[:3])}")
+            out[k] = "\n".join(ok)
+    if out.get("sandbox_install_network") and out["sandbox_install_network"] not in INSTALL_NETWORKS:
+        raise ValueError(f"sandbox_install_network must be one of {', '.join(INSTALL_NETWORKS)}")
     if "components" in settings:
         out["components"] = clean_components(settings["components"])
     return out

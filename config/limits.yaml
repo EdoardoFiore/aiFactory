@@ -56,6 +56,44 @@ sandbox:
   memory: 2g
   cpus: 2
   default_image: ""     # e.g. node:22-bookworm or python:3.12-slim; per-project setting wins
+  # The dependency install (once per prepared image, as root) reaches only these hosts, through the egress
+  # proxy: package registries, toolchain downloads, git hosts (SSH and git:// URLs are fetched over HTTPS).
+  # A project adds its own (a private registry, a mirror) in «Host per l'install» (sandbox_install_egress), or
+  # sets sandbox_install_network: bridge for the full network. Blocked hosts are listed in the install log.
+  install_network: proxy   # proxy | bridge
+  install_egress:
+    - pypi.org                       # Python: pip, uv, poetry, pdm
+    - files.pythonhosted.org
+    - registry.npmjs.org             # Node: npm, pnpm, corepack
+    - registry.yarnpkg.com
+    - repo.yarnpkg.com
+    - nodejs.org
+    - crates.io                      # Rust: cargo, rustup
+    - index.crates.io
+    - static.crates.io
+    - static.rust-lang.org
+    - proxy.golang.org               # Go modules, checksums, toolchains
+    - sum.golang.org
+    - go.dev
+    - dl.google.com
+    - packagist.org                  # PHP: composer (dist archives come from GitHub)
+    - repo.packagist.org
+    - getcomposer.org
+    - rubygems.org                   # Ruby
+    - index.rubygems.org
+    - github.com                     # git dependencies, release assets (uv's Python builds, tools)
+    - api.github.com
+    - codeload.github.com
+    - objects.githubusercontent.com
+    - release-assets.githubusercontent.com
+    - raw.githubusercontent.com
+    - gitlab.com
+    - deb.debian.org                 # OS packages of the usual base images
+    - security.debian.org
+    - archive.ubuntu.com
+    - security.ubuntu.com
+    - ports.ubuntu.com
+    - dl-cdn.alpinelinux.org
 
 safety:
   write_protect:

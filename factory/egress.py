@@ -84,7 +84,7 @@ asyncio.run(main())
 '''
 
 
-def hosts(value: Any) -> list[str]:
+def hosts(value: Any, limit: int = 50) -> list[str]:
     """The allowlist from a setting: hosts separated by commas or lines; `*.example.com` for subdomains."""
     if not value:
         return []
@@ -94,7 +94,27 @@ def hosts(value: Any) -> list[str]:
         h = str(h).strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
         if h and HOST_RX.match(h) and h not in out:
             out.append(h)
-    return out[:50]
+    return out[:limit]
+
+
+def install_hosts(cfg: dict[str, Any]) -> list[str]:
+    """What the dependency install may reach: the package registries and toolchain downloads of
+    limits.yaml (sandbox.install_egress), the project's own install hosts, and the hosts its commands may
+    reach anyway (sandbox_egress)."""
+    return hosts([*hosts(cfg.get("install_egress"), 200), *hosts(cfg.get("install_egress_extra"), 200),
+                  *hosts(cfg.get("egress"))], 250)
+
+
+def git_https_env(allow: list[str]) -> list[str]:
+    """Git environment that fetches over HTTPS (through the proxy) what a manifest names over SSH or git://:
+    `git@host:org/repo`, `ssh://git@host/...` and `git://host/...` for each allowed host. The proxy carries only
+    HTTP(S), and the sandbox holds no SSH key, so these dependencies could not be fetched otherwise."""
+    pairs = [(f"url.https://{h}/.insteadOf", v) for h in allow if not h.startswith("*.")
+             for v in (f"git@{h}:", f"ssh://git@{h}/", f"git://{h}/")]
+    env = [f"GIT_CONFIG_COUNT={len(pairs)}"]
+    for i, (k, v) in enumerate(pairs):
+        env += [f"GIT_CONFIG_KEY_{i}={k}", f"GIT_CONFIG_VALUE_{i}={v}"]
+    return env + ["GIT_TERMINAL_PROMPT=0"]
 
 
 class _Proxy:
@@ -178,11 +198,11 @@ async def _stop(p: _Proxy) -> None:
     procs.NETWORKS.discard(p.net)
 
 
-async def denied(allow: list[str]) -> list[str]:
-    """Hosts the proxy refused so far (from its log), to suggest additions."""
+async def denied(allow: list[str], since: float | None = None) -> list[str]:
+    """Hosts the proxy refused (from its log; since a unix time if given), to suggest additions."""
     key = hashlib.sha256(",".join(sorted(allow)).encode()).hexdigest()[:12]
     p = _PROXIES.get(key)
     if not p:
         return []
-    _, logs = await _docker("logs", p.name, timeout=20)
+    _, logs = await _docker("logs", *(["--since", f"{since:.3f}"] if since else []), p.name, timeout=20)
     return sorted({m.group(1) for m in re.finditer(r"^denied ([^:\s]+):", logs, re.M)})
