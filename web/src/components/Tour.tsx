@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { FactoryState, Project, Run } from "../api";
+import type { FactoryState, Project } from "../api";
 import { ModelTag, ProviderIcon } from "./Provider";
 import { Kbd, Status } from "./ui";
 
@@ -186,6 +186,31 @@ function Box(props: { title: string; provider?: string; note?: string }) {
   );
 }
 
+export function OverseerMockup() {
+  return (
+    <div className="flow" aria-label="Flusso di lavoro del Sovrintendente">
+      <div className="flow__row">
+        <Box title="La tua idea" note="in chat" />
+        <span className="flow__arrow">→</span>
+        <Box title="Intervista" note="domande a round, tuo consenso" />
+        <span className="flow__arrow">→</span>
+        <Box title="Brief e piano" provider="anthropic" />
+      </div>
+      <div className="flow__row">
+        <span className="flow__arrow flow__arrow--down">↓</span>
+      </div>
+      <div className="flow__row">
+        <Box title="Costruisce e prova" note="nel suo container" />
+        <span className="flow__arrow">→</span>
+        <Box title="Revisore senza contesto" provider="anthropic" />
+        <span className="flow__arrow">→</span>
+        <Box title="Consegna + demo" />
+      </div>
+      <div className="flow__loop dim small">↺ per cambiare qualcosa dopo la consegna basta scriverlo: corregge, verifica e riconsegna</div>
+    </div>
+  );
+}
+
 export function FlowMockup() {
   return (
     <div className="flow" aria-label="Flusso della pipeline feature">
@@ -316,7 +341,6 @@ export function BarsMockup() {
 
 /* ------------------------------------------------------------------ getting started */
 
-const LLM_KEYS = ["anthropic", "gemini", "deepseek", "openrouter", "openai", "moonshot"];
 
 export interface ChecklistItem {
   id: string;
@@ -331,49 +355,48 @@ export interface ChecklistItem {
 export function checklist(
   state: FactoryState | null,
   projects: Project[],
-  runs: Run[],
+  convs: number,
   go: {
     hash: (h: string) => void;
     demo: () => void;
-    preset: (pipeline: string) => void;
   },
 ): ChecklistItem[] {
-  const anyKey = !!state && LLM_KEYS.some((k) => state.keys?.[k]);
-  const doneRun = (p: string) => runs.some((r) => r.pipeline === p && r.status === "done");
+  const anthropic = !!state?.keys?.["anthropic"];
   return [
     {
       id: "keys",
-      label: "Collega almeno un provider",
-      hint: "Incolla una chiave API. Per provare senza spendere, usa la simulazione.",
-      done: anyKey || !!state?.mock,
+      label: "Collega Anthropic",
+      hint: "Il Sovrintendente lavora con i modelli Claude: incolla una chiave API Anthropic. Le altre chiavi servono alle pipeline.",
+      done: anthropic || !!state?.mock,
       action: { label: "Chiavi API", run: () => go.hash("#settings/keys") },
     },
     {
+      id: "request",
+      label: "Fai la prima richiesta al Sovrintendente",
+      hint: "Un'idea da realizzare o una modifica a un progetto: ti fa le domande che servono e consegna il lavoro con una demo.",
+      done: convs > 0,
+      action: { label: "Sovrintendente", run: () => go.hash("#chat") },
+    },
+    {
       id: "project",
-      label: "Aggiungi un progetto",
-      hint: "Il percorso di un repository git sul tuo computer. Non verrà modificato.",
+      label: "Collega un tuo repository",
+      hint: "Per lavorare su codice che hai già. Per un prodotto nuovo il Sovrintendente crea il progetto da solo.",
       done: projects.length > 0,
+      optional: true,
       action: { label: "Progetti", run: () => go.hash("#projects") },
-      alt: { label: "Crea progetto demo", run: go.demo },
     },
     {
-      id: "onboarding",
-      label: "Fai l'onboarding del progetto",
-      hint: "Gli agenti studiano il codice e scrivono le istruzioni per i lavori futuri.",
-      done: doneRun("onboarding"),
-      action: { label: "Avvia onboarding", run: () => go.preset("onboarding") },
-    },
-    {
-      id: "feature",
-      label: "Sviluppa una prima feature",
-      hint: "Descrivi cosa vuoi: piano, codice e revisioni finiscono su un branch separato.",
-      done: runs.some((r) => r.pipeline === "feature"),
-      action: { label: "Nuova feature", run: () => go.preset("feature") },
+      id: "activity",
+      label: "Guarda cosa è stato fatto",
+      hint: "Turni, agenti, modelli, costi e commit di ogni lavoro.",
+      done: false,
+      optional: true,
+      action: { label: "Attività", run: () => go.hash("#activity") },
     },
     {
       id: "phone",
       label: "Ricevi le decisioni sul telefono",
-      hint: "Collega Telegram per approvare o rifiutare da remoto.",
+      hint: "Collega Telegram per approvare o rifiutare da remoto i run delle pipeline.",
       done: !!(state?.messaging?.telegram || state?.messaging?.discord),
       optional: true,
       action: { label: "Messaggistica", run: () => go.hash("#settings/messaging") },

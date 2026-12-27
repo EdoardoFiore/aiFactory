@@ -178,7 +178,7 @@ export interface OvQuestion {
 
 export interface OvItem {
   id: number;
-  kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy";
+  kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn";
   ts: number;
   text?: string;
   queued?: boolean;
@@ -206,6 +206,56 @@ export interface OvItem {
   mode?: string;
   note?: string;
   detail?: string;
+  turn?: OvTurn;
+}
+
+export interface OvAgent {
+  type: string;
+  task: string;
+  model: string;
+  tools: number;
+  parent: string;
+}
+
+export interface OvTurn {
+  n: number;
+  started: number;
+  ended: number;
+  request: string;
+  auto: boolean;
+  cost: number;
+  status: string;
+  subtype: string;
+  model: string;
+  tools: Record<string, number>;
+  agents: OvAgent[];
+  models: Record<string, { cost: number; tokens_in: number; tokens_out: number }>;
+  skills: string[];
+  commits: string[];
+  shortstat: string;
+  cid?: string;
+  title?: string;
+}
+
+export interface OvActivity {
+  conversations: {
+    id: string;
+    title: string;
+    status: string;
+    spent: number;
+    turns: number;
+    agents: number;
+    commits: number;
+    project: string | null;
+    branch: string | null;
+    demo: string | null;
+    updated_at: number;
+    delivered: boolean;
+  }[];
+  turns: OvTurn[];
+  by_model: Record<string, { cost: number; tokens_in: number; tokens_out: number }>;
+  by_agent: Record<string, number>;
+  totals: { cost: number; turns: number; agents: number; conversations: number };
 }
 
 export interface OvConv {
@@ -222,6 +272,7 @@ export interface OvConv {
   branch: string | null;
   demo: { url: string; port: number; command: string; path: string } | null;
   todos: { content: string; status: string }[];
+  log?: OvTurn[];
   items: OvItem[];
   queue: string[];
   seq: number;
@@ -711,6 +762,7 @@ export interface Plan {
 
 export const api = {
   ovList: () => req<OvSummary[]>("GET", "/api/ov"),
+  ovActivity: () => req<OvActivity>("GET", "/api/ov-activity"),
   ovNew: (text: string, max_usd?: number) => req<OvConv>("POST", "/api/ov", { text, max_usd }),
   ovGet: (id: string, after = 0) => req<OvConv>("GET", `/api/ov/${id}?after=${after}`),
   ovSend: (id: string, text: string) => req<OvConv>("POST", `/api/ov/${id}/message`, { text }),

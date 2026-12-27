@@ -43,6 +43,12 @@ project's toolchain, demos, screenshots, fresh-context reviewers, budgets, a rec
   (`max_budget_usd`), every turn's cost is recorded in the usage table and counts towards the daily and
   monthly caps.
 
+## Records
+
+Every turn leaves a record in the conversation and in «Attività»: the request, the duration and cost,
+the cost per model, the overseer's tool calls and skills, each subagent (type, task, model, its tool
+calls), and the commits added to the branch.
+
 ## Boundaries
 
 - Nothing leaves the machine without the user asking in the chat: no push, pull request or deploy.

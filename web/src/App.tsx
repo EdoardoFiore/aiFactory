@@ -13,23 +13,28 @@ import SettingsView from "./views/Settings";
 import AssistantView from "./views/Assistant";
 import PlansView from "./views/Plans";
 import OverseerView from "./views/Overseer";
+import ActivityView from "./views/Activity";
 import { Crash } from "./components/Crash";
 
+// The work flow first (talk to the overseer, see projects and what was done); the pipeline tools of the
+// previous flow stay reachable under «avanzate».
 const VIEWS = [
-  { key: "0", id: "chat", label: "Sovrintendente" },
-  { key: "1", id: "runs", label: "Run" },
-  { key: "2", id: "monitor", label: "Monitor" },
-  { key: "3", id: "new", label: "Avvia" },
-  { key: "4", id: "projects", label: "Progetti" },
-  { key: "5", id: "knowledge", label: "Knowledge" },
-  { key: "6", id: "settings", label: "Impostazioni" },
-  { key: "7", id: "assistant", label: "Assistente" },
-  { key: "8", id: "plans", label: "Piani" },
+  { key: "0", id: "chat", label: "Sovrintendente", adv: false },
+  { key: "1", id: "projects", label: "Progetti", adv: false },
+  { key: "2", id: "activity", label: "Attività", adv: false },
+  { key: "3", id: "settings", label: "Impostazioni", adv: false },
+  { key: "4", id: "runs", label: "Run", adv: true },
+  { key: "5", id: "new", label: "Avvia pipeline", adv: true },
+  { key: "6", id: "plans", label: "Piani", adv: true },
+  { key: "7", id: "monitor", label: "Monitor", adv: true },
+  { key: "8", id: "knowledge", label: "Knowledge", adv: true },
+  { key: "9", id: "assistant", label: "Assistente setup", adv: true },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
 
 const HINTS: Record<ViewId, [string, string][]> = {
   chat: [["Enter", "invia"], ["Maiusc+Enter", "a capo"]],
+  activity: [],
   runs: [["j k", "muovi"], ["Tab", "pannello"], ["Enter", "apri"], ["a", "approva"], ["r", "rifiuta"], ["x", "ferma"], ["f", "filtra eventi"], ["n", "nuovo"]],
   monitor: [["c s k", "chiamate / costo / token"], ["[ ]", "finestra"], ["t", "tabella"]],
   new: [["j k", "pipeline"], ["Enter", "avvia"]],
@@ -117,6 +122,10 @@ export default function App() {
   const [offline, setOffline] = useState(false);
   const [tour, setTour] = useState(false);
   const [preset, setPreset] = useState<RunPreset | null>(null);
+  const [convs, setConvs] = useState(0); // overseer conversations, for the first steps
+  useEffect(() => {
+    api.ovList().then((l) => setConvs(l.length)).catch(() => {});
+  }, [view]);
 
   const notify = useCallback((msg: string, tone = "") => {
     setToast({ msg, tone });
@@ -204,19 +213,7 @@ export default function App() {
       notify(String(e), "bad");
     }
   };
-  const presetFor = (pipeline: string) => {
-    const demo = projects.find((p) => p.name === "demo-shop");
-    const pid = demo && projects.length === 1 ? demo.id : projects[0]?.id;
-    setPreset({
-      pipeline,
-      projectId: pid,
-      simulate: !!demo && pid === demo.id,
-      inputs: pipeline === "feature" && demo && pid === demo.id ? { request: "Aggiungi la paginazione a list_orders (parametri limit e offset, default 50)" } : undefined,
-    });
-    setHelp(false);
-    setView("new");
-  };
-  const steps = checklist(state, projects, runs, { hash: go, demo: startDemo, preset: presetFor });
+  const steps = checklist(state, projects, convs, { hash: go, demo: startDemo });
   const required = steps.filter((s) => !s.optional);
   const doneCount = required.filter((s) => s.done).length;
 
@@ -294,8 +291,8 @@ export default function App() {
             primi passi {doneCount}/{required.length}
           </button>
         )}
-        <button className="topbar__item linklike asst__top" onClick={() => setView("assistant")} title="Assistente di configurazione (9)">
-          ✦ assistente
+        <button className="topbar__item linklike asst__top" onClick={() => setView("chat")} title="Sovrintendente (0)">
+          ✦ sovrintendente
         </button>
         <button className="topbar__item linklike" onClick={() => setHelp(true)}>
           <Kbd>?</Kbd> aiuto
@@ -303,21 +300,27 @@ export default function App() {
       </header>
 
       <nav className="tabs" aria-label="Sezioni">
-        {VIEWS.map((v) => (
+        {VIEWS.map((v, i) => [
+          v.adv && !VIEWS[i - 1]?.adv ? (
+            <span key="sep" className="tabs__sep" aria-hidden="true">
+              avanzate ·
+            </span>
+          ) : null,
           <button
             key={v.id}
-            className={`tab ${view === v.id ? "tab--on" : ""}`}
+            className={`tab ${view === v.id ? "tab--on" : ""} ${v.adv ? "tab--adv" : ""}`}
             onClick={() => setView(v.id)}
             aria-current={view === v.id ? "page" : undefined}
           >
             <span className="tab__key">{v.key}</span>
             {v.label}
-          </button>
-        ))}
+          </button>,
+        ])}
       </nav>
 
       <main className="main">
         <Crash key={view} label={view}>
+        {view === "activity" && <ActivityView openConv={(id) => (location.hash = `#chat/${id}`)} openRuns={() => setView("runs")} />}
         {view === "chat" && (
           <OverseerView
             notify={notify}
@@ -410,13 +413,13 @@ export default function App() {
           </span>
         ))}
         <span className="hint">
-          <Kbd>1-9</Kbd> sezioni
+          <Kbd>0-9</Kbd> sezioni
         </span>
         <span className="topbar__spacer" />
         {toast && <span className={`toast t-${toast.tone}`}>{toast.msg}</span>}
       </footer>
 
-      {tour && <Tour steps={tourSteps({ demo: startDemo })} onNavigate={go} onClose={closeTour} />}
+      {tour && <Tour steps={tourSteps()} onNavigate={go} onClose={closeTour} />}
 
       {help && (
         <div className="overlay" role="dialog" aria-modal="true" aria-label="Aiuto" onClick={() => setHelp(false)}>

@@ -70,6 +70,38 @@ class Overseer:
     def list(self) -> list[dict[str, Any]]:
         return store.list_all()
 
+    def activity(self, limit: int = 300) -> dict[str, Any]:
+        """Everything the overseer did, for «Attività»: per conversation and per turn, with the agents, the models
+        and the commits; totals by model and by kind of agent."""
+        convs, turns = [], []
+        by_model: dict[str, dict[str, float]] = {}
+        by_agent: dict[str, int] = {}
+        for summary in store.list_all():
+            try:
+                c = store.load(summary["id"])
+            except (KeyError, ValueError, OSError):
+                continue
+            log = c.get("log") or []
+            proj = self.db.get_project(c["project_id"]) if c.get("project_id") else None
+            agents = sum(len(e.get("agents") or []) for e in log)
+            convs.append({"id": c["id"], "title": c["title"], "status": c["status"], "spent": c.get("spent") or 0,
+                          "turns": len(log), "agents": agents, "commits": sum(len(e.get("commits") or []) for e in log),
+                          "project": (proj or {}).get("name"), "branch": c.get("branch"),
+                          "demo": (c.get("demo") or {}).get("url"), "updated_at": c.get("updated_at"),
+                          "delivered": any(i.get("kind") == "delivery" for i in c["items"])})
+            for e in log:
+                turns.append({**e, "cid": c["id"], "title": c["title"]})
+                for m, u in (e.get("models") or {}).items():
+                    t = by_model.setdefault(m, {"cost": 0.0, "tokens_in": 0, "tokens_out": 0})
+                    for k in t:
+                        t[k] += u.get(k) or 0
+                for a in e.get("agents") or []:
+                    by_agent[a.get("type") or "?"] = by_agent.get(a.get("type") or "?", 0) + 1
+        turns.sort(key=lambda e: e.get("started") or 0, reverse=True)
+        return {"conversations": convs, "turns": turns[:limit], "by_model": by_model, "by_agent": by_agent,
+                "totals": {"cost": round(sum(c["spent"] for c in convs), 4), "turns": len(turns),
+                           "agents": sum(by_agent.values()), "conversations": len(convs)}}
+
     def get(self, cid: str) -> dict[str, Any]:
         conv = store.load(cid)
         conv["busy"] = cid in self._tasks and not self._tasks[cid].done()
@@ -195,6 +227,53 @@ class Overseer:
             raise RuntimeError(out[6:].strip()[:1500])
         return self.get(cid)
 
+    # -- turn records ----------------------------------------------------------------------------------------
+    async def _head(self, conv: dict[str, Any]) -> str | None:
+        from pathlib import Path
+
+        from .. import workspace as W
+        ws = conv.get("workspace")
+        if not ws or not Path(ws).is_dir():
+            return None
+        try:
+            return (await W.git("rev-parse", "HEAD", cwd=Path(ws), timeout=30)).strip() or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _record_turn(self, cid: str, text: str, started: float, head0: str | None, res: dict[str, Any],
+                           status: str) -> None:
+        """What the turn did, kept with the conversation: duration, cost, models, the overseer's tool calls, the
+        subagents with their model and work, the commits it added. Shown inline and in «Attività»."""
+        from pathlib import Path
+
+        from .. import workspace as W
+        conv = store.load(cid)
+        commits: list[str] = []
+        shortstat = ""
+        head1 = await self._head(conv)
+        base = head0 or conv.get("base")
+        if head1 and base and head1 != base:
+            ws = Path(conv["workspace"])
+            try:
+                log = await W.git("log", "--format=%h %s", f"{base}..{head1}", cwd=ws, timeout=30)
+                commits = [x for x in log.splitlines() if x.strip()][:50]
+                shortstat = (await W.git("diff", "--shortstat", base, head1, cwd=ws, timeout=30)).strip()
+            except Exception:  # noqa: BLE001
+                pass
+        stats = res.get("stats") or {}
+        entry = {"n": int(conv.get("turns") or 0), "started": started, "ended": time.time(),
+                 "request": text[:300], "auto": text.startswith("(messaggio automatico"),
+                 "cost": round(float(res.get("cost") or 0), 5), "status": status,
+                 "subtype": res.get("subtype") or "", "model": res.get("model") or "",
+                 "tools": stats.get("tools") or {}, "agents": stats.get("agents") or [],
+                 "models": stats.get("models") or {}, "skills": stats.get("skills") or [],
+                 "commits": commits, "shortstat": shortstat}
+
+        def add(c: dict[str, Any]) -> None:
+            c.setdefault("log", []).append(entry)
+            store.add_item(c, "turn", turn=entry)
+        self.update_conv(cid, add)
+
     # -- turns -----------------------------------------------------------------------------------------------
     def turn_cap(self, conv: dict[str, Any]) -> float:
         """What one turn may spend: the conversation's budget left, within the factory's daily, monthly and
@@ -237,6 +316,9 @@ class Overseer:
                     c["sdk_session"] = data["session_id"]
             self.update_conv(cid, add)
 
+        started = time.time()
+        head0 = await self._head(conv)
+        res: dict[str, Any] = {}
         try:
             await budget.gate(0.05)
             restored = await tb.ensure_workspace()
@@ -283,6 +365,10 @@ class Overseer:
             self.update_conv(cid, lambda c: store.add_item(c, "error", text=f"{type(e).__name__}: {str(e)[:1500]}",
                                                            detail=tb_text))
         finally:
+            try:
+                await self._record_turn(cid, text, started, head0, res, status)
+            except Exception:  # noqa: BLE001 - the record is a convenience, never fail the turn on it
+                pass
             self._stopping.discard(cid)
 
             def end(c: dict[str, Any]) -> None:

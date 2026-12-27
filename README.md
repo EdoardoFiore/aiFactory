@@ -2,6 +2,18 @@
 
 # aiFactory
 
+You talk to one agent, the **overseer** («Sovrintendente», tab 0). Describe an idea or a change. It
+interviews you in rounds, with recommended answers and an explicit «go» before large work. Then it
+plans, builds in a Docker dev box, looks at the result in a real browser and has it reviewed by a
+fresh-context subagent. It delivers a branch, a running demo and a report. To change something
+afterwards, just write it in the same chat. «Attività» shows what every turn did: how long it took,
+what it cost, the models and subagents used, and the commits it left. The overseer runs on the
+Claude Agent SDK and follows workflows written as skills (`skills/overseer/`). Design notes are in
+[docs/OVERSEER.md](docs/OVERSEER.md).
+
+The YAML pipelines below are the previous flow. They are still available under the panel's
+«avanzate» tabs, for fixed, repeatable procedures.
+
 Multi-model, multi-provider pipeline factory for analysing code and writing new features.
 Every pipeline is a YAML file; each step runs with a role whose model is configured in
 `config/models.yaml`. Limits are in `config/limits.yaml`. Both files can be edited from the web UI.
@@ -111,13 +123,11 @@ request for the same project. The tour state lives in the browser (`localStorage
 
 | Tab | What it is for |
 |---|---|
-| **1 Run** | Follow and decide: steps with model and cost, approvals, questions, reports, «Dopo il run» (PR, preview). |
-| **2 Monitor** | What the portal is doing now: calls, spend, background activities with their stop button. |
-| **3 Avvia** | Start work. The pipelines grouped by purpose (iniziare, costruire, verificare, studiare), each with when to use it and what it produces; tabs **Avvia** (form), **Come funziona** (steps, roles, skills, default limits) and **Definizione** (the YAML). |
-| **4 Progetti** | Repositories, their sandbox settings, «Nuova feature», preview. |
-| **5 Knowledge** | What onboarding learned about each project. |
-| **6 Impostazioni** | Keys, connections, messaging, models, limits, **Skill** (the instructions and scripts the pipeline steps load; which pipelines use each), maintenance. |
-| **7 Assistente** | Say what you want: it picks the pipeline (or a quick change), fills the inputs with you and asks for approval. |
+| **0 Sovrintendente** | The chat with the overseer: question cards, live activity, plan, demo link, budget, autonomy (guidata / delegata), stop. |
+| **1 Progetti** | Repositories, their sandbox settings, preview. Products the overseer creates appear here too. |
+| **2 Attività** | What was done: each conversation and turn, with cost, models, subagents and commits. |
+| **3 Impostazioni** | Keys, connections, messaging, models (overseer roles included), limits, **Skill** (the overseer's workflows and plugins, the pipelines' skills), maintenance. |
+| avanzate: **4 Run**, **5 Avvia pipeline**, **6 Piani**, **7 Monitor**, **8 Knowledge**, **9 Assistente setup** | The pipeline flow: start and follow runs, plans of several runs, live calls and spend, what onboarding learned, the setup assistant. |
 
 A pipeline is the process you start; a skill is an ingredient some of its steps use, never started
 on its own. When unsure which pipeline fits, ask **7 Assistente**.

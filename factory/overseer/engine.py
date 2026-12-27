@@ -70,7 +70,9 @@ def _env(cfg_dir: Path) -> dict[str, str]:
                CLAUDE_AGENT_SDK_CLIENT_APP="aiFactory", BASH_DEFAULT_TIMEOUT_MS="600000",
                BASH_MAX_TIMEOUT_MS="1800000",
                # a turn ends when the agent stops: nothing may wait in the background or wake it later
-               CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", CLAUDE_CODE_DISABLE_CRON="1")
+               CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", CLAUDE_CODE_DISABLE_CRON="1",
+               # TodoWrite (one list, rewritten whole) is the plan the panel shows beside the chat
+               CLAUDE_CODE_ENABLE_TASKS="0", CLAUDE_CODE_ENABLE_TODO_TOOLS="1")
     return env
 
 
@@ -248,6 +250,7 @@ class RealEngine:
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])]},
             add_dirs=[str(store.cdir(cid) / "scratch")], stderr=lambda line: None)
         result: Any = None
+        stats = TurnStats()
         async with ClaudeSDKClient(options=opts) as client:
             self.clients[cid] = client
             try:
@@ -256,6 +259,7 @@ class RealEngine:
                 async for m in client.receive_messages():
                     if isinstance(m, AssistantMessage):
                         seen = True
+                        stats.message(getattr(m, "parent_tool_use_id", None), getattr(m, "model", None), m.content)
                     if isinstance(m, ResultMessage) and not seen and stale(m):
                         continue  # a resumed session first replays the previous turn's result: not this turn's end
                     result = self._handle(m, emit, result, AssistantMessage, TextBlock, ToolUseBlock, SystemMessage,
@@ -273,7 +277,9 @@ class RealEngine:
                 "tokens_in": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
                 + int(u.get("cache_creation_input_tokens") or 0),
                 "tokens_out": int(u.get("output_tokens") or 0), "cached_in": int(u.get("cache_read_input_tokens") or 0),
-                "result": str(getattr(result, "result", "") or "")}
+                "result": str(getattr(result, "result", "") or ""),
+                "duration_ms": int(getattr(result, "duration_ms", 0) or 0),
+                "stats": stats.finish(getattr(result, "model_usage", None))}
 
     async def interrupt(self, cid: str) -> bool:
         """Ask the running turn to stop: the SDK then ends it with a result (and its cost)."""
@@ -291,7 +297,7 @@ class RealEngine:
             for b in m.content:
                 if isinstance(b, TextBlock) and b.text.strip() and not sub:
                     emit("text", {"text": b.text})
-                elif isinstance(b, ToolUseBlock):
+                elif isinstance(b, ToolUseBlock) and b.name != "ToolSearch":  # loading tool schemas: noise
                     inp = b.input if isinstance(b.input, dict) else {}
                     emit("tool", {"name": b.name.removeprefix("mcp__factory__"), "target": _target(b.name, inp),
                                   "sub": sub})
@@ -304,6 +310,53 @@ class RealEngine:
         elif isinstance(m, ResultMessage):
             result = m
         return result
+
+
+AGENT_TOOLS = ("Agent", "Task")
+
+
+class TurnStats:
+    """What one turn did, for the record the user reads afterwards: tool calls of the overseer, every subagent
+    it started (type, task, model, its tool calls), the models used with their cost."""
+
+    def __init__(self) -> None:
+        self.tools: dict[str, int] = {}
+        self.agents: dict[str, dict[str, Any]] = {}
+        self.models: dict[str, dict[str, float]] = {}
+        self.skills: list[str] = []
+
+    def message(self, parent: str | None, model: str | None, blocks: list[Any]) -> None:
+        owner = self.agents.get(parent or "")
+        if owner is not None and model and not owner.get("model"):
+            owner["model"] = model
+        for b in blocks:
+            name, inp, bid = getattr(b, "name", None), getattr(b, "input", None), getattr(b, "id", "")
+            if not name:
+                continue
+            name = name.removeprefix("mcp__factory__")
+            if name == "ToolSearch":
+                continue
+            inp = inp if isinstance(inp, dict) else {}
+            if owner is not None:
+                owner["tools"] = owner.get("tools", 0) + 1
+            else:
+                self.tools[name] = self.tools.get(name, 0) + 1
+            if name in AGENT_TOOLS:
+                self.agents[bid] = {"type": str(inp.get("subagent_type") or "general-purpose"),
+                                    "task": str(inp.get("description") or "")[:200], "model": "", "tools": 0,
+                                    "parent": parent or ""}
+            if name == "Skill" and inp.get("skill"):
+                self.skills.append(str(inp["skill"]))
+
+    def finish(self, model_usage: dict[str, Any] | None) -> dict[str, Any]:
+        for m, u in (model_usage or {}).items():
+            u = u if isinstance(u, dict) else {}
+            self.models[m] = {"cost": round(float(u.get("costUSD") or u.get("cost_usd") or 0), 5),
+                              "tokens_in": int(u.get("inputTokens") or 0) + int(u.get("cacheReadInputTokens") or 0)
+                              + int(u.get("cacheCreationInputTokens") or 0),
+                              "tokens_out": int(u.get("outputTokens") or 0)}
+        return {"tools": self.tools, "agents": list(self.agents.values()), "models": self.models,
+                "skills": self.skills}
 
 
 def stale(result: Any) -> bool:

@@ -532,6 +532,11 @@ def ov_list() -> list[dict]:
     return S.overseer.list()
 
 
+@app.get("/api/ov-activity")
+def ov_activity() -> dict:
+    return S.overseer.activity()
+
+
 @app.post("/api/ov")
 async def ov_new(body: OvNewIn) -> dict:
     return _ov(S.overseer.create, body.text, body.title, body.max_usd, body.mock)

@@ -791,3 +791,15 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .ov-st--working { color: var(--run); }
 .ov-st--waiting_user { color: var(--wait); }
 .ov-st--error, .ov-st--interrupted { color: var(--bad); }
+.ov-turn { border: 1px dashed var(--rule); padding: 0.25rem 1ch; font-size: 12px; max-width: 100ch; }
+.ov-turn--compact { border-color: var(--rule-soft); }
+.ov-turn__head { display: flex; flex-wrap: wrap; gap: 0.4rem 1.6ch; color: var(--muted); text-align: left; }
+.ov-turn__body { display: grid; gap: 0.3rem; padding: 0.3rem 0 0.1rem 2ch; }
+.ov-turn__req { color: var(--text); white-space: pre-wrap; }
+.ov-turn__agents li, .ov-turn__commits li { margin: 0.05rem 0; }
+.ov-chip { display: inline-block; border: 1px solid var(--rule); padding: 0 0.8ch; margin: 0 0.6ch 0.2rem 0; }
+.ov-turns { display: grid; gap: 0.6rem; }
+.bad { color: var(--bad); }
+.tabs__sep { align-self: center; color: var(--faint); font-size: 11px; padding: 0 0.6ch 0 1.6ch; text-transform: lowercase; }
+.tab--adv { color: var(--faint); }
+.ov-turn__snip { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }

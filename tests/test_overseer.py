@@ -211,3 +211,49 @@ def test_a_replayed_result_is_not_the_end_of_the_turn():
     assert stale(NS(subtype="success", usage={"input_tokens": 0, "output_tokens": 0}))
     assert not stale(NS(subtype="success", usage={"input_tokens": 3, "output_tokens": 10}))
     assert not stale(NS(subtype="error_during_execution", usage={}))  # errors end the turn even without tokens
+
+
+def test_a_turn_record_says_which_agents_did_what_with_which_model(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from factory.overseer.engine import TurnStats
+    st = TurnStats()
+    st.message(None, "claude-sonnet-5-6", [NS(name="Skill", id="s", input={"skill": "aifactory:new-product"}),
+                                         NS(name="Bash", id="b1", input={"command": "ls"}),
+                                         NS(name="ToolSearch", id="t", input={}),
+                                         NS(name="Agent", id="a1", input={"subagent_type": "goldfish",
+                                                                          "description": "review"})])
+    st.message("a1", "claude-haiku-5-5", [NS(name="Read", id="r", input={}), NS(name="Bash", id="b2", input={})])
+    out = st.finish({"claude-sonnet-5-6": {"costUSD": 0.2, "inputTokens": 10, "cacheReadInputTokens": 90,
+                                           "outputTokens": 5}})
+    assert out["tools"] == {"Skill": 1, "Bash": 1, "Agent": 1}
+    assert out["agents"] == [{"type": "goldfish", "task": "review", "model": "claude-haiku-5-5", "tools": 2,
+                              "parent": ""}]
+    assert out["models"]["claude-sonnet-5-6"] == {"cost": 0.2, "tokens_in": 100, "tokens_out": 5}
+    assert out["skills"] == ["aifactory:new-product"]
+
+
+def test_every_turn_leaves_a_record_in_the_conversation(tmp_path):
+    async def go():
+        svc = _svc(tmp_path)
+        conv = svc.create("idea")
+        c = await _idle(svc, conv["id"])
+        assert len(c["log"]) == 1 and c["log"][0]["request"] == "idea"
+        assert any(i["kind"] == "turn" for i in c["items"])
+    asyncio.run(go())
+
+
+def test_activity_sums_turns_agents_and_models(tmp_path):
+    async def go():
+        svc = _svc(tmp_path)
+        conv = svc.create("idea")
+        await _idle(svc, conv["id"])
+        store_conv = store.load(conv["id"])
+        store_conv["log"][0]["agents"] = [{"type": "goldfish"}, {"type": "worker"}]
+        store_conv["log"][0]["models"] = {"m": {"cost": 0.5, "tokens_in": 1, "tokens_out": 2}}
+        store.save(store_conv)
+        a = svc.activity()
+        mine = next(c for c in a["conversations"] if c["id"] == conv["id"])
+        assert mine["agents"] == 2 and mine["turns"] == 1
+        assert a["by_agent"]["goldfish"] >= 1 and a["by_model"]["m"]["cost"] >= 0.5
+    asyncio.run(go())

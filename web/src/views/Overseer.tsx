@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ago, api, usd, type Json, type OvConv, type OvItem, type OvQuestion, type OvSummary } from "../api";
 import { Markdown, Pane } from "../components/ui";
 import { useLive } from "../hooks";
+import { TurnCard, agentLabel, shortModel } from "./Activity";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -275,6 +276,8 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
             );
           case "delivery":
             return <Delivery key={it.id} item={it} />;
+          case "turn":
+            return it.turn ? <TurnCard key={it.id} t={it.turn} compact /> : null;
           case "error":
             return (
               <div key={it.id} className="ov-error" title={it.detail}>
@@ -299,6 +302,39 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
       })}
       {working && <div className="ov-working asst__typing">● al lavoro…</div>}
       <div ref={end} />
+    </div>
+  );
+}
+
+function Report({ conv }: { conv: OvConv }) {
+  const log = conv.log || [];
+  const agents: Record<string, number> = {};
+  const models: Record<string, number> = {};
+  let commits = 0;
+  for (const t of log) {
+    for (const a of t.agents || []) agents[a.type] = (agents[a.type] || 0) + 1;
+    for (const [m, u] of Object.entries(t.models || {})) models[m] = (models[m] || 0) + (u.cost || 0);
+    commits += (t.commits || []).length;
+  }
+  const nAgents = Object.values(agents).reduce((a, b) => a + b, 0);
+  return (
+    <div>
+      <div className="section-title">Resoconto</div>
+      <ul className="plain small">
+        <li>
+          {log.length} turni · {nAgents} subagenti · {commits} commit
+        </li>
+        {Object.entries(agents).map(([t, n]) => (
+          <li key={t} className="dim">
+            {agentLabel(t)} × {n}
+          </li>
+        ))}
+        {Object.entries(models).map(([m, c]) => (
+          <li key={m} className="dim">
+            {shortModel(m)} · {usd(c)}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -371,6 +407,7 @@ function Side({ conv, setConv, notify }: { conv: OvConv; setConv: (c: OvConv) =>
           ■ ferma
         </button>
       )}
+      {!!conv.log?.length && <Report conv={conv} />}
       {todos.length > 0 && (
         <>
           <div className="section-title">
