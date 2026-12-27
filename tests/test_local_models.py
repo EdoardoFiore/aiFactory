@@ -347,6 +347,16 @@ async def test_studio_fields_reach_the_server_and_the_probe_reads_its_models(loc
     body = [s for s in local.seen if s["path"] == "/v1/chat/completions"][-1]["body"]
     assert body["preserve_thinking"] is False and body["reasoning_effort"] == "low"
     assert body["enable_tools"] is False and "enabled_tools" not in body
+    sent = {}
+    import litellm
+    real = litellm.acompletion
+
+    async def spy(**kw):
+        sent.update(kw)
+        return await real(**kw)
+    monkeypatch.setattr(litellm, "acompletion", spy)
+    await L.LLM(ctx).call("summarizer", [{"role": "user", "content": "ciao"}], step_id="s")
+    assert sent["num_retries"] == 0  # a timed-out local server is still busy: no copy queued behind it
 
 
 async def _noop():

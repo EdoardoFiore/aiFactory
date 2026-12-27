@@ -326,7 +326,11 @@ class LLM:
             target, extra = litellm_target(model)
             ep = endpoint_of(model)
             timeout = max(900, max_tokens // 25)
+            retries = 2
             if ep:  # a local server: its own limits, fields and effort levels
+                # no blind retry: a server that timed out is usually still generating the abandoned
+                # request (it does not stop when the client leaves), and a copy would queue behind it
+                retries = 0
                 body = endpoint_body(ep, kwargs.pop("reasoning_effort", None))
                 if body and ep.get("kind") != "ollama":
                     kwargs["extra_body"] = body
@@ -338,7 +342,7 @@ class LLM:
                     async with _semaphore():
                         resp = await litellm.acompletion(
                             model=target, messages=sent, max_tokens=min(max_tokens, model_limits(model)["output"]),
-                            num_retries=2, timeout=timeout, **extra, **kwargs,
+                            num_retries=retries, timeout=timeout, **extra, **kwargs,
                         )
             except BudgetExceeded:
                 raise
