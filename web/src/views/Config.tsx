@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type Project, type RoleSettings, type Skill } from "../api";
+import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type ProbeResult, type Project, type RoleSettings, type Skill } from "../api";
 import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
@@ -586,9 +586,12 @@ export function KnowledgeView(props: { projects: Project[]; notify: Notify }) {
 /* ---------------------------------------------------------------- Models */
 
 const KIND_LABEL: Record<string, string> = {
-  openai: "compatibile OpenAI (Unsloth Studio, llama.cpp, vLLM, LM Studio)",
+  unsloth: "Unsloth Studio",
+  openai: "compatibile OpenAI (llama.cpp, vLLM, LM Studio)",
   ollama: "Ollama",
 };
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const jsonText = (v: unknown) => (v === undefined || v === null || (typeof v === "object" && !Object.keys(v as object).length) ? "" : typeof v === "string" ? v : JSON.stringify(v));
 
 /** A role's settings as the editor holds them: lists as comma-separated text. */
 interface RoleDraft {
@@ -956,8 +959,9 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
   const [items, setItems] = useState<LocalModel[]>([]);
   const [keys, setKeys] = useState<Record<number, string>>({});
   const [dirty, setDirty] = useState(false);
-  const [probe, setProbe] = useState<Record<number, { ok: boolean; message: string; models: string[] }>>({});
+  const [probe, setProbe] = useState<Record<number, ProbeResult>>({});
   const [testing, setTesting] = useState<number | null>(null);
+  const [loading, setLoading] = useState<number | null>(null);
 
   const load = (j: LocalModels) => {
     setInfo(j);
@@ -1075,7 +1079,58 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
               {num(i, "output", "Output massimo (token)", "al massimo metà del contesto")}
               {num(i, "concurrency", "Chiamate in parallelo", "una GPU ne serve una o due alla volta; le altre aspettano in coda")}
               {num(i, "timeout_s", "Timeout per chiamata (s)", "un modello locale lento può impiegare minuti per una risposta lunga")}
+              <label className="field" title="quando il ruolo non ne chiede uno; adattato ai livelli che il modello supporta">
+                <span>Effort predefinito</span>
+                <select value={it.effort_default || ""} onChange={(e) => set(i, { effort_default: e.target.value })}>
+                  <option value="">quello del modello</option>
+                  {(it.effort_levels?.length ? it.effort_levels : EFFORTS).map((x) => (
+                    <option key={x} value={x}>
+                      {x}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {it.kind !== "ollama" && (
+                <label className="field field--check" title="manda reasoning_effort (del ruolo o predefinito) al server">
+                  <input type="checkbox" checked={it.send_effort ?? it.kind === "unsloth"} onChange={(e) => set(i, { send_effort: e.target.checked })} />
+                  <span>Inoltra l'effort al server{it.effort_levels?.length ? ` (livelli: ${it.effort_levels.join(", ")})` : ""}</span>
+                </label>
+              )}
             </div>
+            {it.kind !== "ollama" && (
+              <label className="field localsrv__wide" title="campi JSON aggiunti a ogni richiesta; non quelli che attivano strumenti sul server">
+                <span>Parametri per ogni richiesta (JSON)</span>
+                <input
+                  value={jsonText(it.extra_body)}
+                  placeholder={it.kind === "unsloth" ? '{"preserve_thinking": false}' : '{"temperature": 0.6}'}
+                  onChange={(e) => set(i, { extra_body: e.target.value })}
+                  spellCheck={false}
+                />
+              </label>
+            )}
+            {it.kind === "unsloth" && (
+              <>
+                <label className="field localsrv__wide" title="campi di POST /api/inference/load: il modello è quello predefinito">
+                  <span>Parametri di caricamento del modello (JSON)</span>
+                  <input
+                    value={jsonText(it.load)}
+                    placeholder='{"max_seq_length": 32768, "cache_ram": 1024, "ctx_checkpoints": 4, "reasoning_budget": 4096}'
+                    onChange={(e) => set(i, { load: e.target.value })}
+                    spellCheck={false}
+                  />
+                </label>
+                <div className="localsrv__checks">
+                  <label className="field field--check" title="se il modello non è caricato, un run lo carica con questi parametri prima di partire (serve una API key con accesso completo)">
+                    <input type="checkbox" checked={!!it.auto_load} onChange={(e) => set(i, { auto_load: e.target.checked })} />
+                    <span>Carica il modello prima di un run, se non è caricato</span>
+                  </label>
+                  <label className="field field--check" title="il ruolo web_helper usa la ricerca web di Studio (solo web_search, nessun altro strumento) nei progetti con accesso web aperto">
+                    <input type="checkbox" checked={!!it.web_search} onChange={(e) => set(i, { web_search: e.target.checked })} />
+                    <span>Ricerca web del server per il ruolo web_helper</span>
+                  </label>
+                </div>
+              </>
+            )}
             <div className="localsrv__actions">
               <button
                 className="btn btn--small"
@@ -1090,7 +1145,17 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
                     // the stored key is found by the saved name; a key typed here is tried before saving it
                     const r = await api.testLocalModel({ ...it, name: it.was || it.name, api_key: keys[i]?.trim() || undefined });
                     setProbe((p) => ({ ...p, [i]: r }));
-                    if (r.ok && !it.model && r.models[0]) set(i, { model: r.models[0] });
+                    if (r.ok) {
+                      // the default model (or the loaded one): its context and effort levels, as the server reports them
+                      const loadedName = Object.entries(r.details || {}).find(([, d]) => d.loaded)?.[0];
+                      const model = it.model || loadedName || r.models[0] || "";
+                      const d = r.details?.[model];
+                      const patch: Partial<LocalModel> = {};
+                      if (model !== it.model) patch.model = model;
+                      if (d?.context && d.context !== it.context) patch.context = d.context;
+                      if (d?.effort_levels?.length && d.effort_levels.join() !== (it.effort_levels || []).join()) patch.effort_levels = d.effort_levels;
+                      if (Object.keys(patch).length) set(i, patch);
+                    }
                   } catch (e) {
                     setProbe((p) => ({ ...p, [i]: { ok: false, message: `prova non riuscita: ${String(e)}`, models: [] } }));
                   } finally {
@@ -1100,6 +1165,26 @@ function LocalModelsPane(props: { notify: Notify; onSaved: () => void }) {
               >
                 {testing === i ? "Prova in corso…" : "Prova"}
               </button>
+              {it.kind === "unsloth" && it.was && it.model && (
+                <button
+                  className="btn btn--small"
+                  disabled={loading !== null || dirty}
+                  title={dirty ? "salva prima le modifiche" : "carica il modello predefinito con i parametri di caricamento (serve una API key con accesso completo)"}
+                  onClick={async () => {
+                    setLoading(i);
+                    try {
+                      const r = await api.loadLocalModel(it.was || it.name);
+                      setProbe((p) => ({ ...p, [i]: { ok: r.ok, message: r.message, models: p[i]?.models || [] } }));
+                    } catch (e) {
+                      props.notify(String(e), "bad");
+                    } finally {
+                      setLoading(null);
+                    }
+                  }}
+                >
+                  {loading === i ? "Caricamento…" : "Carica modello"}
+                </button>
+              )}
               {st?.set && (
                 <button
                   className="btn btn--small"

@@ -114,7 +114,9 @@ RUN_TEMPLATE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Contex
 RUN_PROFILE: contextvars.ContextVar[str | None] = contextvars.ContextVar("model_profile", default=None)
 # LiteLLM provider prefix per endpoint kind: any OpenAI-compatible server (Unsloth Studio, llama.cpp
 # llama-server, vLLM, LM Studio) or Ollama's own API
-ENDPOINT_KINDS = {"openai": "openai", "ollama": "ollama_chat"}
+# Unsloth Studio is OpenAI-compatible plus its own extras: which model is loaded, loading one, server-side web search.
+ENDPOINT_KINDS = {"openai": "openai", "unsloth": "openai", "ollama": "ollama_chat"}
+EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 LOCAL_KEY = "LOCAL_LLM_API_KEY"  # environment only: the key of a local server that has none of its own
 LOCAL_KEY_PREFIX = "LOCAL_LLM_KEY_"
 RESERVED_ENDPOINTS = {"anthropic", "openai", "gemini", "google", "vertex_ai", "deepseek", "openrouter",
@@ -165,6 +167,33 @@ def litellm_target(model: str) -> tuple[str, dict[str, Any]]:
     else:  # OpenAI clients need a key even when the server ignores it
         kw["api_key"] = key or "local"
     return f"{ENDPOINT_KINDS.get(kind, 'openai')}/{name}", kw
+
+
+def nearest_effort(want: str, levels: list[str] | None) -> str:
+    """The effort level a model supports closest to `want` (the lower one on a tie: faster)."""
+    if not levels or want in levels or want not in EFFORT_ORDER:
+        return want
+    known = [lv for lv in levels if lv in EFFORT_ORDER]
+    if not known:
+        return want
+    w = EFFORT_ORDER.index(want)
+    return min(known, key=lambda lv: (abs(EFFORT_ORDER.index(lv) - w), EFFORT_ORDER.index(lv)))
+
+
+def endpoint_body(ep: dict[str, Any], effort: str | None = None, web: bool = False) -> dict[str, Any]:
+    """Extra request fields for a local server: its own `extra_body`, the reasoning effort (the role's, else the
+    server's default, mapped to the levels its model supports) and, for Unsloth Studio, its server-side tools
+    off. They run code on the server's machine, outside the sandbox: only a web_helper call (`web`) turns on
+    web search, and nothing else."""
+    body = dict(ep.get("extra_body") or {})
+    level = effort or ep.get("effort_default") or ""
+    if level and ep.get("send_effort", ep.get("kind") == "unsloth"):
+        body["reasoning_effort"] = nearest_effort(level, ep.get("effort_levels"))
+    if ep.get("kind") == "unsloth":
+        body.update({"enable_tools": False, "mcp_enabled": False})
+        if web:
+            body.update({"enable_tools": True, "enabled_tools": ["web_search"]})
+    return body
 
 
 def templates() -> dict[str, dict[str, Any]]:

@@ -23,6 +23,7 @@ def local(monkeypatch):
     """A fake OpenAI-compatible server (what Unsloth Studio, llama-server or vLLM expose), an endpoint for it
     with its key, and a template that runs every role there."""
     seen: list[dict] = []
+    state = {"loaded": True}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -40,8 +41,11 @@ def local(monkeypatch):
             seen.append({"path": self.path, "auth": self.headers.get("Authorization")})
             if self.headers.get("Authorization") == "Bearer wrong":
                 self._send({"error": "Not authenticated"}, 401)
-            elif self.path == "/v1/models":
-                self._send({"object": "list", "data": [{"id": "qwen3-14b"}, {"id": "gemma-3-12b"}]})
+            elif self.path == "/v1/models":  # what Unsloth Studio adds: loaded, context, effort levels
+                self._send({"object": "list", "data": [
+                    {"id": "qwen3-14b", "loaded": state["loaded"], "context_length": 32768,
+                     "capabilities": {"reasoning_effort_levels": ["low", "high", "xhigh"]}},
+                    {"id": "gemma-3-12b", "loaded": False}]})
             elif self.path == "/api/tags":
                 self._send({"models": [{"name": "qwen3:14b"}]})
             else:
@@ -50,6 +54,11 @@ def local(monkeypatch):
         def do_POST(self):
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": req})
+            if self.path == "/api/inference/load":
+                if self.headers.get("Authorization") == "Bearer sk-inference-only":
+                    return self._send({"detail": "This API key is inference only"}, 403)
+                state["loaded"] = True
+                return self._send({"status": "loaded"})
             msg = {"role": "assistant", "content": "ciao dal modello locale"}
             if req.get("tools"):
                 msg = {"role": "assistant", "content": None, "tool_calls": [{
@@ -66,7 +75,7 @@ def local(monkeypatch):
                            "context": 65536, "output": 8192}])
     AS.set_secret(KEY, "sk-local-test")  # as the panel stores it (secrets.json → environment)
     tid = AS.save_template(None, {"label": "Tutto locale", "default": "local"})
-    yield SimpleNamespace(url=url, seen=seen, tid=tid)
+    yield SimpleNamespace(url=url, seen=seen, tid=tid, state=state)
     srv.shutdown()
     AS.save_local_models([])  # drops the server's key too
     for t in list(AS.load_prefs().get("model_templates") or {}):
@@ -291,3 +300,97 @@ def test_the_shared_key_of_an_older_panel_moves_to_each_server():
     assert C.endpoint_key("gpu") == "sk-shared-123456"
     assert C.LOCAL_KEY not in json.loads(path.read_text())
     AS.save_local_models([])
+
+
+def test_server_fields_are_checked_and_tools_on_the_server_stay_off():
+    base = {"name": "studio", "kind": "unsloth", "base_url": "http://x:8888/v1", "model": "qwen"}
+    for bad in ({"extra_body": {"enable_tools": True}}, {"extra_body": {"bypass_permissions": True}},
+                {"extra_body": {"enabled_tools": ["terminal"]}}, {"extra_body": {"model": "x"}},
+                {"extra_body": "{not json"}, {"extra_body": [1]}, {"load": {"trust_remote_code": True}},
+                {"load": {"hf_token": "x"}}, {"effort_default": "huge"}):
+        with pytest.raises(ValueError):
+            AS.save_local_models([{**base, **bad}])
+    out = AS.save_local_models([{**base, "extra_body": '{"preserve_thinking": false}', "effort_default": "low",
+                                 "effort_levels": ["low", "high", "bogus"], "web_search": True,
+                                 "load": {"cache_ram": 1024, "ctx_checkpoints": 4, "reasoning_budget": 4096}}])[0]
+    assert out["extra_body"] == {"preserve_thinking": False} and out["effort_levels"] == ["low", "high"]
+    assert out["send_effort"] and out["web_search"] and out["load"]["cache_ram"] == 1024
+    ep = C.endpoints()["studio"]
+    assert C.endpoint_body(ep) == {"preserve_thinking": False, "reasoning_effort": "low", "enable_tools": False,
+                                   "mcp_enabled": False}
+    assert C.endpoint_body(ep, "medium")["reasoning_effort"] == "low"  # nearest supported, the lower on a tie
+    assert C.endpoint_body(ep, "max")["reasoning_effort"] == "high"
+    web = C.endpoint_body(ep, web=True)
+    assert web["enable_tools"] is True and web["enabled_tools"] == ["web_search"]
+    plain = AS.save_local_models([{"name": "llama", "base_url": "http://x:1/v1", "effort_default": "low"}])[0]
+    assert not plain["send_effort"] and "web_search" not in plain  # an OpenAI-compatible server: no effort field
+    assert C.endpoint_body(C.endpoints()["llama"], "high") == {}
+    AS.save_local_models([])
+
+
+async def test_studio_fields_reach_the_server_and_the_probe_reads_its_models(local, monkeypatch):
+    monkeypatch.setattr(L, "mock_enabled", lambda: False)
+    AS.save_local_models([{"name": "local", "kind": "unsloth", "base_url": local.url, "model": "qwen3-14b",
+                           "context": 32768, "output": 8192, "extra_body": {"preserve_thinking": False},
+                           "effort_default": "low", "effort_levels": ["low", "high", "xhigh"]}])
+    AS.set_secret(KEY, "sk-local-test")
+    r = await AS.probe_endpoint({"name": "local", "kind": "unsloth", "base_url": local.url})
+    assert r["details"]["qwen3-14b"] == {"loaded": True, "context": 32768, "effort_levels": ["low", "high", "xhigh"]}
+    assert "caricato: qwen3-14b" in r["message"]
+    AS.set_model_profile(local.tid)
+    ctx = SimpleNamespace(
+        run_id="r", project_id=None, limits={},
+        budget=SimpleNamespace(gate=lambda est: _noop(), record=lambda c: None, spent=0.0),
+        db=SimpleNamespace(add_usage=lambda *a: None, add_run_usage=lambda *a: None, add_step_usage=lambda *a: None),
+        bus=SimpleNamespace(publish=lambda *a, **k: None))
+    await L.LLM(ctx).call("summarizer", [{"role": "user", "content": "ciao"}], step_id="s")
+    body = [s for s in local.seen if s["path"] == "/v1/chat/completions"][-1]["body"]
+    assert body["preserve_thinking"] is False and body["reasoning_effort"] == "low"
+    assert body["enable_tools"] is False and "enabled_tools" not in body
+
+
+async def _noop():
+    return None
+
+
+async def test_a_run_checks_that_the_model_is_loaded_and_loads_it_when_allowed(local):
+    from factory import localsrv
+    logs: list[str] = []
+    srv = {"name": "local", "kind": "unsloth", "base_url": local.url, "model": "qwen3-14b",
+           "load": {"cache_ram": 1024, "ctx_checkpoints": 4}}
+    AS.save_local_models([srv])
+    AS.set_secret(KEY, "sk-local-test")
+    assert localsrv.servers_in(local.tid) == {"local": {"qwen3-14b"}}
+    await localsrv.ensure_loaded(local.tid, logs.append)  # loaded: nothing to do
+    local.state["loaded"] = False
+    with pytest.raises(RuntimeError, match="non è caricato"):
+        await localsrv.ensure_loaded(local.tid, logs.append)
+    AS.save_local_models([{**srv, "auto_load": True}])
+    AS.set_secret(KEY, "sk-inference-only")
+    with pytest.raises(RuntimeError, match="solo per l'inferenza"):
+        await localsrv.ensure_loaded(local.tid, logs.append)
+    AS.set_secret(KEY, "sk-local-test")
+    await localsrv.ensure_loaded(local.tid, logs.append)
+    load = [s for s in local.seen if s["path"] == "/api/inference/load"][-1]["body"]
+    assert load == {"cache_ram": 1024, "ctx_checkpoints": 4, "model_path": "qwen3-14b"}
+    assert local.state["loaded"] and any("caricato" in m for m in logs)
+
+
+async def test_web_questions_go_to_the_studio_web_search_only_with_open_web_access(local, monkeypatch):
+    from factory import webserver as W
+    monkeypatch.setattr(C, "mock_enabled", lambda: False)
+    AS.save_local_models([{"name": "local", "kind": "unsloth", "base_url": local.url, "model": "qwen3-14b",
+                           "web_search": True}])
+    AS.set_model_profile(local.tid)
+    ctx = SimpleNamespace(
+        run_id="r", project_id=None, limits={}, web_used={},
+        project={"settings": {"web_access": "docs"}},
+        budget=SimpleNamespace(spent=0.0),
+        db=SimpleNamespace(add_usage=lambda *a: None, add_run_usage=lambda *a: None, add_step_usage=lambda *a: None),
+        bus=SimpleNamespace(publish=lambda *a, **k: None))
+    assert "open" in await W.ask(ctx, "ultima versione di httpx?")
+    ctx.project = {"settings": {"web_access": "open"}}
+    out = await W.ask(ctx, "ultima versione di httpx?")
+    assert out.startswith("[web content") and "ciao dal modello locale" in out
+    body = [s for s in local.seen if s["path"] == "/v1/chat/completions"][-1]["body"]
+    assert body["enable_tools"] is True and body["enabled_tools"] == ["web_search"] and body["mcp_enabled"] is False

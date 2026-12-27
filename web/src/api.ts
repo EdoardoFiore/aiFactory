@@ -369,6 +369,20 @@ export interface LocalModel {
   concurrency: number;
   timeout_s: number;
   was?: string; // the name before an edit: the server's API key follows it
+  extra_body?: Json | string; // extra request fields (JSON)
+  effort_default?: string;
+  effort_levels?: string[];
+  send_effort?: boolean;
+  web_search?: boolean; // Unsloth Studio: its web search for the web_helper role
+  load?: Json | string; // Unsloth Studio: load settings (JSON)
+  auto_load?: boolean;
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  message: string;
+  models: string[];
+  details?: Record<string, { loaded: boolean | null; context: number | null; effort_levels: string[] }>;
 }
 
 export interface LocalModels {
@@ -752,7 +766,8 @@ export const api = {
   localModels: () => req<LocalModels>("GET", "/api/models/local"),
   saveLocalModels: (items: LocalModel[]) => req<LocalModels>("PUT", "/api/models/local", { items }),
   testLocalModel: (e: Partial<LocalModel> & { api_key?: string }) =>
-    req<{ ok: boolean; message: string; models: string[] }>("POST", "/api/models/local/test", e),
+    req<ProbeResult>("POST", "/api/models/local/test", e),
+  loadLocalModel: (name: string) => req<{ ok: boolean; message: string }>("POST", `/api/models/local/${name}/load`),
   templates: () => req<ModelTemplates>("GET", "/api/models/templates"),
   createTemplate: (label: string, copy_from?: string) =>
     req<ModelTemplates>("POST", "/api/models/templates", { label, copy_from }),

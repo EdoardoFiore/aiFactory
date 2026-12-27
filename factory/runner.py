@@ -255,7 +255,13 @@ class Runner:
     async def _preflight(self, ctx: RunContext, pipeline: dict) -> None:
         """Before any model call: the sandbox images of a pipeline that runs commands are prepared (cached,
         so usually instant). A failure stops the run here, at no cost, rather than after an agent has worked."""
-        from . import sandbox
+        from . import localsrv, sandbox
+        if not (ctx.limits.get("mock") or mock_enabled()):
+            try:  # a local model server answers only for the model it has loaded
+                await localsrv.ensure_loaded(ctx.limits.get("model_template") or ctx.limits.get("model_profile"),
+                                             lambda m: self.bus.publish(ctx.run_id, "log", None, message=m[:300]))
+            except RuntimeError as e:
+                raise EnvUnavailable(str(e))
         if not ctx.ws or not pipeline_uses(pipeline).get("sandbox"):
             return
         st = (ctx.project or {}).get("settings", {})

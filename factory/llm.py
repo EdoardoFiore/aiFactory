@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import mock
 from .budget import BudgetExceeded
-from .config import (endpoint_of, limits_config, litellm_target, mock_enabled, model_limits, models_config, price_for,
-                     role_config)
+from .config import (endpoint_body, endpoint_of, limits_config, litellm_target, mock_enabled, model_limits,
+                     models_config, price_for, role_config)
 
 if TYPE_CHECKING:
     from .pipeline import RunContext
@@ -326,8 +326,10 @@ class LLM:
             target, extra = litellm_target(model)
             ep = endpoint_of(model)
             timeout = max(900, max_tokens // 25)
-            if ep:  # a local server: its own limits; provider-specific params do not apply
-                kwargs.pop("reasoning_effort", None)
+            if ep:  # a local server: its own limits, fields and effort levels
+                body = endpoint_body(ep, kwargs.pop("reasoning_effort", None))
+                if body and ep.get("kind") != "ollama":
+                    kwargs["extra_body"] = body
                 timeout = int(ep["timeout_s"])
             try:
                 # the local server's queue first: waiting for a GPU must not hold a slot cloud calls need

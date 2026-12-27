@@ -18,7 +18,8 @@ from typing import Any
 
 import httpx
 
-from .config import (DATA_DIR, ENDPOINT_DEFAULTS, ENDPOINT_KINDS, ENDPOINT_NAME, LOCAL_KEY, LOCAL_KEY_PREFIX, PROD,
+from .config import (DATA_DIR, EFFORT_ORDER, ENDPOINT_DEFAULTS, ENDPOINT_KINDS, ENDPOINT_NAME, LOCAL_KEY,
+                     LOCAL_KEY_PREFIX, PROD,
                      RESERVED_ENDPOINTS, endpoint_key, endpoint_key_name, save_text_atomic)
 
 KEYS: list[dict[str, Any]] = [
@@ -272,7 +273,47 @@ def _endpoint(e: Any) -> dict[str, Any]:
             raise ValueError(f"{name}: {k} deve essere un numero")
         out[k] = max(lo, min(hi, v))
     out["output"] = min(out["output"], out["context"] // 2)
+    out["extra_body"] = _json_obj(e.get("extra_body"), f"{name}: parametri per richiesta", BODY_RX, BODY_KEYS)
+    effort = str(e.get("effort_default") or "").strip()
+    if effort and effort not in EFFORT_ORDER:
+        raise ValueError(f"{name}: effort predefinito {effort} non valido ({', '.join(EFFORT_ORDER)})")
+    out["effort_default"] = effort
+    out["effort_levels"] = [lv for lv in e.get("effort_levels") or [] if lv in EFFORT_ORDER]
+    out["send_effort"] = bool(e.get("send_effort", kind == "unsloth"))
+    if kind == "unsloth":
+        out["web_search"] = bool(e.get("web_search"))
+        out["load"] = _json_obj(e.get("load"), f"{name}: parametri di caricamento", LOAD_RX, {"model_path"})
+        out["auto_load"] = bool(e.get("auto_load"))
     return out
+
+
+# Request fields a server's `extra_body` may not set: what the factory sends itself, and anything that turns on
+# tools the server runs on its own machine (outside the sandbox) or reaches other providers.
+BODY_KEYS = {"model", "messages", "tools", "tool_choice", "stream", "max_tokens", "max_completion_tokens",
+             "reasoning_effort", "functions", "function_call", "n"}
+BODY_RX = re.compile(r"tool|mcp|sandbox|permission|provider|session|thread|research|image|attachment|rag|"
+                     r"api_key|header|external|bypass|code_exec|container|computer|browser", re.I)
+# Load fields the factory never sends: custom code, tokens, file-system grants
+LOAD_RX = re.compile(r"remote_code|token|lease|path|bypass", re.I)
+
+
+def _json_obj(v: Any, where: str, banned_rx: re.Pattern, banned: set[str]) -> dict[str, Any]:
+    if v in (None, "", {}):
+        return {}
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError as err:
+            raise ValueError(f"{where}: JSON non valido ({err})")
+    if not isinstance(v, dict):
+        raise ValueError(f"{where}: serve un oggetto JSON, es. {{\"campo\": valore}}")
+    if len(json.dumps(v)) > 4000:
+        raise ValueError(f"{where}: troppo lungo")
+    bad = sorted(k for k in v if k in banned or banned_rx.search(k))
+    if bad:
+        raise ValueError(f"{where}: campi non ammessi {', '.join(bad)} (li gestisce la factory, o attivano "
+                         "strumenti eseguiti sul server fuori dalla sandbox)")
+    return v
 
 
 def save_local_models(items: list[Any]) -> list[dict[str, Any]]:
@@ -450,11 +491,25 @@ async def probe_endpoint(e: dict[str, Any]) -> dict[str, Any]:
     try:
         j = r.json()
         rows = j.get("models") if ep["kind"] == "ollama" else j.get("data")
-        names = [str(m.get("name") or m.get("model") or m.get("id")) for m in rows or [] if isinstance(m, dict)]
+        rows = [m for m in rows or [] if isinstance(m, dict)]
+        names = [str(m.get("name") or m.get("model") or m.get("id")) for m in rows]
     except (ValueError, AttributeError):
         return {"ok": False, "message": "risposta non JSON: è l'indirizzo dell'API?", "models": []}
+    # what some servers say about each model (Unsloth Studio, vLLM): loaded or not, context, effort levels
+    details: dict[str, dict[str, Any]] = {}
+    for n, m in zip(names, rows):
+        caps = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
+        d = {"loaded": m.get("loaded") if isinstance(m.get("loaded"), bool) else None,
+             "context": int(m["context_length"]) if str(m.get("context_length") or "").isdigit() else None,
+             "effort_levels": [lv for lv in caps.get("reasoning_effort_levels") or [] if lv in EFFORT_ORDER]}
+        if any(v for v in d.values()):
+            details[n] = d
     names = [n for n in names if n and n != "None"][:100]
-    return {"ok": True, "message": f"raggiungibile · {len(names)} modelli", "models": names}
+    loaded = [n for n in names if (details.get(n) or {}).get("loaded")]
+    msg = f"raggiungibile · {len(names)} modelli" + (f" · caricato: {', '.join(loaded)}" if loaded else
+                                                    " · nessun modello caricato" if details and ep["kind"] == "unsloth"
+                                                    else "")
+    return {"ok": True, "message": msg, "models": names, "details": details}
 
 
 def add_chat(chat_id: int, title: str) -> None:

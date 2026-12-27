@@ -1062,6 +1062,18 @@ async def test_local_model(body: dict[str, Any]) -> dict:
     return await AS.probe_endpoint(body)
 
 
+@app.post("/api/models/local/{name}/load")
+async def load_local_model(name: str) -> dict:
+    """Load the server's default model now (Unsloth Studio), with its saved load settings."""
+    from . import localsrv
+    ep = C.endpoints().get(name)
+    if not ep:
+        raise HTTPException(404, "server locale sconosciuto")
+    if ep.get("kind") != "unsloth" or not ep.get("model"):
+        raise HTTPException(400, "il caricamento c'è solo per Unsloth Studio con un modello predefinito")
+    return await localsrv.load(name, ep["model"])
+
+
 def _settings_view(rc: dict) -> dict:
     """A role's settings as the template editor shows them."""
     light = rc.get("light")

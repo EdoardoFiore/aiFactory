@@ -729,6 +729,9 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .stack-panes > .pane .pane__body { overflow: visible; }
 .localsrv { border: 1px solid var(--rule); padding: 0.6rem 1ch; margin: 0 0 0.8rem; }
 .localsrv__grid { display: grid; gap: 0.6rem 1.5ch; grid-template-columns: repeat(auto-fill, minmax(26ch, 1fr)); }
+.localsrv__wide { margin-top: 0.6rem; }
+.localsrv__wide input { font-family: inherit; }
+.localsrv__checks { display: flex; gap: 3ch; flex-wrap: wrap; margin-top: 0.6rem; }
 .localsrv__actions { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
 .tpl-tabs { padding: 0; margin: 0.4rem 0 0.8rem; }
 .tpl-new, .tpl-bulk { display: flex; gap: 1.5ch; align-items: end; flex-wrap: wrap; margin: 0.6rem 0; }
