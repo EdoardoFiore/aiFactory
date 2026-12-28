@@ -220,7 +220,7 @@ change project settings. Rejecting with a note sends the note back to it. After 
 it sees the result and continues with the next step.
 
 - Model: role `assistant` in `config/models.yaml`, Claude Sonnet 5.6 at low reasoning effort, with
-  Haiku and Gemini as fallbacks. Its calls are recorded like any LLM call and count towards the
+  Haiku and DeepSeek Flash as fallbacks. Its calls are recorded like any LLM call and count towards the
   daily and monthly caps; each turn is capped by `assistant.max_usd_per_turn` in `limits.yaml`
   (default $0.50), all conversations together by `assistant.max_usd_per_day` (default $3).
 - It verifies before it reports: recent activity (running steps, pending decisions and questions,
@@ -445,6 +445,10 @@ models bind their thinking to the conversation before it: tool loops send the th
 unchanged and never edit earlier messages (a long agent conversation restarts with its progress
 condensed instead of shortening old tool outputs).
 
+Fallbacks and the checking roles that ran on Gemini (`reviewer_bugs`, `fact_checker`) use **DeepSeek Flash**
+since 2026-12-28: in the usage of 24–28 December, 12 Gemini fallback calls cost more ($2.64) than 199 DeepSeek
+calls ($2.06). Gemini stays available for templates.
+
 Where the tokens are, cheaper models (measured on real onboarding runs, December 2026):
 - `synthesizer` (PROJECT.md, briefs, research syntheses: half of the spend) runs on **DeepSeek V4 Pro**,
   a third of Sonnet's price and half that off-peak, with Sonnet as fallback. DeepSeek caches repeated
@@ -452,7 +456,7 @@ Where the tokens are, cheaper models (measured on real onboarding runs, December
   (Anthropic's 5-minute cache had expired by then).
 - `cross_checker` runs on **Haiku 5.5**, another model family than the synthesis. With 7 errors planted in
   a real PROJECT.md it found all 7 in three runs at under a cent each; Gemini 3.1 Pro found 3, Gemini 3.8
-  Flash 6 (its fallback). It also reads the owner's setup, installation, configuration, deployment and
+  Flash 6. Its fallback is DeepSeek Flash. It also reads the owner's setup, installation, configuration, deployment and
   operations docs in full, like architecture docs.
 - The onboarding threat model has its own role, `threat_modeler` (Sonnet, medium effort).
 - **Opus where it pays.** A role can name a cheaper `light` model that steps use when their `light_if`

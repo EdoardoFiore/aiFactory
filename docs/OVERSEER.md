@@ -37,7 +37,7 @@ budgeted, resumable.
   | `research`, `security-audit`, `onboarding` | the larger pipelines, also callable as tasks | their roles |
 
   Models (Produzione): the elephant and the security reviewer on Sonnet; goldfish that write, read or look on Haiku; the strong checks
-  (plan critic, second reviewer, verifier) on another provider (DeepSeek, then Gemini).
+  (plan critic, second reviewer, verifier) on another provider (DeepSeek V4 Pro, then DeepSeek Flash, then Sonnet).
 
   Checks in proportion: a small plan (at most two slices, a short text: a fix, a package) goes to the critic's
   cheaper `light` model; a small diff that touches no security-relevant code gets one reviewer (the verifier of

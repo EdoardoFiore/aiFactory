@@ -33,7 +33,7 @@ roles:
     fallback: [anthropic/claude-opus-5-6]
   plan_critic:          # finds gaps in a plan; Gemini 3.1 Pro gave wrong framework facts (Next.js paths)
     model: anthropic/claude-sonnet-5-6
-    fallback: [deepseek/deepseek-v4-pro, gemini/gemini-3.1-pro-preview]
+    fallback: [deepseek/deepseek-v4-pro, deepseek/deepseek-flash]
     params: {reasoning_effort: medium}
   plan_reviser:         # applies or rejects the critique's points: the plan itself is already written
     model: anthropic/claude-sonnet-5-6
@@ -62,7 +62,7 @@ roles:
     fallback: [anthropic/claude-opus-5-6]
     params: {reasoning_effort: medium}
   reviewer_bugs:
-    model: gemini/gemini-3.1-pro-preview
+    model: deepseek/deepseek-flash
     fallback: [deepseek/deepseek-v4-pro, anthropic/claude-sonnet-5-6]
   reviewer_tests:
     model: anthropic/claude-sonnet-5-6
@@ -98,7 +98,7 @@ roles:
     # found 7/7 in three runs ($0.009 each), Sonnet 5.6 7/7 ($0.18), Gemini 3.8 Flash 6/7 ($0.09 at 2027
     # prices), Gemini 3.1 Pro 3/7 ($0.13).
     model: anthropic/claude-haiku-5-5
-    fallback: [gemini/gemini-3.8-flash, gemini/gemini-3.1-pro-preview]
+    fallback: [deepseek/deepseek-flash]
   researcher:
     model: anthropic/claude-sonnet-5-6
   interviewer:          # ask steps: finds what is unclear and asks the human, round by round
@@ -137,15 +137,15 @@ roles:
     max_tokens: 2000
   assistant:            # setup assistant in the panel: tool use, short turns
     model: anthropic/claude-sonnet-5-6
-    fallback: [anthropic/claude-haiku-5-5, gemini/gemini-3.1-pro-preview]
+    fallback: [anthropic/claude-haiku-5-5, deepseek/deepseek-flash]
     params: {reasoning_effort: low}
     max_tokens: 4000
   integration_prober:   # calls third-party APIs and reasons about the responses
     model: anthropic/claude-sonnet-5-6
-    fallback: [gemini/gemini-3.1-pro-preview, gemini/gemini-3.8-flash]
+    fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: medium}
   fact_checker:
-    model: gemini/gemini-3.1-pro-preview
+    model: deepseek/deepseek-flash
     fallback: [anthropic/claude-opus-5-6]
   # Cloudflare security-audit skill roles. The skill recommends the strongest model the budget
   # allows at effort high; Sonnet keeps a full audit affordable, switch to Opus for high stakes.
@@ -155,7 +155,7 @@ roles:
     max_tokens: 32000
   sec_checker:
     model: anthropic/claude-opus-5-6
-    fallback: [gemini/gemini-3.1-pro-preview]
+    fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: high}
   sec_cross_unit:
     model: anthropic/claude-opus-5-6
@@ -167,12 +167,12 @@ roles:
   # another provider (plan_approver, cross_reviewer, outcome_verifier). Sonnet only as the last fallback of those.
   needs_analyst:        # domain needs, laws and integrations with sources (task needs)
     model: anthropic/claude-haiku-5-5
-    fallback: [gemini/gemini-3.8-flash]
+    fallback: [deepseek/deepseek-flash]
     params: {reasoning_effort: medium}
   plan_approver:        # approves or rejects the overseer's plan (task plan-check)
     model: deepseek/deepseek-v4-pro
     light: deepseek/deepseek-flash      # small plans (at most 2 slices, a short text)
-    fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
+    fallback: [deepseek/deepseek-flash, anthropic/claude-sonnet-5-6]
   goldfish_builder:     # implements one slice in its own worktree and dev box (task build): Claude Code, Anthropic only
     model: anthropic/claude-haiku-5-5
   goldfish_reviewer:    # fresh-eyes review on Claude (task review); cross_reviewer is the strong second
@@ -184,14 +184,14 @@ roles:
     params: {reasoning_effort: high}
   cross_reviewer:       # the second reviewer, another provider (tasks review and security)
     model: deepseek/deepseek-v4-pro
-    fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
+    fallback: [deepseek/deepseek-flash, anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: medium}   # unbounded thinking cut replies at 32k tokens (~20 min a review)
   design_reviewer:      # looks at the demo's screenshots with fresh eyes (task design-review): vision, Claude Code
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: medium}
   outcome_verifier:     # checks the delivery's claims against the evidence (task verify)
     model: deepseek/deepseek-v4-pro
-    fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
+    fallback: [deepseek/deepseek-flash, anthropic/claude-sonnet-5-6]
     params: {reasoning_effort: medium}   # unbounded thinking cut replies at 32k tokens (~20 min a review)
   # The overseer (docs/OVERSEER.md) runs on the Claude Agent SDK: Anthropic models only (a non-Anthropic
   # fallback is skipped). It is the agent the user talks to; the others are its subagents.
