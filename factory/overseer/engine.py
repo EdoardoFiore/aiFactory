@@ -380,13 +380,16 @@ class RealEngine:
         cfg_dir = store.cdir(cid) / "claude"
         cfg_dir.mkdir(parents=True, exist_ok=True)
         left = max(0.05, float(conv.get("turn_cap") or (float(conv.get("max_usd") or 10) - float(conv.get("spent") or 0))))
+        # a resumed session reports its cost since its start: the cap of this turn sits above what it already spent
+        before = prior(conv) if conv.get("sdk_session") else None
+        cap = left + (before[0] if before else 0.0)
         opts = ClaudeAgentOptions(
             system_prompt={"type": "preset", "preset": "claude_code", "append": system_text(conv, tb)},
             model=model, fallback_model=fallback, cwd=tb.workdir(), permission_mode="bypassPermissions",
             disallowed_tools=DISALLOWED,
             setting_sources=[], plugins=[{"type": "local", "path": str(p)} for p in plugin_dirs()],
             agents=agents, mcp_servers={"factory": server}, resume=conv.get("sdk_session") or None,
-            max_turns=600, max_budget_usd=round(left, 3), env=_env(cfg_dir, model), effort="high",
+            max_turns=600, max_budget_usd=round(cap, 3), env=_env(cfg_dir, model), effort="high",
             settings=json.dumps({"autoMemoryEnabled": False}),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])]},
             add_dirs=[str(store.cdir(cid) / "scratch")], stderr=lambda line: None)
@@ -412,7 +415,12 @@ class RealEngine:
         if result is None:
             raise RuntimeError("the agent ended without a result")
         u = getattr(result, "usage", None) or {}
-        return {"cost": float(getattr(result, "total_cost_usd", 0) or 0), "session_id": result.session_id,
+        turn_tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                     "cache_creation_input_tokens"))
+        raw_cost = float(getattr(result, "total_cost_usd", 0) or 0)
+        st = stats.finish(getattr(result, "model_usage", None))
+        cost, st["models"], raw = turn_cost(before, raw_cost, st["models"], turn_tokens)
+        return {"cost": cost, "sdk_cost": raw_cost, "sdk_models": raw, "session_id": result.session_id,
                 "subtype": getattr(result, "subtype", ""), "is_error": bool(getattr(result, "is_error", False)),
                 "turns": getattr(result, "num_turns", None), "model": model,
                 "tokens_in": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
@@ -422,7 +430,7 @@ class RealEngine:
                 "cache_write_1h": int((u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0),
                 "result": str(getattr(result, "result", "") or ""),
                 "duration_ms": int(getattr(result, "duration_ms", 0) or 0),
-                "stats": stats.finish(getattr(result, "model_usage", None))}
+                "stats": st}
 
     async def interrupt(self, cid: str) -> bool:
         """Ask the running turn to stop: the SDK then ends it with a result (and its cost)."""
@@ -500,6 +508,40 @@ class TurnStats:
                               "tokens_out": int(u.get("outputTokens") or 0)}
         return {"tools": self.tools, "agents": list(self.agents.values()), "models": self.models,
                 "skills": self.skills}
+
+
+def prior(conv: dict[str, Any]) -> tuple[float, dict[str, Any]] | None:
+    """The SDK totals after the last turn of this session: (cost, per-model usage). Older entries kept the totals
+    in cost and models (before turn_cost existed)."""
+    for e in reversed(conv.get("log") or []):
+        if e.get("sdk_cost") is not None:
+            return float(e["sdk_cost"]), e.get("sdk_models") or {}
+        if float(e.get("cost") or 0) > 0 and e.get("models"):
+            return float(e["cost"]), e["models"]
+    return None
+
+
+def turn_cost(before: tuple[float, dict[str, Any]] | None, raw: float, models: dict[str, Any],
+              turn_tokens: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
+    """This turn's cost and per-model usage from the SDK's figures. A resumed session's result counts from the
+    session's start (the CLI replays the transcript's usage) while its `usage` covers this turn only, so the per-model
+    tokens tell which: since the start they are the previous totals plus this turn. Returns (cost, models, raw models)."""
+    raw_models = {m: dict(u) for m, u in models.items()}
+    if not before:
+        return round(raw, 5), models, raw_models
+    prev_cost, prev_models = before
+    total = sum(int(u.get("tokens_in") or 0) for u in models.values())
+    prev = sum(int(u.get("tokens_in") or 0) for u in prev_models.values())
+    if not prev or abs(total - prev - turn_tokens) > abs(total - turn_tokens) or raw + 1e-6 < prev_cost:
+        return round(raw, 5), models, raw_models  # counted from zero: a new session
+    out = {}
+    for m, u in models.items():
+        p = prev_models.get(m) or {}
+        d = {k: round(float(u.get(k) or 0) - float(p.get(k) or 0), 5) if k == "cost"
+             else int(u.get(k) or 0) - int(p.get(k) or 0) for k in ("cost", "tokens_in", "tokens_out")}
+        if d["cost"] > 0 or d["tokens_in"] > 0:
+            out[m] = d
+    return round(max(0.0, raw - prev_cost), 5), out, raw_models
 
 
 def stale(result: Any) -> bool:

@@ -523,6 +523,7 @@ class Overseer:
         entry = {"n": int(conv.get("turns") or 0), "started": started, "ended": time.time(),
                  "request": text[:300], "auto": text.startswith("(messaggio automatico"),
                  "cost": round(float(res.get("cost") or 0), 5), "status": status,
+                 "sdk_cost": res.get("sdk_cost"), "sdk_models": res.get("sdk_models") or {},
                  "api_calls": int(res.get("turns") or 0),
                  "cache_read": int(res.get("cached_in") or 0), "cache_write": int(res.get("cache_write") or 0),
                  "cache_write_1h": int(res.get("cache_write_1h") or 0),

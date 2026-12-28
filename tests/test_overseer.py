@@ -267,3 +267,23 @@ def test_the_overseer_keeps_its_prompt_cache_across_long_waits(tmp_path, monkeyp
     real = C.limits_config
     monkeypatch.setattr(C, "limits_config", lambda: {**real(), "overseer": {"cache_ttl": "5m"}})
     assert "ENABLE_PROMPT_CACHING_1H" not in E._env(tmp_path) and E.wait_cap() == 90
+
+
+def test_a_resumed_session_costs_only_its_new_turn():
+    """The CLI reports a resumed session's cost since the session started: the turn costs the difference."""
+    from factory.overseer.engine import prior, turn_cost
+    conv = {"log": [{"cost": 1.794, "models": {"claude-haiku-5-5": {"cost": 1.794, "tokens_in": 17606398, "tokens_out": 247950}}},
+                    {"cost": 0.0, "models": {}}]}
+    before = prior(conv)
+    assert before[0] == 1.794
+    models = {"claude-haiku-5-5": {"cost": 1.794, "tokens_in": 17606398, "tokens_out": 247950},
+              "claude-sonnet-5-6": {"cost": 1.032, "tokens_in": 725493, "tokens_out": 1236}}
+    cost, per, raw = turn_cost(before, 2.826, models, 725493)
+    assert cost == 1.032 and list(per) == ["claude-sonnet-5-6"] and raw == models
+    # the next turn reads the totals the new entry kept
+    conv["log"].append({"cost": cost, "sdk_cost": 2.826, "sdk_models": raw, "models": per})
+    assert prior(conv) == (2.826, raw)
+    # a new session counts from zero: nothing is subtracted
+    fresh = {"claude-sonnet-5-6": {"cost": 0.4, "tokens_in": 300000, "tokens_out": 900}}
+    assert turn_cost(prior(conv), 0.4, fresh, 300000)[0] == 0.4
+    assert turn_cost(None, 0.4, fresh, 300000)[0] == 0.4
