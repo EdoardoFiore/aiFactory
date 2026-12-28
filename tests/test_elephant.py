@@ -466,3 +466,74 @@ def test_extra_checks_belong_to_the_branch_that_recorded_them(env, tmp_path):
     git("checkout", "-q", "main")
     git("checkout", "-q", "-b", "vm")
     assert not asyncio.run(K._is_ancestor(str(repo), on_docker))
+
+
+def test_a_small_plan_goes_to_the_critics_cheaper_model(env):
+    from factory.pipeline import _model_override, load_pipeline
+    svc, tb, cid, state = env
+    svc.settings(cid, autonomy="delegated")
+    state["tasks"] = FakeTasks({"plan-check": [_plan_check("approve"), _plan_check("approve")]})
+    asyncio.run(tb.plan_submit("pacchetto", "un Dockerfile", [{"id": 1, "title": "package"}]))
+    svc.update_conv(cid, lambda c: c["plan"].update(status="revise"))
+    asyncio.run(tb.plan_submit("app", "x" * 7000, [{"id": i} for i in range(4)]))
+    assert [s[1]["small"] for s in state["tasks"].started] == [True, False]
+    step = next(s for s in load_pipeline("plan-check")["steps"] if s["id"] == "check")
+    assert _model_override(step, {"inputs": {"small": True}, "limits": {}}, "plan_approver") == "deepseek/deepseek-flash"
+    assert _model_override(step, {"inputs": {"small": False}, "limits": {}}, "plan_approver") is None
+    assert _model_override(step, {"inputs": {"small": True}, "limits": {"light_models": False}}, "plan_approver") is None
+
+
+def test_a_small_safe_diff_gets_one_reviewer_and_a_large_or_sensitive_one_two():
+    from factory.pipeline import load_pipeline
+    from factory.templating import evaluate
+    rev = next(s for s in load_pipeline("review")["steps"] if s["id"] == "reviews")
+    cross = next(s for s in rev["steps"] if s["id"] == "cross")
+
+    def joins(added, sensitive=(), full=False, limits=None):
+        ctx = {"inputs": {"full": full}, "limits": limits or {"strong_review_lines": 300},
+               "a": {"diff": {"stats": {"added": added, "removed": 0, "sensitive": list(sensitive)}}}}
+        return bool(evaluate(cross["when"], ctx))
+    assert not joins(40)
+    assert joins(400) and joins(40, ["app/auth.py"]) and joins(40, full=True)
+    assert joins(40, limits={"light_models": False})
+
+
+def test_a_review_after_fixes_reads_only_the_diff_since_the_last_one(tmp_path, monkeypatch):
+    import subprocess
+    db = DB(tmp_path / "f.db")
+    svc = Overseer(db, EventBus(db), MockEngine())
+    started = []
+
+    class Runner:
+        async def start(self, pid, task, inputs, limits, simulate=False, allow_extra_branch=False):
+            started.append(inputs)
+            return f"run{len(started)}"
+    svc.runner = Runner()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    sh = lambda *a: subprocess.run(["git", "-C", str(ws), *a], check=True, capture_output=True, text=True).stdout.strip()
+    sh("init", "-q")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
+    c0 = sh("rev-parse", "HEAD")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work")
+    c1 = sh("rev-parse", "HEAD")
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
+    c2 = sh("rev-parse", "HEAD")
+    db.add_project("p1", "p", str(ws), {})
+    conv = store.new("fix")
+    conv.update(workspace=str(ws), project_id="p1", base=c0, cycle_base=c0,
+                tasks=[{"id": "rv1", "task": "review", "status": "done", "head": c1, "base": c0, "started": 1}])
+    store.save(conv)
+    tb = ToolBox(svc, conv["id"])
+
+    async def wait(self, ids, timeout_min=20):
+        return [{"id": i, "status": "done", "result": "- [high] manca il controllo"} for i in ids]
+    monkeypatch.setattr(T.Tasks, "wait", wait)
+    out = asyncio.run(T.Tasks(tb).start("review", {"focus": "f"}))
+    assert out["id"] == "run1" and started[0]["base"] == c1 and started[0]["head"] == c2
+    assert "manca il controllo" in started[0]["previous"]
+    c = store.load(conv["id"])
+    entry = next(t for t in c["tasks"] if t["id"] == "run1")
+    assert entry["follows"] == "rv1" and [t["id"] for t in T.review_chain(c, "run1")] == ["run1", "rv1"]
+    asyncio.run(T.Tasks(tb).start("review", {"focus": "f", "full": True}))  # the whole cycle on request
+    assert started[1]["base"] == c0 and "previous" not in started[1]

@@ -13,5 +13,8 @@ description: Independent review of finished or nearly finished work by goldfish 
 3. Triage each finding: fix it (yourself for small things, a `build` fix slice for larger ones) or reject it
    with a reason you would defend to the verifier.
 4. After the fixes: commit, `checks_run`, screenshots of what changed, and a new `review` on the new commit
-   (delivery needs a review of the delivered commit; a second one is cheap when the diff is small).
+   (delivery needs a review of the delivered commit). Leave `base` out: the factory reviews only what changed
+   since the last review, with its findings to check, and the verifier sees both. `full: true` only when the
+   fixes rewrote much of the work. A small diff that touches no security-relevant code gets one reviewer; the
+   reviewer of another provider joins on large or sensitive ones.
 5. Record in the delivery what was found and what you did about it.

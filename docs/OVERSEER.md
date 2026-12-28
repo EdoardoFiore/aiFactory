@@ -29,7 +29,7 @@ budgeted, resumable.
   | `needs` | what a domain or feature requires (rules, integrations, users), with sources and questions | `needs_analyst` |
   | `plan-check` | critic of the plan, another provider (factory only) | `plan_approver` |
   | `build` | one slice in its own worktree, branch and dev box (Claude Code, `engine: box`), tests, commit | `goldfish_builder` |
-  | `review` | fresh review of a diff + a second provider (+ security on request), REVIEW.md | `goldfish_reviewer`, `cross_reviewer`, `goldfish_security` |
+  | `review` | fresh review of a diff (+ security on request), REVIEW.md; a second provider on large or security-relevant diffs; after fixes only the diff since the last review, with its findings | `goldfish_reviewer`, `cross_reviewer`, `goldfish_security` |
   | `security` | security review of a function or a flow, second opinion of another provider | `goldfish_security`, `cross_reviewer` |
   | `design-review` | looks at the screenshots against docs/DESIGN.md (frontend-design skill) | `design_reviewer` |
   | `package` | writes deploy/target.json, Dockerfile/compose or install and start scripts, a systemd unit, INSTALL.md; demo only behind a flag | `goldfish_builder` |
@@ -38,6 +38,12 @@ budgeted, resumable.
 
   Models (Produzione): the elephant and the security reviewer on Sonnet; goldfish that write, read or look on Haiku; the strong checks
   (plan critic, second reviewer, verifier) on another provider (DeepSeek, then Gemini).
+
+  Checks in proportion: a small plan (at most two slices, a short text: a fix, a package) goes to the critic's
+  cheaper `light` model; a small diff that touches no security-relevant code gets one reviewer (the verifier of
+  another provider still checks the delivery); a review after fixes reads only the diff since the last review of
+  the cycle and checks its findings, and the verifier gets the whole chain. Run limit `light_models: false` turns
+  the light models and the single reviewer off.
 
   Builders of independent slices run in parallel; the factory merges each finished branch into the
   conversation's branch (`--no-ff`); on a conflict it reports the files and the elephant resolves it.

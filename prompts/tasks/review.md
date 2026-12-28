@@ -4,6 +4,13 @@ Find what is wrong, not what is fine.
 What the change must do: {{ inputs.focus or 'see the spec in the repository (docs/, GLOSSARY.md)' }}
 
 Diff stats: {{ a.diff.stats | tojson(None) }}
+{% if inputs.previous %}
+This is a follow-up review: the diff below is only what changed since the last review of this work. That review
+found what follows. For each finding say whether the diff fixes it (a finding still open is a finding again, at its
+severity), then review the new changes themselves: fixes often break their callers.
+
+{{ inputs.previous | trunc(12000) }}
+{% endif %}
 
 ```diff
 {{ a.diff.text | trunc(90000) }}

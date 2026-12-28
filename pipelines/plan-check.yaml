@@ -18,12 +18,14 @@ inputs:
   - {name: head, type: text, default: HEAD, label: "Commit da leggere"}
   - {name: round, type: int, default: 1, label: "Giro di revisione"}
   - {name: previous, type: text, label: "Rilievi del giro precedente e risposte"}
+  - {name: small, type: bool, default: false, label: "Piano piccolo (la factory lo stabilisce): modello più economico"}
 limits: {max_usd: 1, max_wall_minutes: 15, pause_on_warn: false}
 steps:
   - id: check
     name: Critica del piano
     type: agent
     role: plan_approver
+    light_if: "inputs.small"
     tools: [read]
     max_steps: 25
     prompt: tasks/plan_check.md

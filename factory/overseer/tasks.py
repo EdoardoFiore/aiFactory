@@ -80,6 +80,16 @@ async def head_of(ws: str | Path) -> str:
     return (await W.git("rev-parse", "HEAD", cwd=Path(ws), timeout=30)).strip()
 
 
+def review_chain(conv: dict[str, Any], rid: str, most: int = 4) -> list[dict[str, Any]]:
+    """A review and the earlier ones it follows (incremental reviews), newest first."""
+    by = {t["id"]: t for t in conv.get("tasks") or []}
+    out: list[dict[str, Any]] = []
+    while rid in by and len(out) < most and by[rid] not in out:
+        out.append(by[rid])
+        rid = by[rid].get("follows") or ""
+    return out
+
+
 async def dirty(ws: str | Path) -> list[str]:
     out = await W.git("status", "--porcelain", cwd=Path(ws), timeout=60)
     return [x for x in out.splitlines() if x.strip()]
@@ -127,6 +137,7 @@ class Tasks:
         if meta["needs_project"] and not project_id:
             return {"error": f"{task} needs a project: create or open one first"}
         names = {i["name"] for i in meta["inputs"]}
+        prev: dict[str, Any] | None = None
         if ws and project_id:
             if meta["writes"]:
                 plan = conv.get("plan") or {}
@@ -140,6 +151,13 @@ class Tasks:
                 inputs["base"] = await head_of(ws)
             elif "head" in names and inputs.get("head") in (None, "", "HEAD"):
                 inputs["head"] = await head_of(ws)
+            if task == "review" and not inputs.get("full") and inputs.get("base") in (
+                    None, "", conv.get("base"), conv.get("cycle_base")):
+                prev = await self._last_review(conv, ws, inputs.get("head"))
+            if prev:  # after fixes: only what changed since the last review, with its findings to check
+                inputs["base"] = prev["head"]
+                done = (await self.wait([prev["id"]], 0.5))[0]
+                inputs["previous"] = f"Review {prev['id']} of {prev['head'][:10]}:\n" + str(done.get("result") or "")[:12000]
             if "base" in names and not inputs.get("base") and conv.get("base"):
                 inputs["base"] = conv.get("cycle_base") or conv["base"]
         if "shots_root" in names:
@@ -156,13 +174,27 @@ class Tasks:
             return {"error": f"{type(e).__name__}: {e}"}
         entry = {"id": rid, "task": task, "label": (label or inputs.get("slice") or "")[:200], "status": "running",
                  "started": time.time(), "max_usd": round(cap, 3), "head": inputs.get("head"),
-                 "base": inputs.get("base"), "factory": factory}
+                 "base": inputs.get("base"), "factory": factory,
+                 **({"follows": prev["id"]} if prev else {})}
 
         def add(c: dict[str, Any]) -> None:
             c.setdefault("tasks", []).append(entry)
             store.add_item(c, "task", run=rid, task=task, label=entry["label"], status="running", title=meta["title"])
         self.tb._update(add)
         return {"id": rid, "task": task, "status": "running", "max_usd": round(cap, 3)}
+
+    async def _last_review(self, conv: dict[str, Any], ws: str, head: str | None) -> dict[str, Any] | None:
+        """The latest finished review of this delivery cycle on an earlier commit of the current branch: a new review
+        then reads only the diff since it. None when there is none (the first review reads the whole cycle)."""
+        from .checks import _is_ancestor
+        base = conv.get("cycle_base") or conv.get("base")
+        for t in sorted(conv.get("tasks") or [], key=lambda t: -float(t.get("started") or 0)):
+            h = t.get("head")
+            if t.get("task") != "review" or t.get("status") != "done" or not h or h == head or h == base:
+                continue
+            if await _is_ancestor(ws, h, head or "HEAD") and (not base or await _is_ancestor(ws, base, h)):
+                return t
+        return None
 
     # -- wait ------------------------------------------------------------------------------------------------
     async def wait(self, ids: list[str], timeout_min: float = 20) -> list[dict[str, Any]]:

@@ -171,6 +171,7 @@ roles:
     params: {reasoning_effort: medium}
   plan_approver:        # approves or rejects the overseer's plan (task plan-check)
     model: deepseek/deepseek-v4-pro
+    light: deepseek/deepseek-flash      # small plans (at most 2 slices, a short text)
     fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
   goldfish_builder:     # implements one slice in its own worktree and dev box (task build): Claude Code, Anthropic only
     model: anthropic/claude-haiku-5-5

@@ -1,8 +1,8 @@
 title: Revisione indipendente
 category: verifica
 task:
-  purpose: Fresh-eyes review of the conversation's changes (base..head) by two reviewers of different providers in parallel, plus a security reviewer when asked.
-  when: After the slices are merged and the checks pass, and again after significant fixes; delivery needs a review of the current commit.
+  purpose: Fresh-eyes review of the conversation's changes (base..head), plus a security reviewer when asked. A reviewer of another provider joins when the diff is large or touches security-relevant code. After fixes the factory reviews only what changed since the last review of the cycle, with its findings to check (full = true for the whole cycle).
+  when: After the slices are merged and the checks pass, and again after fixes; delivery needs a review of the current commit.
   returns: findings by severity from each reviewer, with file, line and fix (Markdown report)
   writes: false
   cost: "0.05-0.60 $"
@@ -17,6 +17,8 @@ inputs:
   - {name: head, type: text, default: HEAD, label: "Commit da rivedere"}
   - {name: focus, type: text, label: "Cosa deve fare il cambiamento e i criteri di accettazione"}
   - {name: security, type: bool, default: false, label: "Anche revisione di sicurezza"}
+  - {name: full, type: bool, default: false, label: "Rivedi tutto il ciclo, non solo dall'ultima revisione"}
+  - {name: previous, type: text, label: "Rilievi della revisione precedente (la factory li aggiunge)"}
 limits: {max_usd: 2.5, max_wall_minutes: 30, pause_on_warn: false}
 steps:
   - id: diff
@@ -40,6 +42,8 @@ steps:
         name: Revisore di un altro provider
         type: agent
         role: cross_reviewer
+        # small, non-sensitive diffs: one reviewer (the verifier of another provider still checks the delivery)
+        when: "inputs.full or limits.light_models == false or a.diff.stats.sensitive or (a.diff.stats.added + a.diff.stats.removed) >= (limits.strong_review_lines or 300)"
         tools: [read]
         max_steps: 30
         prompt: tasks/review.md
@@ -60,7 +64,7 @@ steps:
     type: write
     path: "{{ run_dir }}/REVIEW.md"
     content: |
-      # Revisione {{ inputs.base[:10] }}..{{ inputs.head[:10] }}
+      # Revisione {{ inputs.base[:10] }}..{{ inputs.head[:10] }}{% if inputs.previous %} (dopo le correzioni: solo le modifiche dall'ultima revisione){% endif %}
       {% if a.diff.empty %}Nessuna modifica tra base e head.{% endif %}
       Diff: {{ a.diff.stats.changed or 0 }} file, +{{ a.diff.stats.added or 0 }} / -{{ a.diff.stats.removed or 0 }}
       {% for key, label in [('fresh', 'Revisore Claude'), ('cross', 'Revisore di un altro provider'), ('security', 'Sicurezza')] %}{% set r = a[key] %}{% if r %}

@@ -106,10 +106,10 @@ async def run(tb: Any, head: str) -> dict[str, Any]:
     return out
 
 
-async def _is_ancestor(ws: str, commit: str) -> bool:
+async def _is_ancestor(ws: str, commit: str, of: str = "HEAD") -> bool:
     from .. import procs
     import asyncio
-    p = await procs.spawn("git", "-C", ws, "merge-base", "--is-ancestor", commit, "HEAD",
+    p = await procs.spawn("git", "-C", ws, "merge-base", "--is-ancestor", commit, of,
                           stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     _, _, timed = await procs.communicate(p, 30)
     return not timed and p.returncode == 0

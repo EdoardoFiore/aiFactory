@@ -498,6 +498,8 @@ class ToolBox:
         return await self.tasks.cancel(rid)
 
     # -- plan gate -------------------------------------------------------------------------------------------
+    SMALL_PLAN = (2, 6000)  # slices, characters
+
     async def plan_submit(self, request: str, plan: str, slices: list[dict[str, Any]], estimate_usd: float = 0,
                           answers: str = "") -> str:
         """The plan goes to a critic of another provider; approved, it waits for the user's go in guided mode."""
@@ -519,8 +521,12 @@ class ToolBox:
         if pend.get("head") == head and pend.get("plan") == plan[:30000] and pend.get("round") == rnd:
             st = {"id": pend["run"]}  # the same plan again: collect the check already started, never a second one
         else:
+            # a small plan (at most SMALL_PLAN slices, a short text: a fix, a package, a config change) gets the
+            # critic's cheaper model; the delivery gates stay the same
+            small = len([x for x in slices or [] if isinstance(x, dict)]) <= self.SMALL_PLAN[0] \
+                and len(plan) <= self.SMALL_PLAN[1]
             st = await self.tasks.start("plan-check", {"request": request, "plan": plan, "head": head, "round": rnd,
-                                                       "previous": previous}, "piano", factory=True)
+                                                       "previous": previous, "small": small}, "piano", factory=True)
             if st.get("error"):
                 return "error: " + st["error"]
             self._update(lambda c: c.update(plan_pending={"run": st["id"], "head": head, "plan": plan[:30000], "round": rnd}))
@@ -855,9 +861,16 @@ class ToolBox:
             # the verifier of another provider
             rnd = int(conv.get("verify_round") or 0) + 1
             evidence = []
-            for t in reviews:
-                rv = (await self.tasks.wait([t["id"]], 1))[0].get("result")
-                evidence.append(f"Review {t['task']} {t['id']}:\n{str(rv)[:6000]}")
+            from .tasks import review_chain
+            seen: set[str] = set()
+            for t in reviews:  # an incremental review brings the earlier ones it checked
+                for r in review_chain(conv, t["id"]):
+                    if r["id"] in seen:
+                        continue
+                    seen.add(r["id"])
+                    rv = (await self.tasks.wait([r["id"]], 1))[0].get("result")
+                    kind = f"of {str(r.get('base'))[:10]}..{str(r.get('head'))[:10]}" if r.get("follows") or r is not t else ""
+                    evidence.append(f"Review {r['task']} {r['id']} {kind}:\n{str(rv)[:6000]}")
             if gates.get("deploy"):
                 evidence.append("Install trial by the factory:\n" + gates["deploy"]["summary"][:4000])
             evidence.append("Screenshots of the delivered commit: " + "; ".join(
