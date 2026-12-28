@@ -589,18 +589,23 @@ class ToolBox:
         proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
         return json.dumps(K.commands(conv, proj), ensure_ascii=False)
 
-    def checks_set(self, checks: list[dict[str, Any]]) -> str:
-        """Extra checks of the project (kept in its settings): e.g. the end-to-end suite."""
+    async def checks_set(self, checks: list[dict[str, Any]]) -> str:
+        """Extra checks of the project (kept in its settings): e.g. the end-to-end suite. This conversation's own
+        list is replaced; each check carries the commit it was recorded at and runs only where that commit is
+        (this branch, or a branch that merged it), so a check for files of one branch never breaks another."""
         conv = self.conv()
         if not conv.get("project_id"):
             return "error: no project"
         proj = self.svc.db.get_project(conv["project_id"])
-        clean = [{"name": str(x.get("name") or "extra")[:60], "cmd": str(x["cmd"])[:600],
-                  "dir": str(x.get("dir") or ".")[:200]} for x in checks or [] if isinstance(x, dict) and x.get("cmd")][:10]
+        head = await self._head()
+        clean = [{"name": str(x.get("name") or "extra")[:60], "cmd": str(x["cmd"])[:2000],
+                  "dir": str(x.get("dir") or ".")[:200], "conv": conv["id"], "since": head}
+                 for x in checks or [] if isinstance(x, dict) and x.get("cmd")][:10]
         st = dict(proj.get("settings") or {})
-        st["overseer_checks"] = clean
+        st["overseer_checks"] = [x for x in st.get("overseer_checks") or [] if x.get("conv") != conv["id"]] + clean
         self.svc.db.update_project_settings(proj["id"], st)
-        return json.dumps({"overseer_checks": clean}, ensure_ascii=False)
+        return json.dumps({"checks": clean, "note": "they run where commit " + str(head)[:10] + " is present"},
+                          ensure_ascii=False)
 
     # -- factory and projects --------------------------------------------------------------------------------
     def factory_status(self) -> str:

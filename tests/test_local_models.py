@@ -421,26 +421,52 @@ def test_a_small_context_leaves_room_for_the_system_prompt_and_the_reply(local):
     assert prompt_budget(step, ctx) == 16384 * FIT_CHARS_PER_TOKEN  # nothing reserved: half the context
 
 
+class _Stream:
+    """A streamed answer: the chunks, or a stall after the first one."""
+    def __init__(self, resp, stall=False):
+        self.resp, self.stall, self.sent = resp, stall, 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        import asyncio
+        if self.sent and self.stall:
+            await asyncio.sleep(30)
+        if self.sent:
+            raise StopAsyncIteration
+        self.sent += 1
+        return self.resp
+
+
+def _answer(text):
+    msg = SimpleNamespace(content=text, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                           usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2, prompt_tokens_details=None))
+
+
 async def test_a_stalled_call_goes_to_the_fallback_and_a_rate_limit_is_retried(monkeypatch):
     import litellm
     calls: list[str] = []
-    plan = {"deepseek/deepseek-v4-pro": [litellm.Timeout("stalled", model="m", llm_provider="deepseek")],
+    plan = {"deepseek/deepseek-v4-pro": ["stall"],
             "anthropic/claude-haiku-5-5": [litellm.RateLimitError("slow down", model="m", llm_provider="anthropic"), "ok"]}
 
     async def fake(model, **kw):
+        assert kw.get("stream")
         key = next(k for k in plan if k.split("/", 1)[1] in model)
         calls.append(key)
         nxt = plan[key].pop(0)
         if isinstance(nxt, Exception):
             raise nxt
-        msg = SimpleNamespace(content="fatto", tool_calls=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
-                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2, prompt_tokens_details=None))
+        return _Stream(_answer("fatto"), stall=nxt == "stall")
 
     async def nosleep(_s):
         return None
     monkeypatch.setattr(litellm, "acompletion", fake)
-    monkeypatch.setattr(L.asyncio, "sleep", nosleep)
+    monkeypatch.setattr(litellm, "stream_chunk_builder", lambda chunks, messages=None: chunks[-1])
+    monkeypatch.setattr(L, "IDLE_S", 0.2)
+    real_sleep = L.asyncio.sleep
+    monkeypatch.setattr(L.asyncio, "sleep", lambda s: nosleep(s) if s >= 1 and s < 10 else real_sleep(s))
     ctx = SimpleNamespace(run_id="r", bus=SimpleNamespace(publish=lambda *a, **k: None))
     llm = L.LLM.__new__(L.LLM)
     llm.ctx, llm._warned_price = ctx, set()

@@ -99,7 +99,8 @@ def _without_thinking(messages: list[dict]) -> list[dict]:
 
 def _thinking_of(msg: Any) -> list[dict]:
     out = []
-    for b in getattr(msg, "thinking_blocks", None) or []:
+    blocks = getattr(msg, "thinking_blocks", None) or (getattr(msg, "provider_specific_fields", None) or {}).get("thinking_blocks")
+    for b in blocks or []:
         d = dict(b) if isinstance(b, dict) else (b.model_dump() if hasattr(b, "model_dump") else dict(vars(b)))
         out.append({k: v for k, v in d.items() if v is not None})
     return out
@@ -152,6 +153,42 @@ def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None,
         return float(_lite().completion_cost(completion_response=resp)), True
     except Exception:
         return 0.0, False
+
+
+# a cloud call streams its answer: no token for IDLE_S seconds means a stalled call, which goes to the fallback.
+# Providers that think without streaming their reasoning get the whole deadline instead.
+IDLE_S = 180
+SILENT_THINKERS = ("gemini/", "openai/", "vertex_ai/", "azure/")
+
+
+async def _streamed(litellm: Any, kw: dict[str, Any], sent: list[dict], idle: float, total: float) -> Any:
+    """One streamed completion, rebuilt into a normal response (usage, tool calls, thinking blocks)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + total
+    stream = await asyncio.wait_for(litellm.acompletion(**kw, stream=True, stream_options={"include_usage": True},
+                                                        timeout=total), min(idle, total))
+    chunks: list[Any] = []
+    it = stream.__aiter__()
+    try:
+        while True:
+            left = end - loop.time()
+            if left <= 0:
+                raise asyncio.TimeoutError(f"no complete answer in {int(total)} s")
+            try:
+                chunks.append(await asyncio.wait_for(it.__anext__(), min(idle, left)))
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError(f"stalled: no token for {int(min(idle, left))} s") from None
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close and len(chunks) and not getattr(stream, "_done", False):
+            with contextlib.suppress(Exception):
+                await close()
+    resp = litellm.stream_chunk_builder(chunks, messages=sent) if chunks else None
+    if resp is None or not getattr(resp, "choices", None):
+        raise RuntimeError("empty streamed answer")
+    return resp
 
 
 def _transient(e: Exception) -> bool:
@@ -335,8 +372,9 @@ class LLM:
                 kwargs["cache_control_injection_points"] = points
             target, extra = litellm_target(model)
             ep = endpoint_of(model)
-            # a deadline from the longest answer allowed at 30 tokens/s (the slowest cloud model measured runs
-            # ~45/s); a call that stalls past it goes to the fallback instead of being sent again to the same model
+            # cloud calls stream and stop when no token arrives for IDLE_S (or, for providers that think silently,
+            # past the longest answer allowed at 30 tokens/s: the slowest cloud model measured runs ~45/s). A
+            # stalled call goes to the fallback instead of being sent again to the same model.
             timeout = max(300, max_tokens // 30)
             retries = 2
             if ep:  # a local server: its own limits, fields and effort levels
@@ -354,10 +392,15 @@ class LLM:
                     async with _semaphore():
                         for attempt in range(retries + 1):
                             try:
-                                resp = await litellm.acompletion(
-                                    model=target, messages=sent, max_tokens=min(max_tokens, model_limits(model)["output"]),
-                                    num_retries=0, timeout=timeout, **extra, **kwargs,
-                                )
+                                call = dict(model=target, messages=sent,
+                                            max_tokens=min(max_tokens, model_limits(model)["output"]),
+                                            num_retries=0, **extra, **kwargs)
+                                if ep:  # a local server: one plain request with its own deadline
+                                    resp = await litellm.acompletion(**call, timeout=timeout)
+                                else:
+                                    silent = model.startswith(SILENT_THINKERS)
+                                    resp = await _streamed(litellm, call, sent, timeout if silent else IDLE_S,
+                                                           max(timeout, 900))
                                 break
                             except Exception as e:  # noqa: BLE001 - retried only when transient, never on a timeout
                                 if attempt >= retries or not _transient(e):

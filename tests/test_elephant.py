@@ -438,3 +438,31 @@ def test_a_decided_deploy_target_needs_its_package_and_a_passing_install_trial(e
     out = asyncio.run(tb.deliver("fatto", ["agenda"]))
     assert "delivery card" in out and runs == ["h1", "h1"]
     assert D.record(pid)["last_trial"]["ok"]
+
+
+def test_extra_checks_belong_to_the_branch_that_recorded_them(env, tmp_path):
+    import subprocess
+    from factory.overseer import checks as K
+    svc, tb, cid, state = env
+    pid = "p1"
+    svc.db.add_project(pid, "app", str(tmp_path), {})
+    svc.update_conv(cid, lambda c: c.update(project_id=pid))
+    svc.db.update_project_settings(pid, {"overseer_checks": [{"name": "old", "cmd": "true", "conv": "other", "since": "x"}]})
+    out = asyncio.run(tb.checks_set([{"name": "smoke", "cmd": "curl -f http://x/" + "a" * 900}]))
+    st = svc.db.get_project(pid)["settings"]["overseer_checks"]
+    assert [c["name"] for c in st] == ["old", "smoke"] and st[1]["since"] == "h1" and len(st[1]["cmd"]) > 600
+    assert "h1" in out
+    # a commit of another branch is not an ancestor: its checks are skipped there
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("checkout", "-q", "-b", "docker")
+    git("commit", "-q", "--allow-empty", "-m", "docker")
+    on_docker = git("rev-parse", "HEAD")
+    assert asyncio.run(K._is_ancestor(str(repo), on_docker))
+    git("checkout", "-q", "main")
+    git("checkout", "-q", "-b", "vm")
+    assert not asyncio.run(K._is_ancestor(str(repo), on_docker))

@@ -278,7 +278,7 @@ class RealEngine:
               "[{name, cmd, dir}], e.g. the end-to-end suite. Replaces the previous extra checks.",
               {"type": "object", "properties": {"checks": {"type": "array", "items": obj}}, "required": ["checks"]})
         async def checks_set(a: dict[str, Any]) -> dict[str, Any]:
-            return ok(tb.checks_set(a.get("checks") or []))
+            return ok(await tb.checks_set(a.get("checks") or []))
 
         @tool("factory_status", "The factory now: spend today and this month against the caps, the budget this "
               "conversation has left, the model template, projects (and whether they have knowledge), conversations, "

@@ -29,8 +29,16 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
     if proj.get("path") and (Path(proj["path"]) / ".git").is_dir():
         mounts.append(Path(proj["path"]) / ".git")
     others = [Path(p["path"]) for p in ctx.db.list_projects() if p["id"] != proj.get("id")]
-    image = (proj.get("settings") or {}).get("devbox_image") or None
-    ctx.bus.publish(ctx.run_id, "log", step_id, message="dev box del costruttore: avvio")
+    st = proj.get("settings") or {}
+    image = st.get("devbox_image") or None
+    if not image:  # the same runtime as the overseer's box: the detected one, in its full variant
+        from .detect import detect
+        from .overseer.devbox import image_for
+        try:
+            image = image_for(st.get("sandbox_image") or (detect(ws).get("suggestions") or {}).get("sandbox_image"))
+        except Exception:  # noqa: BLE001 - nothing detected: the default box
+            image = None
+    ctx.bus.publish(ctx.run_id, "log", step_id, message=f"dev box del costruttore: avvio ({image or 'immagine predefinita'})")
     err = await box.ensure(mounts, image, others)
     if err:
         from .sandbox import EnvUnavailable

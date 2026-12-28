@@ -41,7 +41,8 @@ def commands(conv: dict[str, Any], project: dict[str, Any] | None) -> list[dict[
                             "dir": str(c.get("dir") or ".")})
     for x in st.get("overseer_checks") or []:
         if isinstance(x, dict) and x.get("cmd"):
-            out.append({"name": str(x.get("name") or "extra")[:60], "cmd": str(x["cmd"]), "dir": str(x.get("dir") or ".")})
+            out.append({"name": str(x.get("name") or "extra")[:60], "cmd": str(x["cmd"]), "dir": str(x.get("dir") or "."),
+                        **({"since": str(x["since"])} if x.get("since") else {})})
     seen, uniq = set(), []
     for c in out:
         key = (c["cmd"], c["dir"])
@@ -56,6 +57,16 @@ async def run(tb: Any, head: str) -> dict[str, Any]:
     proj = tb.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
     cmds = commands(conv, proj)
     started = time.time()
+    skipped = []
+    if conv.get("workspace"):  # a check recorded on another branch runs only where its commit is
+        keep = []
+        for c in cmds:
+            if c.get("since"):
+                if not await _is_ancestor(conv["workspace"], c["since"]):
+                    skipped.append(c["name"])
+                    continue
+            keep.append(c)
+        cmds = keep
     if not cmds:
         return {"head": head, "ok": True, "results": [], "at": started,
                 "note": "no check command found (project settings, CI or manifests): record some with checks_set"}
@@ -89,7 +100,19 @@ async def run(tb: Any, head: str) -> dict[str, Any]:
         results.append({"name": c["name"], "cmd": c["cmd"], "dir": c["dir"], "code": code, "ok": code == 0,
                         "seconds": round(time.time() - t0, 1), "tail": out[-2500:]})
     await tb.box.exec(f"rm -rf {copy}", ws, timeout=300)
-    return {"head": head, "ok": all(r["ok"] for r in results), "results": results, "at": started}
+    out = {"head": head, "ok": all(r["ok"] for r in results), "results": results, "at": started}
+    if skipped:
+        out["note"] = "skipped (recorded on another branch, not merged here): " + ", ".join(skipped)
+    return out
+
+
+async def _is_ancestor(ws: str, commit: str) -> bool:
+    from .. import procs
+    import asyncio
+    p = await procs.spawn("git", "-C", ws, "merge-base", "--is-ancestor", commit, "HEAD",
+                          stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    _, _, timed = await procs.communicate(p, 30)
+    return not timed and p.returncode == 0
 
 
 def summary(chk: dict[str, Any]) -> str:
