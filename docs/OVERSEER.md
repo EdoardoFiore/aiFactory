@@ -56,6 +56,9 @@ budgeted, resumable.
     manifests, run on a copy in the dev box), a review of that commit, screenshots of that commit, then
     `verify`. A failed verification sends the elephant back once; the second time the delivery reaches the
     user with the findings and the elephant's answers. Any gate can be waived with a reason, shown on the card.
+- **Pull request of a delivery**: its body is written by the factory from the last delivery's record (summary,
+  claims, criteria, checks and install trial, verifier verdict, reviewers' findings, rejected findings with the
+  reason, waivers, open points, cost), after the agent's own text (`overseer/prbody.py`).
 - **Approvals**: push, pull request, local merge, branch deletion, pull and budget changes go through
   `request_action`: a card; the factory runs the operation (a job) after the user's yes. Keys are never
   visible to the elephant or the goldfish. Every card can also be closed («Chiudi»): no answer, no turn, nothing

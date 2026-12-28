@@ -100,7 +100,7 @@ async def purge(db: Any, overseer: Any, active_runs: set[str], active_jobs: set[
     it (under data/repos). A path of the user's own is never touched. The cost history stays: budgets read it."""
     import shutil
 
-    from . import projectdata
+    from . import projectdata, schedules
     from .config import DATA_DIR
     from .janitor import release_workspace
     from .overseer import store
@@ -142,6 +142,7 @@ async def purge(db: Any, overseer: Any, active_runs: set[str], active_jobs: set[
     for base in (DATA_DIR / "knowledge", DATA_DIR / "knowledge-history"):
         shutil.rmtree(base / kname, ignore_errors=True)
     projectdata.drop(pid)
+    schedules.drop_project(pid)
     db.delete_project(pid)
     repo = Path(p["path"]).resolve()
     repos = (DATA_DIR / "repos").resolve()

@@ -358,6 +358,17 @@ class LLM:
         ctx = self.ctx
         last_err: Exception | None = None
         for i, model in enumerate(models):
+            if (getattr(ctx, "limits", None) or {}).get("batch"):
+                from . import batchapi as BA
+                if BA.eligible(model, tools, params, messages):
+                    try:
+                        return await self._batched(model, messages, max_tokens, params, step_id)
+                    except (BudgetExceeded, asyncio.CancelledError):
+                        raise
+                    except Exception as e:  # noqa: BLE001 - the same call, sent the usual way
+                        ctx.bus.publish(ctx.run_id, "warning", step_id,
+                                        message=f"{model}: batch non riuscito ({type(e).__name__}: {str(e)[:200]}), "
+                                                "invio diretto")
             kwargs: dict[str, Any] = dict(params)
             if tools:
                 kwargs["tools"] = tools
@@ -442,6 +453,20 @@ class LLM:
             return LLMResult(text, tcs, model, tin, tout, cached, cost, finish,
                              _thinking_of(msg) if _is_anthropic(model) else [])
         raise RuntimeError(f"all models failed for role {role}: {last_err}")
+
+    async def _batched(self, model: str, messages: list[dict], max_tokens: int, params: dict,
+                       step_id: str | None) -> LLMResult:
+        """One call through the Message Batches API, at half price (batchapi.py)."""
+        from . import batchapi as BA
+        ctx = self.ctx
+        req = BA.request(model, messages, min(max_tokens, model_limits(model)["output"]), params)
+        deadline = time.time() + float(ctx.limits.get("max_wall_minutes") or 90) * 60
+        msg = await BA.run(req, deadline, lambda m: ctx.bus.publish(ctx.run_id, "log", step_id, message=m))
+        tin, tout, cached, created = BA.usage_of(msg)
+        cost, _ = compute_cost(model, tin, tout, cached, None, created)
+        text, thinking = BA.text_of(msg)
+        finish = "length" if msg.get("stop_reason") == "max_tokens" else "stop"
+        return LLMResult(text, [], model, tin, tout, cached, cost * BA.DISCOUNT, finish, thinking)
 
     async def repair_json(self, role: str, task: list[dict], bad: LLMResult, error: Exception, schema: dict,
                           step_id: str | None) -> tuple[Any, LLMResult]:

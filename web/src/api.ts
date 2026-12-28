@@ -674,6 +674,23 @@ export interface EvalRun {
   scenarios: EvalScenarioResult[];
 }
 
+export interface Schedule {
+  id: string;
+  project_id: string;
+  pipeline: string;
+  inputs: Record<string, unknown>;
+  label: string;
+  at: string;
+  days: number[];
+  max_usd: number;
+  batch: boolean;
+  enabled: boolean;
+  created: number;
+  next: number | null;
+  when: string;
+  last: { at: number; run?: string; why?: string; error?: string; skipped?: string } | null;
+}
+
 export interface ModelTemplates {
   active: string;
   roles: string[];
@@ -1041,6 +1058,11 @@ export const api = {
       `/api/jobs?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`,
     ),
   cancelJob: (id: string) => req<Json>("POST", `/api/jobs/${id}/cancel`),
+  schedules: () => req<{ schedules: Schedule[]; pipelines: string[] }>("GET", "/api/schedules"),
+  scheduleCreate: (s: Partial<Schedule>) => req<Schedule>("POST", "/api/schedules", s),
+  scheduleUpdate: (id: string, s: Partial<Schedule>) => req<Schedule>("PUT", `/api/schedules/${id}`, s),
+  scheduleDelete: (id: string) => req<Json>("DELETE", `/api/schedules/${id}`),
+  scheduleRun: (id: string) => req<{ run: string }>("POST", `/api/schedules/${id}/run`),
   evals: () => req<{ scenarios: EvalScenario[]; estimate_usd: number; runs: EvalRun[] }>("GET", "/api/evals"),
   evalRun: (id: string) => req<EvalRun>("GET", `/api/evals/${id}`),
   evalStart: (scenarios: string[], simulate: boolean, template = "") =>

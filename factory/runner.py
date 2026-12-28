@@ -32,7 +32,8 @@ def new_run_id() -> str:
 
 
 RUN_LIMIT_KEYS = ("max_usd", "max_wall_minutes", "max_llm_calls", "max_web_searches", "max_web_fetches",
-                  "max_http_calls", "output_style", "approval_policy", "model_profile", "model_template")
+                  "max_http_calls", "output_style", "approval_policy", "model_profile", "model_template",
+                  "batch", "schedule")
 APPROVAL_POLICIES = ("ask", "internal")  # internal: human steps marked `scope: internal` approve themselves
 
 

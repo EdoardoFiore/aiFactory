@@ -109,6 +109,19 @@ the template it started with, a resume too: editing or deleting the template lat
 template naming a server that is not configured, or one with no default model, is refused before the run
 starts (simulated runs excepted).
 
+### Scheduled runs and the batch API
+
+Lavori → **Programmati** runs a pipeline on a project at a time of day, every day or on chosen weekdays: a
+nightly security audit, a weekly code review, the knowledge kept fresh. Only pipelines that read the code and
+write nothing can be scheduled (the goldfish tasks that need a conversation's commits are left out). A scheduled
+run never pauses at the budget warning (nobody answers at night): its own cap stops it, and the daily cap still
+holds. A run missed while the factory was off starts once at the next start; an occurrence whose previous run is
+still working is skipped, with a warning. With **batch** (default for schedules) the run's plain model calls to
+Anthropic go through the Message Batches API at half price, answered in minutes to hours (the run gets 10 hours);
+calls with tools and other providers are sent the usual way, and a batch that fails falls back to a direct call.
+«avvia ora» starts the schedule's run at once. Schedules live in `DATA_DIR/schedules.json`; deleting a project
+deletes its schedules.
+
 ### Measuring the factory: the eval suite
 
 Impostazioni → **Eval** runs the scenarios of `evals/suite.yaml`: real requests (a feature, packaging for

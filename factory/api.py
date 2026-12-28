@@ -120,10 +120,22 @@ async def lifespan(app: FastAPI):
             except Exception as e:  # noqa: BLE001
                 S.bus.publish(None, "warning", None, message=f"spegnimento dev box inattive: {e}")
     idler = asyncio.create_task(idle_boxes_forever())
+
+    async def schedules_forever() -> None:
+        from . import schedules as SC
+        await asyncio.sleep(20)  # interrupted runs resume first
+        while True:
+            try:
+                await SC.tick(S.runner, S.bus)
+            except Exception as e:  # noqa: BLE001
+                S.bus.publish(None, "warning", None, message=f"run programmati: {e}")
+            await asyncio.sleep(60)
+    scheduler = asyncio.create_task(schedules_forever())
     yield
     sweeper.cancel()
     idler.cancel()
-    await asyncio.gather(sweeper, idler, return_exceptions=True)
+    scheduler.cancel()
+    await asyncio.gather(sweeper, idler, scheduler, return_exceptions=True)
     # stop runs and jobs, then wait for their own cleanup (containers, worktrees, wip commits)
     tasks = [t for t in S.runner.tasks.values() if not t.done()]
     S.runner.stopping = True  # their status: interrupted, resumed at the next start
@@ -433,6 +445,65 @@ def _active_jobs() -> set[str]:
     return S.jobs.active_ids()
 
 
+class ScheduleIn(BaseModel):
+    project_id: str = ""
+    pipeline: str = ""
+    inputs: dict = {}
+    label: str = ""
+    at: str = "03:00"
+    days: list[int] = []
+    max_usd: float = 2
+    batch: bool = True
+    enabled: bool = True
+
+
+@app.get("/api/schedules")
+def schedules_list() -> dict:
+    from . import schedules as SC
+    now = time.time()
+    return {"schedules": [SC.view(e, now) for e in SC.load()], "pipelines": SC.allowed()}
+
+
+@app.post("/api/schedules")
+def schedules_create(body: ScheduleIn) -> dict:
+    from . import schedules as SC
+    try:
+        return SC.view(SC.create(S.db, body.model_dump()))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/schedules/{sid}")
+def schedules_update(sid: str, body: dict) -> dict:
+    from . import schedules as SC
+    try:
+        return SC.view(SC.update(S.db, sid, body))
+    except KeyError:
+        raise HTTPException(404, "no such schedule")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/schedules/{sid}")
+def schedules_delete(sid: str) -> dict:
+    from . import schedules as SC
+    SC.delete(sid)
+    return {"ok": True}
+
+
+@app.post("/api/schedules/{sid}/run")
+async def schedules_run_now(sid: str) -> dict:
+    """Start the schedule's run now (it counts as its latest run: the next one follows the schedule)."""
+    from . import schedules as SC
+    e = next((x for x in SC.load() if x["id"] == sid), None)
+    if not e:
+        raise HTTPException(404, "no such schedule")
+    try:
+        return {"run": await SC.start_one(S.runner, S.bus, e, "avviato a mano")}
+    except Exception as ex:  # noqa: BLE001
+        raise HTTPException(400, str(ex))
+
+
 class EvalIn(BaseModel):
     scenarios: list[str] = []
     simulate: bool = True
@@ -513,8 +584,9 @@ async def delete_project(pid: str, purge: bool = False) -> dict:
         except RuntimeError as e:
             raise HTTPException(409, str(e))
     S.db.delete_project(pid)
-    from . import projectdata
+    from . import projectdata, schedules
     projectdata.drop(pid)
+    schedules.drop_project(pid)
     return {"ok": True}
 
 

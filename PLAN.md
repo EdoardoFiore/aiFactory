@@ -213,7 +213,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
 | F2 | in corso | Eval: suite `evals/` (6 scenari su un'app Flask: funzione + 5 tipi di deploy), esecuzione come job simulata o reale, misure per ruolo×modello (esito, costo, tempo, round), confronto con il giro precedente, pulizia completa (fatto 2026-12-28). Da fare: altre app (Node, PHP, con database) fino a 20–30 scenari, primo giro reale, tuning dell'effort sui dati |
-| F3 | da fare | Batch API per gli audit notturni, schedulazione, GitHub/GitLab App per aprire le PR |
+| F3 | in corso | Fatto 2026-12-28: run programmati (Lavori → Programmati: pipeline di sola lettura a ora e giorni scelti, recupero dopo uno spegnimento, salto se il precedente lavora), Batch API Anthropic a metà prezzo per le chiamate semplici dei run programmati (ripiego sulla chiamata diretta), PR delle consegne con il resoconto della factory (controlli, revisioni, installazione, verificatore). Da fare: GitHub App (oggi un token personale), merge request su GitLab, prova reale della Batch API |
 | F4 | da fare | Multi-utente, permessi per ruolo, Postgres, Langfuse per il tracing |
 | F5 | da fare | Pass aggiuntivi della skill Cloudflare (lifecycle, entry-point, variant, dependency check) come step attivabili |
 

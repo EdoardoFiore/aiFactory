@@ -906,3 +906,9 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .envpane { border: 1px solid var(--rule); padding: 0.6rem 1.4ch; margin-top: 1rem; display: grid; gap: 0.5rem; max-width: 110ch; }
 .envpane__head { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; }
 .envpane__file { max-height: 22rem; overflow: auto; background: #0d1216; border: 1px solid var(--rule); padding: 0.5rem 1ch; white-space: pre; }
+
+/* scheduled runs form */
+.form-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 6px 0 10px; }
+.form-grid label { display: inline-flex; gap: 6px; align-items: center; }
+label.inline { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; }
+.row-actions { white-space: nowrap; }

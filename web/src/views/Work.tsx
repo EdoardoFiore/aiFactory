@@ -3,6 +3,7 @@ import { ago, api, usd, type OvActivity, type Project } from "../api";
 import { Markdown, Pane } from "../components/ui";
 import { useLive } from "../hooks";
 import { KnowledgeView, ProjectsView } from "./Config";
+import SchedulesView from "./Schedules";
 
 type Notify = (msg: string, tone?: string) => void;
 type Conv = OvActivity["conversations"][number];
@@ -76,7 +77,9 @@ export default function WorkView(props: {
   openRun: (id: string) => void;
 }) {
   const sub = location.hash.split("/")[1];
-  const [tab, setTab] = useState<"deliveries" | "projects" | "knowledge">(sub === "projects" || sub === "knowledge" ? sub : "deliveries");
+  const [tab, setTab] = useState<"deliveries" | "projects" | "knowledge" | "schedules">(
+    sub === "projects" || sub === "knowledge" || sub === "schedules" ? sub : "deliveries",
+  );
   const [act, setAct] = useState<OvActivity | null>(null);
   const load = () => api.ovActivity().then(setAct).catch(() => {});
   useEffect(() => {
@@ -98,6 +101,7 @@ export default function WorkView(props: {
             ["deliveries", "Consegne e demo"],
             ["projects", "Progetti"],
             ["knowledge", "Knowledge"],
+            ["schedules", "Programmati"],
           ] as const
         ).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={`linklike ${tab === k ? "on" : ""}`} onClick={() => go(k)}>
@@ -129,6 +133,7 @@ export default function WorkView(props: {
         />
       )}
       {tab === "knowledge" && <KnowledgeView projects={props.projects} notify={props.notify} />}
+      {tab === "schedules" && <SchedulesView projects={props.projects} notify={props.notify} openRun={props.openRun} />}
     </div>
   );
 }

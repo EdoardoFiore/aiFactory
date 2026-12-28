@@ -75,7 +75,8 @@ def list_pipelines() -> list[dict[str, Any]]:
                     "inputs": d.get("inputs", []), "workspace": d.get("workspace", "read"),
                     "needs_project": d.get("needs_project", True), "steps": len(d.get("steps", [])),
                     "outline": pipeline_outline(d), "skills": pipeline_skills(d, (p.stem,)),
-                    "limits": limits_for(p.stem), "uses": pipeline_uses(d, (p.stem,))})
+                    "limits": limits_for(p.stem), "uses": pipeline_uses(d, (p.stem,)),
+                    "task": bool(d.get("task"))})
     return out
 
 
