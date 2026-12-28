@@ -607,6 +607,16 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
                 </span>
               </a>
             );
+          case "recap":
+            return (
+              <details key={it.id} className="ov-sys">
+                <summary>
+                  sessione ripresa da un riassunto ({Math.round((it.tokens || 0) / 1000)}k token di contesto non riscritti
+                  {it.cost ? ` · riassunto $${Number(it.cost).toFixed(3)}` : ""})
+                </summary>
+                <div className="md small">{it.text}</div>
+              </details>
+            );
           case "delivery":
             return <Delivery key={it.id} item={it} />;
           case "turn":

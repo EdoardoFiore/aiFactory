@@ -13,6 +13,7 @@ overseer:                # the chat agent (docs/OVERSEER.md)
   max_tasks_per_conversation: 6
   max_tasks_total: 12
   cache_ttl: 1h          # prompt cache of the overseer's calls: 1h (its waits for goldfish keep the cache) or 5m
+  recap_min_tokens: 60000  # resuming after the cache expired with a larger context: a fresh session from a recap (0 = never)
   devbox:                # the conversation's container: every shell command of the agent runs there
     image: node:22-bookworm
     memory: 4g

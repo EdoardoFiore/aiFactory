@@ -538,6 +538,37 @@ class Overseer:
         self.update_conv(cid, add)
 
     # -- turns -----------------------------------------------------------------------------------------------
+    async def _recap(self, conv: dict[str, Any], text: str) -> tuple[dict[str, Any], str]:
+        """A session whose cache expired and whose context is large restarts from a recap (recap.py)."""
+        from . import recap
+        from .engine import _model
+        try:
+            found = recap.due(conv, _model("overseer")[0])
+        except Exception:  # noqa: BLE001 - never block a turn on this
+            found = None
+        if not found:
+            return conv, text
+        path, tokens = found
+        self.update_conv(conv["id"], lambda c: store.add_item(c, "activity", tool="riassunto",
+                                                              target=f"{tokens // 1000}k token di contesto", sub=False))
+        try:
+            summary, cost = await recap.make(conv, path, self.db, self.bus)
+        except Exception as e:  # noqa: BLE001 - the session is resumed as it is
+            self.update_conv(conv["id"], lambda c: store.add_item(
+                c, "error", text=f"Riassunto non riuscito, riprendo la sessione com'è: {str(e)[:200]}"))
+            return store.load(conv["id"]), text
+        if not summary:
+            return store.load(conv["id"]), text
+
+        def fresh(c: dict[str, Any]) -> None:
+            c["spent"] = round(float(c.get("spent") or 0) + cost, 5)
+            c["sdk_session"] = None
+            store.add_item(c, "recap", text=summary, tokens=tokens, cost=round(cost, 5), session=path.stem)
+        self.update_conv(conv["id"], fresh)
+        conv = store.load(conv["id"])
+        conv["turn_cap"] = self.turn_cap(conv)
+        return conv, recap.preface(summary) + text
+
     def turn_cap(self, conv: dict[str, Any]) -> float:
         """What one turn may spend: the conversation's budget left, within the factory's daily, monthly and
         per-project caps (the SDK stops the turn there)."""
@@ -599,6 +630,7 @@ class Overseer:
                 if conv.get("model_profile"):  # this turn's roles under the conversation's own model template
                     from ..config import RUN_PROFILE
                     RUN_PROFILE.set(conv["model_profile"])
+                conv, text = await self._recap(conv, text)
                 res = await self.engine(conv).run(conv, text, tb, emit)
             cost = float(res.get("cost") or 0)
             budget.record(cost)

@@ -200,6 +200,10 @@ roles:
     fallback: [anthropic/claude-sonnet-5-5]
   overseer_explorer:    # fast reading of large code bases
     model: anthropic/claude-haiku-5-5
+  overseer_recap:       # condenses a long overseer session whose cache expired, so it restarts small (recap.py)
+    model: anthropic/claude-haiku-5-5
+    fallback: [deepseek/deepseek-flash]
+    max_tokens: 4000
 
 # These roles are the built-in «Produzione» model template. Other templates (panel → Modelli: a model setup per
 # role, e.g. a stronger costlier one, a cheaper one, one local model for everything) are the user's own and live

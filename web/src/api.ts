@@ -179,7 +179,8 @@ export interface OvQuestion {
 export interface OvItem {
   id: number;
   kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn"
-    | "task" | "plan" | "checks" | "verify" | "job" | "closed" | "deploy" | "remote";
+    | "task" | "plan" | "checks" | "verify" | "job" | "closed" | "deploy" | "remote" | "recap";
+  tokens?: number;
   env?: string;
   code?: number;
   tail?: string;

@@ -102,6 +102,15 @@ budgeted, resumable.
   tool calls, and with the 5-minute cache every wait rewrote its whole context (about half of its spend in the
   deploy tests of 2026-12-28). A single wait returns within 50 minutes, so the next call still reads the cache.
   The turn record shows the cache read and written.
+- **Recap after the cache expired** (`recap.py`): a conversation resumed after `cache_ttl` (or on another model,
+  which cannot read the cache) re-sends its whole context at the cache-write price. When the session's last prompt
+  holds `overseer.recap_min_tokens` or more (default 60000), a cheap model (role `overseer_recap`, Haiku with
+  DeepSeek Flash as fallback) condenses its transcript, and the turn starts a fresh session with the recap before
+  the message. The chat shows the recap (collapsed) and its cost, which counts towards the conversation's budget.
+  If the recap fails, the session is resumed as it is. On 2026-12-28 a one-line request after a day of silence cost
+  $1.03 for 242k tokens of context written again.
+- **Turn cost**: a resumed session's SDK result counts cost and model usage since the session started; the turn
+  records the difference (`engine.turn_cost`) and keeps the totals (`sdk_cost`, `sdk_models`) for the next turn.
 
 ## Telegram
 

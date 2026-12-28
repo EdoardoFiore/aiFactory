@@ -555,3 +555,51 @@ def test_a_delivery_pr_says_how_the_factory_checked_it(tmp_path):
     assert "`abc123def456`" in body and "**pass**" in body and "manca un test" in body and "fuori ambito" in body
     assert "1.50 $" in body and "i18n" in body
     assert delivery_body({"branch": "b", "items": []}) == "Branch `b`."
+
+
+def test_a_large_session_whose_cache_expired_restarts_from_a_recap(env, monkeypatch):
+    """Resuming would rewrite the whole expired context: a cheap model condenses it and a fresh session starts."""
+    import json
+    import time
+    from factory.overseer import recap
+    svc, tb, cid, state = env
+    conv = store.load(cid)
+    conv.update(sdk_session="s1", log=[{"n": 0, "ended": time.time() - 7200, "model": "claude-sonnet-5-6", "cost": 1.0}])
+    store.save(conv)
+    path = store.cdir(cid) / "claude" / "projects" / "x" / "s1.jsonl"
+    path.parent.mkdir(parents=True)
+    lines = [{"type": "user", "message": {"role": "user", "content": "Aggiorna la sezione docs"}},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "Fatto, branch factory/ov-1"},
+                                                           {"type": "tool_use", "name": "Bash", "input": {"command": "pnpm build"}}],
+                                               "usage": {"input_tokens": 5, "cache_read_input_tokens": 240000}}},
+             {"type": "assistant", "isSidechain": True, "message": {"content": [], "usage": {"input_tokens": 9}}}]
+    path.write_text("\n".join(json.dumps(x) for x in lines))
+    assert recap.context_tokens(path) == 240005
+    assert "UTENTE: Aggiorna" in recap._text(path) and "[strumento Bash]" in recap._text(path)
+
+    async def fake(conv, path, db, bus):
+        return "## Riassunto\nbranch factory/ov-1, docs aggiornate", 0.02
+    monkeypatch.setattr(recap, "make", fake)
+    c2, text = asyncio.run(svc._recap(store.load(cid), "apri la pr"))
+    assert c2["sdk_session"] is None and text.endswith("apri la pr") and "factory/ov-1" in text
+    item = [i for i in c2["items"] if i["kind"] == "recap"][-1]
+    assert item["tokens"] == 240005 and c2["spent"] == 0.02
+    # a fresh cache, a small context or no session: resumed as it is
+    conv = store.load(cid)
+    conv.update(sdk_session="s1", log=[{"n": 1, "ended": time.time() - 60, "model": "claude-sonnet-5-6"}])
+    assert recap.due(conv, "claude-sonnet-5-6") is None
+    assert recap.due(conv, "claude-haiku-5-5")  # another model cannot read this cache
+    monkeypatch.setattr(recap, "settings", lambda: {"min_tokens": 300000, "ttl_s": 3600})
+    conv["log"][0]["ended"] = time.time() - 7200
+    assert recap.due(conv, "claude-sonnet-5-6") is None
+
+
+def test_the_recap_model_runs_under_the_conversation_budget(env):
+    import json
+    from factory.overseer import recap
+    svc, tb, cid, state = env
+    path = store.cdir(cid) / "claude" / "projects" / "x" / "s2.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "ciao"}}))
+    text, cost = asyncio.run(recap.make(store.load(cid), path, svc.db, svc.bus))
+    assert text.startswith("[mock overseer_recap]") and cost < 0.01  # simulation
