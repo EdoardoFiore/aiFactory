@@ -109,6 +109,22 @@ the template it started with, a resume too: editing or deleting the template lat
 template naming a server that is not configured, or one with no default model, is refused before the run
 starts (simulated runs excepted).
 
+### Measuring the factory: the eval suite
+
+Impostazioni → **Eval** runs the scenarios of `evals/suite.yaml`: real requests (a feature, packaging for
+Docker, a VM, shared web hosting, a static host, a PaaS) on small fixture apps under `evals/apps/`. For each
+scenario the factory creates a fresh project from the app, gives the request to the overseer in delegated mode
+(questions get «decidi tu», a plan card is approved), and stops it at the scenario's budget or time. It then
+records the outcome (delivered, install trial of the delivered commit), the cost split between overseer and
+goldfish and by role and model, minutes, turns, model calls, plan and verifier rounds, reviews and trials,
+and deletes everything it made for the scenario (conversation, worktrees, boxes, runs, repository; the cost
+history stays). Results are in `DATA_DIR/evals/<id>.json`; each scenario is compared with its previous run in
+the same mode and with the same model template. Pick a template to compare role × model setups without
+changing the active one (the conversation and its goldfish keep it). A simulated run uses the offline engine
+and costs nothing: it checks the harness; a real run spends up to the sum of the chosen scenarios' budgets,
+within the daily cap. Eval conversations never ring Telegram. Add a scenario by appending it to the suite
+(and an app folder, committed, if a new stack is needed).
+
 ### Guided tour and demo project
 
 On first visit the panel opens a guided tour (16 steps, keyboard: → ← Esc) through keys,

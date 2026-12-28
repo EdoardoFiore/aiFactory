@@ -212,7 +212,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F1.19 | fatto | Ambiente demo esterno per progetto: chiave SSH generata dalla factory, impronta fissata, strumenti `demo_*` eseguiti dalla factory, modalità «solo comandi dichiarati» o «shell agente», sync dal branch, snapshot/reset, eventi e limiti (§11.11). Fatto: chiave e impronta, sync, comandi dichiarati o shell agente, controllo dell'URL, snapshot, pubblicazione con scheda, limiti ed eventi; da fare: anteprime su Docker remoto (`DOCKER_HOST=ssh://`) con reverse proxy |
 | F1.9 | da fare | Script degli agenti con rete: sandbox con proxy di uscita verso i soli host consentiti, credenziali aggiunte dal proxy, approvazione dello script |
 | F2.0 | da fare | App desktop (Tauri + backend incluso, Portachiavi) |
-| F2 | da fare | Eval: 20–30 task reali, confronto ruolo×modello (pass rate, costo, round), tuning dell'effort |
+| F2 | in corso | Eval: suite `evals/` (6 scenari su un'app Flask: funzione + 5 tipi di deploy), esecuzione come job simulata o reale, misure per ruolo×modello (esito, costo, tempo, round), confronto con il giro precedente, pulizia completa (fatto 2026-12-28). Da fare: altre app (Node, PHP, con database) fino a 20–30 scenari, primo giro reale, tuning dell'effort sui dati |
 | F3 | da fare | Batch API per gli audit notturni, schedulazione, GitHub/GitLab App per aprire le PR |
 | F4 | da fare | Multi-utente, permessi per ruolo, Postgres, Langfuse per il tracing |
 | F5 | da fare | Pass aggiuntivi della skill Cloudflare (lifecycle, entry-point, variant, dependency check) come step attivabili |

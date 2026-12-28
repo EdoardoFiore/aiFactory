@@ -592,6 +592,9 @@ class Overseer:
                 self.update_conv(cid, lambda c: c.update(status="working"))
                 conv = store.load(cid)
                 conv["turn_cap"] = self.turn_cap(conv)
+                if conv.get("model_profile"):  # this turn's roles under the conversation's own model template
+                    from ..config import RUN_PROFILE
+                    RUN_PROFILE.set(conv["model_profile"])
                 res = await self.engine(conv).run(conv, text, tb, emit)
             cost = float(res.get("cost") or 0)
             budget.record(cost)

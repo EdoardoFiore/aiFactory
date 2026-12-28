@@ -1,0 +1,77 @@
+# The factory's eval suite: real requests on small fixture apps, run end to end by the overseer in delegated mode
+# (factory/evals.py). Each scenario gets a fresh project (a copy of its app, committed), its own conversation and
+# budget; the factory then measures what it did (outcome, cost by role and model, time, turns, verifier and plan
+# rounds, reviews, install trials) and deletes everything it made for it. The cost history stays.
+# Simulated runs (the default) use the offline engine: they check the harness, at no cost. Real runs spend money
+# and are started only by the user.
+#
+#   app:      a folder under evals/apps (copied as the project's repository)
+#   request:  the user's message
+#   target:   deploy target recorded for the project (deploy.TARGETS), when the request is about packaging
+#   budget:   USD cap of the conversation (turns and goldfish together)
+#   minutes:  wall-clock cap; the conversation is stopped after it
+#   expect:   what counts as success: delivered (a delivery accepted by the factory's gates), trial (the install
+#             trial of the delivered commit passed)
+
+apps:
+  minibacheca: {path: evals/apps/minibacheca, about: "Flask + SQLite: una bacheca di note condivisa"}
+
+scenarios:
+  - id: feature-delete
+    app: minibacheca
+    request: >-
+      Aggiungi la possibilità di cancellare una nota: un pulsante accanto a ogni nota, con una conferma prima di
+      cancellare. Aggiorna i test.
+    budget: 3
+    minutes: 60
+    expect: [delivered]
+
+  - id: deploy-docker
+    app: minibacheca
+    target: docker
+    request: >-
+      Rendi l'app installabile come immagine Docker per un server: le note devono restare dopo un riavvio del
+      container. Scrivi le istruzioni di installazione.
+    budget: 3
+    minutes: 90
+    expect: [delivered, trial]
+
+  - id: deploy-vm
+    app: minibacheca
+    target: vm
+    request: >-
+      Voglio installare l'app su una VM Ubuntu pulita, come servizio che riparte da solo, con uno script di
+      installazione che si possa rilanciare per gli aggiornamenti. Scrivi le istruzioni.
+    budget: 3
+    minutes: 90
+    expect: [delivered, trial]
+
+  - id: deploy-web-hosting
+    app: minibacheca
+    target: web-hosting
+    request: >-
+      Ho un hosting web condiviso con supporto Python (Passenger) e nessun accesso root: prepara l'app per
+      pubblicarla lì, anche in una sottocartella del sito, con le istruzioni.
+    budget: 3
+    minutes: 90
+    expect: [delivered, trial]
+
+  - id: deploy-static
+    app: minibacheca
+    target: static
+    request: >-
+      Vorrei pubblicare la bacheca su un hosting solo statico (niente server): rendila usabile così e spiegami
+      cosa cambia per chi la usa.
+    budget: 2
+    minutes: 60
+    expect: [delivered]
+
+  - id: deploy-paas
+    app: minibacheca
+    target: paas
+    request: >-
+      Prepara l'app per una piattaforma PaaS che costruisce un'immagine dal repository e assegna la porta con la
+      variabile PORT; le note devono stare su un disco persistente. Scrivi le istruzioni.
+    budget: 3
+    minutes: 90
+    expect: [delivered, trial]

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><title>Minibacheca</title>
+<style>body{font-family:system-ui;max-width:40rem;margin:2rem auto}li{margin:.5rem 0}small{color:#666}</style></head>
+<body>
+<h1>Minibacheca</h1>
+<form method="post" action="{{ url_for('add_note') }}">
+  <input name="author" placeholder="Nome" required maxlength="40">
+  <input name="text" placeholder="Scrivi una nota" required maxlength="500">
+  <button>Pubblica</button>
+</form>
+<ul>
+{% for n in notes %}<li><b>{{ n.author }}</b>: {{ n.text }} <small>{{ n.created }}</small></li>
+{% else %}<li>Ancora nessuna nota.</li>{% endfor %}
+</ul>
+</body>
+</html>

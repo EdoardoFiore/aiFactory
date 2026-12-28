@@ -167,6 +167,8 @@ class Tasks:
             return {"error": "the conversation's budget is used up: ask the user to raise it"}
         cap = min(float(meta.get("max_usd") or 5), left)
         limits = {"max_usd": round(cap, 3), "pause_on_warn": False, "conversation": conv["id"]}
+        if conv.get("model_profile"):  # a conversation pinned to a model template (an eval run) keeps it
+            limits["model_profile"] = conv["model_profile"]
         try:
             rid = await runner.start(project_id if meta["needs_project"] or project_id else None, task, inputs,
                                      limits, simulate=bool(conv.get("mock")), allow_extra_branch=True)

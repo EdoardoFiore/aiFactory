@@ -6,6 +6,7 @@ import { deepMerge, useInterval, useKeys } from "../hooks";
 import { LimitsView, ModelsView, SkillsView } from "./Config";
 import ConnectionsPane from "./Connections";
 import DemoEnvsPane from "./DemoEnvs";
+import EvalsPane from "./Evals";
 
 type Notify = (msg: string, tone?: string) => void;
 
@@ -16,6 +17,7 @@ const SECTIONS = [
   { id: "messaging", label: "Messaggistica", sub: "Telegram, Discord" },
   { id: "models", label: "Modelli", sub: "template, server locali" },
   { id: "limits", label: "Limiti", sub: "spesa, durata, sandbox" },
+  { id: "evals", label: "Eval", sub: "prove della factory su app di esempio, confronto modelli" },
   { id: "skills", label: "Skill", sub: "flussi del Sovrintendente e istruzioni delle pipeline" },
   { id: "general", label: "Generale", sub: "mock, URL, server" },
   { id: "maintenance", label: "Manutenzione", sub: "container, copie di lavoro, immagini" },
@@ -71,6 +73,7 @@ export default function SettingsView(props: {
         {sec === "messaging" && <MessagingPane notify={props.notify} />}
         {sec === "models" && <ModelsView state={props.state} notify={props.notify} refreshState={props.refreshState} />}
         {sec === "limits" && <LimitsView state={props.state} notify={props.notify} />}
+        {sec === "evals" && <EvalsPane notify={props.notify} />}
         {sec === "skills" && <SkillsView />}
         {sec === "general" && <GeneralPane notify={props.notify} refreshState={props.refreshState} />}
         {sec === "maintenance" && <MaintenancePane notify={props.notify} />}

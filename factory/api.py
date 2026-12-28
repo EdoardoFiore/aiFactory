@@ -433,6 +433,43 @@ def _active_jobs() -> set[str]:
     return S.jobs.active_ids()
 
 
+class EvalIn(BaseModel):
+    scenarios: list[str] = []
+    simulate: bool = True
+    template: str = ""
+
+
+@app.get("/api/evals")
+def evals_list() -> dict:
+    """The eval suite (scenarios, the most a real run spends) and the latest runs."""
+    from . import evals as E
+    st = E.suite()
+    return {"scenarios": [{k: s[k] for k in ("id", "app", "target", "budget", "minutes", "expect", "request")}
+                          for s in st["scenarios"]], "estimate_usd": E.estimate(), "runs": E.results()}
+
+
+@app.get("/api/evals/{rid}")
+def evals_get(rid: str) -> dict:
+    from . import evals as E
+    try:
+        return E.result(rid)
+    except (OSError, ValueError):
+        raise HTTPException(404, "no such eval run")
+
+
+@app.post("/api/evals")
+async def evals_start(body: EvalIn) -> dict:
+    """Start the suite (or the chosen scenarios) as a job: simulated by default; a real run spends up to the sum
+    of the scenarios' budgets, within the factory's daily cap."""
+    from . import evals as E
+    if any(j.get("kind") == "eval" for j in S.jobs.list(active=True)):
+        raise HTTPException(409, "un'eval è già in corso")
+    try:
+        return E.start(S.overseer, S.db, S.runner, S.jobs, body.scenarios or None, body.simulate, body.template)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/maintenance")
 async def maintenance_report() -> dict:
     """What a cleanup would remove now (nothing is touched), plus the last automatic sweep."""

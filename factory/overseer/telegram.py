@@ -713,6 +713,8 @@ class OvTelegram:
             c = store.load(cid)
         except (KeyError, ValueError, OSError):
             return
+        if c.get("eval"):
+            return  # an eval run's conversation: the factory answers it, nobody's phone rings
         last = int(self.state["sent"].get(cid, 0))
         new = [i for i in c["items"] if i["id"] > last]
         if not new:

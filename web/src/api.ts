@@ -629,6 +629,50 @@ export interface ModelTemplate {
   changed: string[];
 }
 
+export interface EvalScenario {
+  id: string;
+  app: string;
+  target: string | null;
+  budget: number;
+  minutes: number;
+  expect: string[];
+  request: string;
+}
+
+export interface EvalScenarioResult {
+  id: string;
+  outcome?: string;
+  ok?: boolean;
+  cost?: number;
+  minutes?: number;
+  verify_rounds?: number;
+  plan_rounds?: number;
+  turns?: number;
+  api_calls?: number;
+  trials?: number;
+  trials_ok?: number;
+  questions?: number;
+  cost_overseer?: number;
+  cost_tasks?: number;
+  cache_read?: number;
+  cache_write?: number;
+  tasks?: Record<string, number>;
+  by_role?: Record<string, { cost: number; tokens_in: number; tokens_out: number }>;
+  error?: string;
+  delta?: { cost: number; minutes: number; verify_rounds: number; turns: number; ok_before?: boolean };
+}
+
+export interface EvalRun {
+  id: string;
+  started: number;
+  ended: number | null;
+  simulate: boolean;
+  template: string;
+  status: string;
+  totals: { scenarios?: number; ok?: number; cost?: number; minutes?: number; verify_rounds?: number };
+  scenarios: EvalScenarioResult[];
+}
+
 export interface ModelTemplates {
   active: string;
   roles: string[];
@@ -996,6 +1040,10 @@ export const api = {
       `/api/jobs?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`,
     ),
   cancelJob: (id: string) => req<Json>("POST", `/api/jobs/${id}/cancel`),
+  evals: () => req<{ scenarios: EvalScenario[]; estimate_usd: number; runs: EvalRun[] }>("GET", "/api/evals"),
+  evalRun: (id: string) => req<EvalRun>("GET", `/api/evals/${id}`),
+  evalStart: (scenarios: string[], simulate: boolean, template = "") =>
+    req<{ id: string; estimate_usd: number }>("POST", "/api/evals", { scenarios, simulate, template }),
   maintenance: () => req<{ preview: Sweep; summary: string; last: Sweep | null }>("GET", "/api/maintenance"),
   cleanup: () => req<{ report: Sweep; summary: string }>("POST", "/api/maintenance/cleanup"),
   connections: () => req<ConnectionsInfo>("GET", "/api/connections"),
