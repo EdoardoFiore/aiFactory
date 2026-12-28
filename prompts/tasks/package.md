@@ -14,7 +14,7 @@ repository (a git worktree on its own branch) installable on its deploy target, 
     "dockerfile": "Dockerfile",          // image targets: the factory builds it from the commit and runs it
     "os_image": "ubuntu:24.04",           // script targets instead: the system the app is installed on
     "app_dir": "/srv/app",               //   where the code is copied before `install`
-    "install": "sh deploy/install.sh",   //   run as root from app_dir, network on, idempotent
+    "install": "sh deploy/install.sh",   //   run as root from app_dir, network on; the trial runs it twice
     "start": "sh deploy/start.sh",       //   the service's command, in the foreground (no systemd in the trial)
     "units": ["deploy/app.service"],     // systemd units for a server (checked statically)
     "port": 8080, "health": "/healthz",  // where the started app answers (HTTP 2xx/3xx)
@@ -39,6 +39,8 @@ repository (a git worktree on its own branch) installable on its deploy target, 
 ## Rules
 - The real installation has no demo mode: demo accounts, seed and fake data only behind an explicit flag
   (e.g. `DEMO=1`), off by default. If the code shows them unconditionally, put them behind the flag.
+- `install` and `start` are the commands INSTALL.md gives the users, never a test harness: the trial proves what
+  they will run (it runs `install` twice itself, as an update would).
 - List in `smoke` the requests that prove the installed app does its core job (create one thing and read it back,
   a page that needs the database), with the status and the text expected: the trial sends them after `health`.
 - Secrets come from variables; never commit one. Backing services (database, cache, mail) are reachable on the

@@ -6,7 +6,8 @@ own. Two ways to try an installation, chosen by the manifest:
 
 - **image**: `dockerfile` is set. The factory builds it from the commit and runs the image.
 - **script**: `os_image` is set (e.g. ubuntu:24.04, or php:8.3-apache for shared web hosting). The factory
-  starts a container of that system, copies the commit to `app_dir`, runs `install` as root, then `start`.
+  starts a container of that system, copies the commit to `app_dir`, runs `install` as root twice (an update runs
+  it on an installed system), then `start`.
 
 Both ways then:
 - give the app the backing services of the project's environment (environment.py) on a network of their own,
@@ -127,8 +128,15 @@ def check_manifest(m: dict[str, Any] | None, root: Path) -> list[str]:
             out.append("start mancante")
     if trial != "none" and not m.get("port"):
         out.append("port mancante")
-    if not (root / str(m.get("instructions") or "INSTALL.md")).is_file():
+    doc = root / str(m.get("instructions") or "INSTALL.md")
+    if not doc.is_file():
         out.append(f"{m.get('instructions') or 'INSTALL.md'} non trovato")
+    elif trial == "script" and m.get("install"):
+        # the trial must run what the users are told to run, not a harness of its own
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        files = [t for t in re.findall(r"[\w./-]+", str(m["install"])) if (root / t).is_file()]
+        if files and not any(f in text or Path(f).name in text for f in files):
+            out.append(f"install ({m['install']}) non compare in {doc.name}: la prova deve eseguire lo script delle istruzioni")
     out += smoke_problems(m)
     for u in m.get("units") or []:
         p = root / str(u)
@@ -302,6 +310,12 @@ async def trial(repo: Path, ref: str, project_id: str | None, log: Any = None, k
             code, out = await _docker("exec", "-w", app_dir, name, "sh", "-c", str(m["install"]),
                                       timeout=float(m.get("install_timeout_s") or 1800))
             step(f"installazione ({m['install']})", code == 0, out)
+            if code:
+                return res
+            # an update runs the same script on an installed system: it must succeed again
+            code, out = await _docker("exec", "-w", app_dir, name, "sh", "-c", str(m["install"]),
+                                      timeout=float(m.get("install_timeout_s") or 1800))
+            step("seconda installazione (lo script va rieseguito per gli aggiornamenti)", code == 0, out)
             if code:
                 return res
             code, out = await _docker("exec", "-d", "-w", app_dir, name, "sh", "-c",

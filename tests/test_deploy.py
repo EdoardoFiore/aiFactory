@@ -72,3 +72,15 @@ def test_the_dev_box_follows_the_detected_runtime():
     assert image_for("node:22-alpine3.20") == "node:22"
     assert image_for("golang:1.23-alpine") == "golang:1.23"
     assert image_for("php:8.3-cli") is None and image_for(None) is None
+
+
+def test_the_trial_runs_the_install_script_the_instructions_give(tmp_path):
+    from factory import deploy as D
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "deploy" / "install.sh").write_text("echo")
+    (tmp_path / "tests" / "reinstall.sh").write_text("echo")
+    (tmp_path / "INSTALL.md").write_text("Run `sudo sh deploy/install.sh`.")
+    m = {"type": "vm", "os_image": "ubuntu:24.04", "install": "sh deploy/install.sh", "start": "sh x", "port": 8000}
+    assert D.check_manifest(m, tmp_path) == []
+    assert "non compare" in D.check_manifest({**m, "install": "sh tests/reinstall.sh"}, tmp_path)[0]
