@@ -537,3 +537,21 @@ def test_a_review_after_fixes_reads_only_the_diff_since_the_last_one(tmp_path, m
     assert entry["follows"] == "rv1" and [t["id"] for t in T.review_chain(c, "run1")] == ["run1", "rv1"]
     asyncio.run(T.Tasks(tb).start("review", {"focus": "f", "full": True}))  # the whole cycle on request
     assert started[1]["base"] == c0 and "previous" not in started[1]
+
+
+def test_a_delivery_pr_says_how_the_factory_checked_it(tmp_path):
+    from factory import config as C
+    from factory.overseer.prbody import delivery_body
+    adir = C.DATA_DIR / "runs" / "rvx" / "artifacts"
+    adir.mkdir(parents=True)
+    (adir / "report.md").write_text("# Revisione\n- [medium] manca un test", encoding="utf-8")
+    conv = {"title": "note", "branch": "factory/ov-x", "spent": 1.2, "tasks_spent": 0.3, "items": [
+        {"kind": "delivery", "summary": "Cancellazione delle note", "claims": ["pulsante con conferma"],
+         "criteria": ["una nota cancellata sparisce"], "checks": ["test: ok"], "head": "abc123def4567",
+         "verify": {"verdict": "pass", "summary": "tutto provato"}, "reviews": ["rvx"],
+         "answers": [{"finding": "stile", "reason": "fuori ambito"}], "waivers": [], "open_points": ["i18n"]}]}
+    body = delivery_body(conv, "Chiude #3")
+    assert body.startswith("Chiude #3") and "Cancellazione delle note" in body and "- [x] una nota cancellata" in body
+    assert "`abc123def456`" in body and "**pass**" in body and "manca un test" in body and "fuori ambito" in body
+    assert "1.50 $" in body and "i18n" in body
+    assert delivery_body({"branch": "b", "items": []}) == "Branch `b`."

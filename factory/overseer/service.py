@@ -390,6 +390,9 @@ class Overseer:
         if not proj or self.jobs is None:
             return self.post(cid, f"Azione «{found.get('label')}» approvata ma non eseguibile qui (nessun progetto).", via=via)
         from .. import gitops
+        if action == "pr":  # the body says how the factory checked the delivery, from its own records
+            from .prbody import delivery_body
+            args = {**args, "body": delivery_body(store.load(cid), str(args.get("body") or ""))}
         try:
             job = gitops.start_job(self.jobs, self.db, proj, action, args, (found.get("detail") or {}).get("title") or action)
         except Exception as e:  # noqa: BLE001

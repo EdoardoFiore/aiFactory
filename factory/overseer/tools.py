@@ -703,6 +703,9 @@ class ToolBox:
             if p.get("blocked"):
                 return f"error: {p['blocked']}"
             detail = {"title": p.get("title"), "steps": p.get("steps"), "warnings": p.get("warnings"), "args": p["args"]}
+            if action == "pr" and any(i.get("kind") == "delivery" for i in conv.get("items") or []):
+                detail["steps"] = [*(detail["steps"] or []), "descrizione: il resoconto dell'ultima consegna e come "
+                                   "l'ha verificata la factory (controlli, revisioni, installazione, verificatore)"]
         elif action == "environment":
             found = self._env_found()
             if not found:
