@@ -209,6 +209,59 @@ class ToolBox:
                                                seconds=r.get("seconds"))))
         return r
 
+    # -- external demo environment (SSH, run by the factory) ---------------------------------------------------
+    async def demo_env(self, action: str = "list", env: str = "", command: str = "", path: str = "/") -> str:
+        """list | sync | run (a declared command) | exec (free command, disposable servers in agent mode) | logs |
+        check | snapshot | restore | deploy (a card: sync and the declared deploy after the user's yes)."""
+        from .. import demoenv as DE
+        conv = self.conv()
+        envs = DE.list_all(conv.get("project_id"))
+        if action == "list":
+            return json.dumps([{k: e.get(k) for k in ("id", "name", "host", "url", "mode", "disposable", "kind", "project_id")}
+                               | {"commands": sorted(e.get("commands") or {}), "snapshot": sorted(e.get("snapshot") or {}),
+                                  "ready": e["key"] and e["pinned"]} for e in envs], ensure_ascii=False) if envs else \
+                "no demo environment declared: the user adds one in Impostazioni → Ambienti demo (SSH key by the factory)"
+        e = next((x for x in envs if x["id"] == env), envs[0] if len(envs) == 1 and not env else None)
+        if not e:
+            return "error: name the environment (`env`: its id, see list)"
+        if not (e["key"] and e["pinned"]):
+            return "error: the environment is not ready (the user generates the key and confirms the server's fingerprint)"
+        if action == "check":
+            return json.dumps(DE.check(e, path), ensure_ascii=False)
+        if action == "deploy":
+            return await self.request_action("demo_deploy", {"env": e["id"]}, command or "Pubblicazione sull'ambiente demo")
+        used = int(conv.get("demoenv_calls") or 0)
+        if not DE.counter_ok(used, e):
+            return f"error: this conversation used its {e.get('max_commands')} calls to the environment"
+        t0 = time.time()
+        if action == "sync":
+            head = await self._head()
+            if not head or not conv.get("workspace"):
+                return "error: no commit to sync"
+            code, out = await DE.sync(e, Path(conv["workspace"]), head)
+            what = f"sync {head[:10]}"
+        elif action == "run":
+            code, out = await DE.run_named(e, command)
+            what = command
+        elif action == "logs":
+            code, out = await DE.run_named(e, "logs")
+            what = "logs"
+        elif action == "exec":
+            code, out = await DE.run_free(e, command)
+            what = f"$ {command[:200]}"
+        elif action in ("snapshot", "restore"):
+            code, out = await DE.snapshot(e, "create" if action == "snapshot" else "restore")
+            what = action
+        else:
+            return "error: action is one of list, sync, run, exec, logs, check, snapshot, restore, deploy"
+        secs = round(time.time() - t0, 1)
+        self._update(lambda c: (c.update(demoenv_calls=int(c.get("demoenv_calls") or 0) + 1),
+                                store.add_item(c, "remote", env=e.get("name") or e["host"], what=what, code=code,
+                                               tail=out[-1500:], seconds=secs)))
+        self.svc.bus.publish(None, "log", None, message=f"ambiente demo {e.get('name') or e['host']}: {what} → exit {code}")
+        return json.dumps({"exit": code, "output": out[-6000:], "seconds": secs,
+                           "calls_left": int(e.get("max_commands") or 60) - used - 1}, ensure_ascii=False)
+
     def _deploy_brief(self) -> str:
         rec = self.deploy_target()
         if rec and rec.get("type"):
@@ -626,6 +679,16 @@ class ToolBox:
             warns = [f"livello C: {r}" for r in found.get("reasons") or []] if found.get("level") == "C" else []
             detail = {"title": f"Ambiente del progetto (livello {found['level']}, da {found.get('source')})",
                       "steps": steps, "warnings": warns, "args": {"spec": found}}
+        elif action == "demo_deploy":
+            from .. import demoenv as DE
+            e = DE.get(str(args.get("env") or ""))
+            if not e:
+                return "error: unknown demo environment"
+            steps = [f"sync dell'ultimo commit in {e['workdir']}/app su {e['user']}@{e['host']}"]
+            steps += [f"{n}: {e['commands'][n]}" for n in ("install", "migrate", "deploy", "start") if (e.get("commands") or {}).get(n)]
+            detail = {"title": f"Pubblicazione su {e.get('name') or e['host']}", "steps": steps,
+                      "warnings": [] if e.get("disposable") else ["server non dichiarato sacrificabile"],
+                      "args": {"env": e["id"]}}
         elif action == "budget":
             try:
                 v = float(args.get("max_usd"))
@@ -635,12 +698,13 @@ class ToolBox:
                 return "error: max_usd out of range"
             detail = {"title": f"Budget della conversazione a ${v:.2f}", "steps": [], "warnings": [], "args": {"max_usd": v}}
         else:
-            return f"error: action is one of {', '.join([*self.GIT_ACTIONS, 'budget', 'environment'])}; model, limits and key " \
+            return f"error: action is one of {', '.join([*self.GIT_ACTIONS, 'budget', 'environment', 'demo_deploy'])}; model, limits and key " \
                    "changes are made by the user in Impostazioni (say what to change)"
 
         def add(c: dict[str, Any]) -> None:
             store.add_item(c, "card", card="action", action=action,
-                           label=self.GIT_ACTIONS.get(action, {"environment": "ambiente del progetto"}.get(action, "budget")),
+                           label=self.GIT_ACTIONS.get(action, {"environment": "ambiente del progetto",
+                                                               "demo_deploy": "pubblicazione sull'ambiente demo"}.get(action, "budget")),
                            detail=detail, why=str(why)[:1500], answered=False, questions=[])
         self._update(add)
         return ("The action is shown to the user as a card to approve. End your turn now with one short sentence: "

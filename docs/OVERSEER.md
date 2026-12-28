@@ -69,6 +69,15 @@ budgeted, resumable.
   the named system (Ubuntu for a VM, an equivalent image for shared web hosting) running the install script and
   the start command, no systemd — with the environment's services and no `DEMO`, and waits for the health URL.
   The trial is a delivery gate (waivable with a reason) and can be run from the project page.
+- **External demo environment** (`factory/demoenv.py`, Impostazioni → Ambienti demo): a disposable server
+  declared by the user, reached over SSH by the factory only. The factory generates the key (only the public half
+  is shown, for authorized_keys with `restrict`), the user confirms the server's fingerprint, which is then
+  pinned (strict checking, no forwarding). The elephant's `demo_env` tool syncs a commit (git archive to
+  <workdir>/app: the only way code gets there), runs the declared commands (or free ones on a server declared
+  disposable in agent mode), checks the public URL, takes and restores snapshots with declared commands;
+  every call is an item of the conversation with masked output, counted against the environment's limit.
+  Publishing (sync + install/migrate/deploy/start) is an approval card. A host equal to a connection's
+  (production) is refused.
 - **Skills** (`skills/overseer/`): `interview` (design tree, rounds with recommended answers, facts looked up
   by goldfish; adapted from Matt Pocock's grill-with-docs), `domain-docs` (GLOSSARY.md and docs/adr/ in the
   repository), `new-product`, `feature`, `review`, `deliver`. The vendored `frontend-design` plugin

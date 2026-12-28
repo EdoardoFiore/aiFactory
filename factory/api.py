@@ -546,6 +546,47 @@ async def project_deploy_trial(pid: str, ref: str = "HEAD") -> dict:
     return S.jobs.start("deploy-trial", f"Prova di installazione · {p['name']}", work, project_id=pid)
 
 
+# -- external demo environments (SSH) -------------------------------------------------------------------------
+
+@app.get("/api/demoenvs")
+def demoenvs_list(project_id: str = "") -> list[dict]:
+    from . import demoenv
+    return demoenv.list_all(project_id or None)
+
+
+@app.post("/api/demoenvs")
+def demoenvs_save(body: dict[str, Any]) -> dict:
+    from . import demoenv
+    try:
+        return demoenv.save({k: v for k, v in body.items() if k not in ("public_key", "pinned", "key")})
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/demoenvs/{eid}")
+def demoenvs_delete(eid: str) -> dict:
+    from . import demoenv
+    demoenv.delete(eid)
+    return {"ok": True}
+
+
+@app.post("/api/demoenvs/{eid}/{op}")
+async def demoenvs_op(eid: str, op: str) -> dict:
+    """key (generate the pair), scan (read the host key), pin (confirm it), test (connect)."""
+    from . import demoenv
+    fn = {"key": demoenv.generate_key, "scan": demoenv.scan_host, "test": demoenv.test}.get(op)
+    try:
+        if op == "pin":
+            return demoenv.pin_host(eid)
+        if not fn:
+            raise HTTPException(404, "unknown operation")
+        return await fn(eid)
+    except KeyError:
+        raise HTTPException(404, "no such environment")
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
 @app.delete("/api/projects/{pid}/environment")
 def project_environment_forget(pid: str) -> dict:
     from . import projectdata

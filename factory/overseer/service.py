@@ -350,6 +350,28 @@ class Overseer:
             return self.post(cid, f"Budget della conversazione portato a ${float(args['max_usd']):.2f}.", via=via)
         conv = store.load(cid)
         proj = self.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        if action == "demo_deploy":
+            from .. import demoenv as DE
+            e = DE.get(str(args.get("env") or ""))
+            ws = conv.get("workspace")
+            if not e or not ws:
+                return self.post(cid, "Pubblicazione approvata ma non eseguibile: ambiente o workspace mancante.", via=via)
+            from .. import workspace as W
+            head = (await W.git("rev-parse", "HEAD", cwd=Path(ws))).strip()
+            log = []
+            code, out = await DE.sync(e, Path(ws), head)
+            log.append(f"sync {head[:10]} → exit {code}\n{out[-800:]}")
+            for n in ("install", "migrate", "deploy", "start"):
+                if code or not (e.get("commands") or {}).get(n):
+                    continue
+                code, out = await DE.run_named(e, n)
+                log.append(f"{n} → exit {code}\n{out[-1200:]}")
+            chk = DE.check(e) if e.get("url") and not code else None
+            self.update_conv(cid, lambda c: store.add_item(c, "remote", env=e.get("name") or e["host"], what="pubblicazione",
+                                                           code=code, tail="\n\n".join(log)[-1500:], seconds=0))
+            return self.post(cid, f"Pubblicazione su {e.get('name') or e['host']} approvata ed eseguita dalla factory: "
+                                  f"{'riuscita' if not code else 'fallita'}.\n" + "\n\n".join(log)[-5000:]
+                             + (f"\nControllo di {chk.get('url')}: HTTP {chk.get('status')}" if chk else ""), via=via)
         if action == "environment" and proj:
             from .. import environment, projectdata
             from .. import workspace as W

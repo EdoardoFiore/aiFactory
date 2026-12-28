@@ -5,12 +5,14 @@ import { ProviderIcon } from "../components/Provider";
 import { deepMerge, useInterval, useKeys } from "../hooks";
 import { LimitsView, ModelsView, SkillsView } from "./Config";
 import ConnectionsPane from "./Connections";
+import DemoEnvsPane from "./DemoEnvs";
 
 type Notify = (msg: string, tone?: string) => void;
 
 const SECTIONS = [
   { id: "keys", label: "Chiavi API", sub: "provider LLM, ricerca web" },
   { id: "connections", label: "Connessioni", sub: "API di terze parti, gestionali" },
+  { id: "demo", label: "Ambienti demo", sub: "server SSH sacrificabili per provare il prodotto" },
   { id: "messaging", label: "Messaggistica", sub: "Telegram, Discord" },
   { id: "models", label: "Modelli", sub: "template, server locali" },
   { id: "limits", label: "Limiti", sub: "spesa, durata, sandbox" },
@@ -65,6 +67,7 @@ export default function SettingsView(props: {
       <div className="settings__body">
         {sec === "keys" && <KeysPane notify={props.notify} refreshState={props.refreshState} />}
         {sec === "connections" && <ConnectionsPane notify={props.notify} onExplore={props.onExplore} />}
+        {sec === "demo" && <DemoEnvsPane notify={props.notify} />}
         {sec === "messaging" && <MessagingPane notify={props.notify} />}
         {sec === "models" && <ModelsView state={props.state} notify={props.notify} refreshState={props.refreshState} />}
         {sec === "limits" && <LimitsView state={props.state} notify={props.notify} />}

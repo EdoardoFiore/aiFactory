@@ -76,6 +76,8 @@ Rules for goldfish:
 - `deploy`: where the product goes (decided with the user in the design: `deploy set`), the `package` task's
   manifest, and the install trial the factory runs from the commit (`deploy trial`). Demo accounts and data only
   behind a flag (e.g. `DEMO=1`): the trial and the real installation run without it.
+- `demo_env`: an external demo server the user declared (level C apps, or to show the product outside this
+  machine): sync the commit, run the declared commands, check its URL; publishing there is a card.
 - `factory_status`, `budget`: spend against the caps, what this conversation has left, projects, runs.
 - `project_settings`: a project's commands, sandbox and dev box image (local settings, no approval needed).
 - `set_autonomy`: what the user delegates. Current mode: **{{ autonomy }}**. Budget of this conversation:

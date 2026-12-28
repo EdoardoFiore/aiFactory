@@ -179,7 +179,10 @@ export interface OvQuestion {
 export interface OvItem {
   id: number;
   kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn"
-    | "task" | "plan" | "checks" | "verify" | "job" | "closed" | "deploy";
+    | "task" | "plan" | "checks" | "verify" | "job" | "closed" | "deploy" | "remote";
+  env?: string;
+  code?: number;
+  tail?: string;
   what?: string;
   steps?: { name: string; ok: boolean }[];
   seconds?: number;
@@ -970,6 +973,10 @@ export const api = {
   confirmEnv: (pid: string, commit: boolean) =>
     req<{ confirmed: EnvSpec; job?: Job }>("POST", `/api/projects/${pid}/environment`, { commit }),
   forgetEnv: (pid: string) => req<Json>("DELETE", `/api/projects/${pid}/environment`),
+  demoEnvs: () => req<DemoEnv[]>("GET", "/api/demoenvs"),
+  saveDemoEnv: (e: Partial<DemoEnv>) => req<DemoEnv>("POST", "/api/demoenvs", e),
+  deleteDemoEnv: (id: string) => req<Json>("DELETE", `/api/demoenvs/${id}`),
+  demoEnvOp: (id: string, op: "key" | "scan" | "pin" | "test") => req<Json>("POST", `/api/demoenvs/${id}/${op}`),
   projectDeploy: (pid: string) => req<DeployInfo>("GET", `/api/projects/${pid}/deploy`),
   setDeploy: (pid: string, type: string, why: string) => req<Json>("POST", `/api/projects/${pid}/deploy`, { type, why }),
   deployTrial: (pid: string) => req<Job>("POST", `/api/projects/${pid}/deploy/trial`),
@@ -1200,4 +1207,26 @@ export interface DeployInfo {
   targets: Record<string, { label: string; hint: string }>;
   manifest: Json | null;
   problems: string[] | null;
+}
+
+export interface DemoEnv {
+  id: string;
+  name: string;
+  project_id: string | null;
+  host: string;
+  port: number;
+  user: string;
+  workdir: string;
+  url: string;
+  kind: string;
+  mode: "declared" | "agent";
+  disposable: boolean;
+  demo: boolean;
+  commands: Record<string, string>;
+  snapshot: { create?: string; restore?: string };
+  max_commands: number;
+  timeout_s: number;
+  public_key: string;
+  pinned: boolean;
+  key: boolean;
 }

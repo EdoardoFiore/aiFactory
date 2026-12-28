@@ -570,6 +570,13 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
                 {it.seconds ? ` · ${Math.round(it.seconds)} s` : ""}
               </div>
             );
+          case "remote":
+            return (
+              <div key={it.id} className={`ov-sys ${it.code ? "t-bad" : ""}`} title={it.tail}>
+                ambiente demo {it.env}: {it.what} → exit {it.code}
+                {it.seconds ? ` · ${it.seconds} s` : ""}
+              </div>
+            );
           case "closed":
             return (
               <div key={it.id} className="ov-sys">

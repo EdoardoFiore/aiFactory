@@ -258,6 +258,18 @@ class RealEngine:
         async def deploy(a: dict[str, Any]) -> dict[str, Any]:
             return ok(await tb.deploy(str(a.get("action") or "show"), str(a.get("target") or ""), str(a.get("why") or "")))
 
+        @tool("demo_env", "An external demo server the user declared (SSH run by the factory: you never see a key). "
+              "action: list, sync (the last commit to <workdir>/app: the only way code gets there), run (one of the "
+              "declared commands: install, migrate, start, stop, test, deploy, logs), exec (a free command: only on a "
+              "server declared disposable in agent mode), logs, check (HTTP of its public URL + path), snapshot, "
+              "restore, deploy (a card: sync and the declared deploy after the user's yes). Every call is recorded "
+              "and counted. Fixes go through the workspace and a commit, then sync: the branch is the truth.",
+              {"type": "object", "properties": {"action": {"type": "string"}, "env": {"type": "string"},
+                                                "command": {"type": "string"}, "path": {"type": "string"}}})
+        async def demo_env(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.demo_env(str(a.get("action") or "list"), str(a.get("env") or ""),
+                                        str(a.get("command") or ""), str(a.get("path") or "/")))
+
         @tool("checks_list", "The check commands the factory will run for this project.", {})
         async def checks_list(a: dict[str, Any]) -> dict[str, Any]:
             return ok(tb.checks_list())
@@ -317,7 +329,7 @@ class RealEngine:
 
         tools = [ask_user, project_list, project_create, project_open, demo, demo_stop, screenshot, set_autonomy,
                  budget, deliver, task_start, task_wait, task_status, task_cancel, plan_submit, checks_run, checks_list,
-                 checks_set, environment, deploy, factory_status, project_settings, project_clone, request_action]
+                 checks_set, environment, deploy, demo_env, factory_status, project_settings, project_clone, request_action]
         server = create_sdk_mcp_server("factory", tools=tools)
 
         async def pre_tool(inp: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
