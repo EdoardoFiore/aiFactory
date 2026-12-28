@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, api, type FactoryState, type KeyStatus, type Messaging, type PrefsInfo, type Sweep } from "../api";
+import { ago, api, type GhAppStatus, type FactoryState, type KeyStatus, type Messaging, type PrefsInfo, type Sweep } from "../api";
 import { Empty, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { deepMerge, useInterval, useKeys } from "../hooks";
@@ -210,6 +210,7 @@ function KeysPane(props: { notify: Notify; refreshState: () => void }) {
           GROUPS.map(([g, title]) => (
             <section key={g}>
               <div className="section-title">{title}</div>
+              {g === "code" && <GitHubAppBox notify={props.notify} />}
               <table className="table keys">
                 <tbody>
                   {keys
@@ -223,6 +224,110 @@ function KeysPane(props: { notify: Notify; refreshState: () => void }) {
           ))
         )}
       </Pane>
+    </div>
+  );
+}
+
+/** The factory's own GitHub App: created and installed from here, in place of a personal token. */
+function GitHubAppBox(props: { notify: Notify }) {
+  const [st, setSt] = useState<{ app?: GhAppStatus; via?: string | null; user: Record<string, unknown> | null } | null>(null);
+  const [org, setOrg] = useState("");
+  const load = () => api.githubMe().then(setSt).catch(() => setSt({ user: null }));
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 10000); // the connection ends in another tab
+    return () => clearInterval(t);
+  }, []);
+  const app = st?.app;
+  const connect = async () => {
+    try {
+      const f = await api.githubAppStart(org.trim());
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = f.action;
+      form.target = "_blank";
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "manifest";
+      input.value = f.manifest;
+      form.appendChild(input);
+      document.body.appendChild(form);
+      form.submit();
+      form.remove();
+      props.notify("Conferma su GitHub nella nuova scheda, poi scegli i repository", "ok");
+    } catch (e) {
+      props.notify(String((e as Error).message), "bad");
+    }
+  };
+  const login = async () => {
+    try {
+      window.open((await api.githubAppLogin()).url, "_blank");
+    } catch (e) {
+      props.notify(String((e as Error).message), "bad");
+    }
+  };
+  const disconnect = async () => {
+    if (!confirm("Scollegare l'app GitHub dalla factory? Le sue credenziali vengono cancellate qui; l'app resta su GitHub finché non la elimini.")) return;
+    const r = await api.githubAppDisconnect();
+    props.notify("App scollegata" + (r.settings_url ? ": per eliminarla del tutto aprila su GitHub (Advanced → Delete)" : ""), "ok");
+    if (r.settings_url) window.open(r.settings_url, "_blank");
+    load();
+  };
+  return (
+    <div className="ghapp small">
+      {!app?.app ? (
+        <>
+          <p>
+            <b>App GitHub della factory</b> (consigliato, al posto del token personale): la factory crea una sua app privata sul tuo
+            account, tu la installi scegliendo «All repositories» (anche quelli futuri) o solo alcuni, e da lì usa un token che si
+            rinnova da solo e vale solo dove l'app è installata. Nessun token da copiare.
+          </p>
+          <div className="actions">
+            <button className="btn btn--primary" onClick={connect}>
+              Collega GitHub
+            </button>
+            <label>
+              per un'organizzazione (facoltativo){" "}
+              <input value={org} onChange={(e) => setOrg(e.target.value)} placeholder="nome-organizzazione" size={18} />
+            </label>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>
+            <b>App GitHub</b>{" "}
+            <a href={app.app.html_url} target="_blank" rel="noreferrer">
+              {app.app.name}
+            </a>{" "}
+            di {app.app.owner}:{" "}
+            {app.connected ? (
+              <span className="t-ok">
+                collegata come {app.user}
+                {app.expires ? ` · token rinnovato da solo (scade ${ago(app.expires)})` : ""}
+              </span>
+            ) : (
+              <span className="t-warn">da autorizzare</span>
+            )}
+            {st?.via === "token" && <span className="dim"> · ora si usa il token personale</span>}
+          </p>
+          {app.error && <p className="bad">{app.error}</p>}
+          <div className="actions">
+            {app.install_url && (
+              <a className="btn" href={app.install_url} target="_blank" rel="noreferrer">
+                Scegli i repository
+              </a>
+            )}
+            {app.needs_login && (
+              <button className="btn btn--primary" onClick={login}>
+                Accedi di nuovo
+              </button>
+            )}
+            <button className="btn btn--bad" onClick={disconnect}>
+              Scollega
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

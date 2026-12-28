@@ -1,6 +1,7 @@
 """GitHub discovery and repository cloning.
 
-The token (GITHUB_TOKEN, set in Settings → Chiavi API) is read from the environment. For cloning it is
+The token is the factory's GitHub App user token (ghapp.py, «Collega GitHub») or else a personal token
+(GITHUB_TOKEN, set in Settings → Chiavi API). For cloning it is
 passed to git through GIT_CONFIG_* environment variables as an HTTP header, so it never appears in
 the command line, in the clone's .git/config or in the remote URL.
 
@@ -26,7 +27,9 @@ URL_RX = re.compile(r"^https://([A-Za-z0-9.-]+)(?::\d+)?/([A-Za-z0-9._~/-]+?)(?:
 
 
 def token() -> str:
-    return os.environ.get("GITHUB_TOKEN", "").strip()
+    """The factory's GitHub App token (ghapp.py) while it is valid, else the personal token (GITHUB_TOKEN)."""
+    from . import ghapp
+    return ghapp.current_token() or os.environ.get("GITHUB_TOKEN", "").strip()
 
 
 def _headers() -> dict[str, str]:

@@ -526,7 +526,17 @@ collaborator and organisation ones), a public repository found with GitHub searc
 git URL (`owner/repo` is short for github.com). Clones go to `data/repos/<name>` and are registered
 as projects; then run onboarding.
 
-- Connect GitHub with a fine-grained personal access token in **Chiavi API → GitHub** (read access
+- **Collega GitHub** (Chiavi API → Codice) connects the factory's own GitHub App instead of a token. The
+  factory posts an app manifest to GitHub (your account, or an organization you name); you confirm there, then
+  install the app on «All repositories» (future ones included) or on the ones you choose, and authorize it. The
+  factory keeps the app's credentials and a user token that it renews before it expires (8 hours, refresh for
+  6 months) in `DATA_DIR/github_app.json` (0600); nothing reaches the browser, the models or the logs. The token
+  works only on the repositories the app is installed on, with its permissions (contents, pull requests, issues,
+  workflows, CI status, repository creation). «Scegli i repository» changes the installation, «Accedi di nuovo»
+  authorizes again if the renewal stopped, «Scollega» forgets it here (delete the app on GitHub to remove it
+  there). The app is private: a repository of an organization needs an app created for that organization. While
+  the app is connected it wins over a personal token.
+- Or connect GitHub with a fine-grained personal access token in **Chiavi API → GitHub** (read access
   to *Contents* and *Metadata* of the repositories you want is enough). Search of public
   repositories works without a token, with a lower rate limit.
 - The token reaches git through `GIT_CONFIG_*` environment variables as an HTTP header, only for

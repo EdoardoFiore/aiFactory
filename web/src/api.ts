@@ -691,6 +691,18 @@ export interface Schedule {
   last: { at: number; run?: string; why?: string; error?: string; skipped?: string } | null;
 }
 
+export interface GhAppStatus {
+  connected: boolean;
+  pending?: boolean;
+  app: { slug: string; name: string; owner: string; html_url: string } | null;
+  user?: string | null;
+  expires?: number;
+  refresh_expires?: number;
+  error?: string;
+  install_url?: string;
+  needs_login?: boolean;
+}
+
 export interface ModelTemplates {
   active: string;
   roles: string[];
@@ -1030,7 +1042,10 @@ export const api = {
   asstSend: (id: string, text: string) => req<AsstSession>("POST", `/api/assistant/sessions/${id}/messages`, { text }),
   asstCard: (id: string, card: string, body: { action: string; value?: string; payload?: Json; note?: string }) =>
     req<AsstSession>("POST", `/api/assistant/sessions/${id}/cards/${card}`, body),
-  githubMe: () => req<{ connected: boolean; user: Json | null }>("GET", "/api/github/me"),
+  githubMe: () => req<{ connected: boolean; user: Json | null; app?: GhAppStatus; via?: string | null }>("GET", "/api/github/me"),
+  githubAppStart: (org = "") => req<{ action: string; manifest: string }>("POST", "/api/github/app/start", { org }),
+  githubAppLogin: () => req<{ url: string }>("POST", "/api/github/app/login"),
+  githubAppDisconnect: () => req<{ ok: boolean; settings_url?: string }>("DELETE", "/api/github/app"),
   githubRepos: (q = "") => req<GhRepo[]>("GET", `/api/github/repos?q=${encodeURIComponent(q)}`),
   githubSearch: (q: string) => req<GhRepo[]>("GET", `/api/github/search?q=${encodeURIComponent(q)}`),
   detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),

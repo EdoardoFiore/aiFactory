@@ -121,6 +121,16 @@ async def lifespan(app: FastAPI):
                 S.bus.publish(None, "warning", None, message=f"spegnimento dev box inattive: {e}")
     idler = asyncio.create_task(idle_boxes_forever())
 
+    async def github_token_forever() -> None:
+        from . import ghapp
+        while True:
+            try:
+                await ghapp.refresh()
+            except Exception as e:  # noqa: BLE001
+                S.bus.publish(None, "warning", None, message=f"rinnovo del token GitHub: {e}")
+            await asyncio.sleep(300)
+    ghtok = asyncio.create_task(github_token_forever())
+
     async def schedules_forever() -> None:
         from . import schedules as SC
         await asyncio.sleep(20)  # interrupted runs resume first
@@ -135,7 +145,8 @@ async def lifespan(app: FastAPI):
     sweeper.cancel()
     idler.cancel()
     scheduler.cancel()
-    await asyncio.gather(sweeper, idler, scheduler, return_exceptions=True)
+    ghtok.cancel()
+    await asyncio.gather(sweeper, idler, scheduler, ghtok, return_exceptions=True)
     # stop runs and jobs, then wait for their own cleanup (containers, worktrees, wip commits)
     tasks = [t for t in S.runner.tasks.values() if not t.done()]
     S.runner.stopping = True  # their status: interrupted, resumed at the next start
@@ -188,9 +199,10 @@ async def auth(request: Request, call_next):
     # them with Origin and Sec-Fetch-Site. Only the panel itself may change anything.
     if request.method not in ("GET", "HEAD", "OPTIONS") and _cross_site(request):
         return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
-    # The OAuth callback is a browser redirect from the identity provider: it cannot carry the token,
-    # and the single-use random state it must present authenticates it instead.
-    if TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/oauth/callback":
+    # The OAuth callbacks are browser redirects from the identity provider: they cannot carry the token,
+    # and the single-use random state they must present authenticates them instead.
+    if TOKEN and request.url.path.startswith("/api/") and request.url.path not in ("/api/oauth/callback",
+                                                                                   "/api/github/app/callback"):
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip() \
             or request.query_params.get("token", "")
         if not secrets.compare_digest(given, TOKEN):
@@ -1914,7 +1926,60 @@ class CloneIn(BaseModel):
 
 @app.get("/api/github/me")
 async def github_me() -> dict:
-    return {"connected": bool(GH.token()), "user": await GH.whoami() if GH.token() else None}
+    from . import ghapp
+    return {"connected": bool(GH.token()), "user": await GH.whoami() if GH.token() else None,
+            "app": ghapp.status(), "via": "app" if ghapp.current_token() else ("token" if GH.token() else None)}
+
+
+class GhAppIn(BaseModel):
+    org: str = ""
+
+
+@app.post("/api/github/app/start")
+def github_app_start(body: GhAppIn) -> dict:
+    """The manifest form the panel posts to GitHub to create the factory's app (nothing secret in it)."""
+    from . import ghapp
+    try:
+        return ghapp.manifest_start(AS.load_prefs()["base_url"], body.org)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/github/app/login")
+def github_app_login() -> dict:
+    from . import ghapp
+    try:
+        return {"url": ghapp.login_url(AS.load_prefs()["base_url"])}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/github/app")
+def github_app_disconnect() -> dict:
+    from . import ghapp
+    return ghapp.disconnect()
+
+
+@app.get("/api/github/app/callback")
+async def github_app_callback(code: str = "", state: str = "", installation_id: str = "", setup_action: str = "",
+                              error: str = "", error_description: str = ""):
+    """GitHub's redirects: after the app is created (manifest code), then after it is installed and authorized
+    (authorization code). An install without a code (setup only) asks to authorize."""
+    from starlette.responses import RedirectResponse
+    from . import ghapp
+    if error:
+        return _oauth_page("Collegamento non riuscito", error_description or error, False)
+    try:
+        step = ((ghapp._load().get("pending") or {}).get("step"))
+        if step == "create":
+            return RedirectResponse(await ghapp.finish_create(code, state), status_code=303)
+        if not code:  # installed or changed on GitHub without a new authorization
+            return RedirectResponse(ghapp.login_url(AS.load_prefs()["base_url"]), status_code=303)
+        login = await ghapp.finish_install(code, state)
+    except Exception as e:  # noqa: BLE001
+        return _oauth_page("Collegamento non riuscito", str(e)[:400], False)
+    return _oauth_page("GitHub collegato", f"La factory lavora come {login or 'il tuo account'} tramite la sua app: "
+                       "puoi chiudere questa scheda e tornare al pannello.", True)
 
 
 @app.get("/api/github/repos")

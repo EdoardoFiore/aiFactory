@@ -912,3 +912,5 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .form-grid label { display: inline-flex; gap: 6px; align-items: center; }
 label.inline { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; }
 .row-actions { white-space: nowrap; }
+.ghapp { border: 1px solid var(--line, #333); padding: 8px 10px; margin: 6px 0 10px; }
+.ghapp p { margin: 4px 0; }
