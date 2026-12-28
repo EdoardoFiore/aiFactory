@@ -1446,7 +1446,7 @@ class Messenger:
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             data = cq.get("data") or ""
             answer = "Decisione non più valida"
-            if chat_id is not None and self._authorized(chat_id) and self.ov and data[:4] in ("ovc:", "ovq:", "ovp:", "ova:"):
+            if chat_id is not None and self._authorized(chat_id) and self.ov and data[:4] in ("ovc:", "ovq:", "ovp:", "ova:", "ovm:", "ovx:"):
                 answer = await self.ov.callback(token, chat_id, cq.get("message", {}).get("message_id"), data)
             elif chat_id is not None and self._authorized(chat_id) and data.startswith("fu:"):
                 answer = await self._followup_callback(token, chat_id, data)
@@ -1495,7 +1495,7 @@ class Messenger:
                 return
             if text and self._authorized(chat_id) and not await self._question_text(token, msg):
                 if self.ov:  # the chat: the same conversations as the panel
-                    await self.ov.text(token, chat_id, text)
+                    await self.ov.text(token, chat_id, text, msg.get("message_id"))
                 else:
                     await self._asst_text(token, msg)
             elif text and not self._authorized(chat_id):

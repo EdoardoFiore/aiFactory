@@ -193,7 +193,7 @@ class FakeMessenger:
         return False
 
 
-def test_telegram_follows_the_current_conversation_and_answers_its_cards(env, monkeypatch, tmp_path):
+def _bridge(env, monkeypatch, tmp_path):
     from factory import appsettings as AS
     from factory.overseer import telegram as TG
     svc, tb, cid, state = env
@@ -202,35 +202,75 @@ def test_telegram_follows_the_current_conversation_and_answers_its_cards(env, mo
     prefs["telegram"]["chats"] = [{"id": 7}]
     monkeypatch.setattr(AS, "load_prefs", lambda: prefs)
     m = FakeMessenger()
-    bridge = OvTelegram(m, svc)
-    bridge.set_current(7, cid)
-    svc.update_conv(cid, lambda c: (c.update(via="telegram"), store.add_item(c, "assistant", text="Ciao **mondo**"),
-                                    store.add_item(c, "card", card="questions", answered=False, questions=[
-                                        {"id": "who", "question": "Chi usa?", "options": ["Staff", "Pazienti"],
-                                         "recommended": "Staff"}])))
+    return svc, cid, m, OvTelegram(m, svc)
+
+
+def _texts(m, method="sendMessage"):
+    return [s[2] or "" for s in m.sent if s[0] == method]
+
+
+def test_telegram_opens_a_conversation_as_if_it_started_there_and_answers_questions_one_at_a_time(env, monkeypatch, tmp_path):
+    svc, cid, m, bridge = _bridge(env, monkeypatch, tmp_path)
+    svc.update_conv(cid, lambda c: (store.add_item(c, "user", text="gestionale per lo studio"),
+                                    store.add_item(c, "assistant", text="Ciao **mondo**")))
+    asyncio.run(bridge.open_conv("t", 7, cid))
+    sent = _texts(m)
+    assert "fisio" in sent[0] and any("👤 gestionale" in t and "<b>mondo</b>" in t for t in sent)
+    assert bridge.current(7) == cid
+    svc.update_conv(cid, lambda c: (c.update(via="telegram"), store.add_item(c, "card", card="questions", answered=False, questions=[
+        {"id": "who", "question": "Chi usa?", "options": ["Staff", "Pazienti"], "recommended": "Staff"},
+        {"id": "how", "question": "Come si chiama?", "options": []}])))
     asyncio.run(bridge.on_conv("t", cid))
-    texts = [s[2] or "" for s in m.sent]
-    assert any("<b>mondo</b>" in t for t in texts) and any("Chi usa?" in t for t in texts)
+    assert any("Chi usa?" in t for t in _texts(m))
+    n = len(m.sent)
     asyncio.run(bridge.on_conv("t", cid))  # each item once
-    assert len(m.sent) == len(texts)
+    assert len(m.sent) == n
     answered = {}
     monkeypatch.setattr(svc, "answer", lambda c, card, ans, delegate=False, note="", via="": answered.update(ans))
     key = next(iter(bridge.asks))
-    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:0"))
-    assert answered == {"who": "Staff"} and not bridge.asks
+    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:1"))      # Pazienti
+    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:prev"))   # back: the answer is kept
+    assert bridge.asks[key].index == 0 and bridge.asks[key].answers["who"] == "Pazienti"
+    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:next"))
+    asyncio.run(bridge.text("t", 7, "Articola", 99))               # typed: my own answer
+    assert bridge.asks[key].review() and not answered
+    asyncio.run(bridge.callback("t", 7, 1, f"ovq:{key}:send"))
+    assert answered == {"who": "Pazienti", "how": "Articola"} and not bridge.asks
+    # home cleans the chat: the conversation's messages, the user's own included
+    asyncio.run(bridge.home("t", 7))
+    deleted = {s[1] for s in m.sent if s[0] == "deleteMessage"}
+    assert deleted and bridge.current(7) is None and bridge._ch(7)["msgs"] == []
+
+
+def test_telegram_menus_edit_one_screen_and_notices_ring_then_go(env, monkeypatch, tmp_path):
+    svc, cid, m, bridge = _bridge(env, monkeypatch, tmp_path)
+    asyncio.run(bridge.home("t", 7))
+    screen = bridge._ch(7)["screen"]
+    assert screen and "aiFactory" in _texts(m)[-1]
+    for data in ("ovm:chats", "ovm:sum:7", "ovm:mon", "ovm:back", "ovm:home"):
+        asyncio.run(bridge.callback("t", 7, screen, data))
+    assert bridge._ch(7)["screen"] == screen and len(_texts(m)) == 1  # always the same message, edited
+    assert any("Riepilogo" in t for t in _texts(m, "editMessageText"))
+    # a card of a conversation not open here rings a notice, with the item in the highlights
+    svc.update_conv(cid, lambda c: (c.update(via="telegram"),
+                                    store.add_item(c, "card", card="plan", answered=False, slices=[])))
+    asyncio.run(bridge.on_conv("t", cid))
+    assert cid in bridge._ch(7)["notices"] and "ti aspetta" in _texts(m)[-1]
+    assert any(c == cid for _, c in bridge.highlights())
+    notice = bridge._ch(7)["notices"][cid]
+    asyncio.run(bridge.callback("t", 7, notice, f"ovm:open:{cid}"))
+    assert ("deleteMessage", 7, None, None) in [(s[0], s[1], s[2], s[3]) for s in m.sent] and bridge._ch(7)["notices"] == {}
+    assert any("Piano da avviare" in t for t in _texts(m))
 
 
 def test_telegram_palette_commands(env, monkeypatch, tmp_path):
-    from factory.overseer import telegram as TG
-    svc, tb, cid, state = env
-    monkeypatch.setattr(TG, "STATE", tmp_path / "tg.json")
-    m = FakeMessenger()
-    bridge = OvTelegram(m, svc)
-    for cmd in ("/stato", "/errori", "/oggi", "/chats", "/help"):
+    svc, cid, m, bridge = _bridge(env, monkeypatch, tmp_path)
+    for cmd in ("/stato", "/errori", "/oggi", "/chats", "/help", "/home", "/back"):
         assert asyncio.run(bridge.command("t", 7, cmd, ""))
     assert not asyncio.run(bridge.command("t", 7, "/runs", ""))
-    chats = next(s for s in m.sent if "Conversazioni" in (s[2] or ""))
-    assert any(f"ovc:{cid}" == b[0]["callback_data"] for b in chats[3]["inline_keyboard"][:-1])
+    asyncio.run(bridge.command("t", 7, "/chats", ""))
+    kb = [s[3] for s in m.sent if s[3] and "inline_keyboard" in s[3]][-1]["inline_keyboard"]
+    assert any(b[0]["callback_data"] == f"ovm:open:{cid}" for b in kb[:-2])
     asyncio.run(bridge.callback("t", 7, None, f"ovc:{cid}"))
     assert bridge.current(7) == cid
 

@@ -67,4 +67,18 @@ def today(svc: Any) -> str:
     return "\n".join(lines)
 
 
+def period(svc: Any, days: int = 1) -> str:
+    """Spend, work and problems since the start of today (days=1) or over the last `days` days."""
+    since = start_of_day() if days <= 1 else time.time() - days * 86400
+    act = svc.activity(since=since)
+    t = act["totals"]
+    lines = [f"Spesa {_usd(t['cost'])}: sovrintendente {_usd(t['elephant'])}, goldfish {_usd(t['goldfish'])}",
+             f"{t['turns']} turni · {t['tasks']} goldfish · {t['deliveries']} consegne · {t['errors']} problemi"]
+    for k, v in sorted(act["by_task"].items(), key=lambda kv: -kv[1]["cost"])[:8]:
+        lines.append(f"  {k} × {v['count']}: {_usd(v['cost'])}" + (f", {v['failed']} falliti" if v["failed"] else ""))
+    for c in act["conversations"][:8]:
+        lines.append(f"• {c['title'][:40]}: {_usd(c['spent'])}" + (", consegnato" if c["delivered"] else ""))
+    return "\n".join(lines)
+
+
 REPORTS = {"stato": status, "errori": errors, "oggi": today}

@@ -83,13 +83,22 @@ budgeted, resumable.
 
 ## Telegram
 
-The same conversations as the panel (`factory/overseer/telegram.py`): each paired chat has a current
-conversation; text and voice messages go to it, the overseer's messages come back. `/chats` resumes one
-(buttons), `/new [request]` starts one, `/stato` `/errori` `/oggi` are the reports also offered as quick
-commands in the panel (`reports.py`), `/stop` stops the current one. Question cards arrive one question at a
-time with option buttons («decidi tu», «decidi tu il resto», or type the answer); plan and action cards
-have Approve/Reject buttons. A conversation that is not current in any chat notifies the primary chat when it
-needs the user, delivers, fails or reaches 80% of its budget. Goldfish runs never notify on their own.
+The same conversations as the panel, as a clean menu (`factory/overseer/telegram.py`): one context at a time,
+never a mixed history.
+- **Menus** (home, conversations, summary by period, live monitor) are one message edited in place. Home opens
+  with the highlights: cards waiting for the user, errors and budget alarms, deliveries of the last day, work
+  in progress, each a button.
+- **A conversation** opened from the menu is replayed as if it had started there: a header, its recent history,
+  its open cards. Text and voice go to it; the newest message carries 🏠 and ⬅ (also `/home`, `/back`).
+  Leaving a context deletes its messages, the user's included.
+- **Questions** come one at a time: options, ⬅ ➡ (answers kept), «decidi tu», «decidi tu il resto», ✖ to close
+  without a turn, a typed text as the answer, and a final screen to send them. Plan and action cards have their
+  buttons and ✖.
+- **Notices**: a conversation not open in the chat rings a short notice with «Apri» when it needs the user,
+  delivers, fails or reaches 80% of its budget, unless the user is at the panel. The notice goes on the next
+  navigation; the item stays in the highlights. Goldfish runs never notify on their own.
+- `/stato` `/errori` `/oggi` are the reports also offered as quick commands in the panel (`reports.py`),
+  `/stop` stops the open conversation.
 
 ## Records
 
