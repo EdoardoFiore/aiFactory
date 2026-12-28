@@ -893,7 +893,7 @@ export const api = {
   addProject: (name: string, path: string) => req<Project>("POST", "/api/projects", { name, path, settings: {} }),
   saveProjectSettings: (id: string, settings: Json) =>
     req<Project>("PUT", `/api/projects/${id}/settings`, { settings }),
-  deleteProject: (id: string) => req<Json>("DELETE", `/api/projects/${id}`),
+  deleteProject: (id: string, purge = false) => req<Json>("DELETE", `/api/projects/${id}${purge ? "?purge=true" : ""}`),
   knowledge: (id: string) => req<{ dir: string; files: string[] }>("GET", `/api/projects/${id}/knowledge`),
   knowledgeFile: (id: string, path: string) =>
     req<string>("GET", `/api/projects/${id}/knowledge/file?path=${encodeURIComponent(path)}`, undefined, true),

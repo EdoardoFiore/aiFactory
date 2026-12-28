@@ -226,3 +226,48 @@ def test_only_base_images_the_factory_pulled_and_nobody_uses_are_removed(tmp_pat
     assert [b["image"] for b in r["base_images"]] == ["golang:1.22"]
     assert ("docker", "rmi", "golang:1.22") in calls
     assert "golang:1.22" not in baseimages.load() and "mine:1" in baseimages.load()
+
+
+def test_purging_a_project_removes_what_the_factory_made_for_it(tmp_path, monkeypatch):
+    import asyncio
+    from factory import config as C
+    from factory import projects as P
+    from factory.db import DB
+    from factory.overseer import store
+    db = DB(C.DATA_DIR / "purge.db")
+    repo = C.DATA_DIR / "repos" / "piccola"
+    repo.mkdir(parents=True)
+    db.add_project("abcdef123456", "piccola", str(repo), {})
+    other = tmp_path / "mio"
+    other.mkdir()
+    db.add_project("fedcba654321", "mio", str(other), {})
+    db.insert_run("r1", "abcdef123456", "package", {}, {})
+    db.execute("INSERT INTO events(run_id, ts, kind, step_id, data) VALUES('r1', 0, 'log', NULL, '{}')")
+    db.execute("INSERT INTO usage(run_id, project_id, role, model, ts, tokens_in, tokens_out, cached_in, cost_usd, mock)"
+               " VALUES('r1', 'abcdef123456', 'x', 'm', 0, 1, 1, 0, 0.5, 0)")
+    (C.DATA_DIR / "runs" / "r1").mkdir(parents=True)
+    (C.DATA_DIR / "knowledge" / "piccola-abcdef").mkdir(parents=True)
+    conv = store.new("prova")
+    conv["project_id"] = "abcdef123456"
+    store.save(conv)
+    deleted = []
+
+    class Ov:
+        async def delete(self, cid):
+            deleted.append(cid)
+    out = asyncio.run(P.purge(db, Ov(), set(), set(), "abcdef123456"))
+    assert out["repository"] and out["runs"] == 1 and deleted == [conv["id"]]
+    assert not repo.exists() and not (C.DATA_DIR / "runs" / "r1").exists()
+    assert not (C.DATA_DIR / "knowledge" / "piccola-abcdef").exists()
+    assert db.get_project("abcdef123456") is None and not db.query("SELECT * FROM events WHERE run_id='r1'")
+    assert db.query("SELECT * FROM usage WHERE run_id='r1'")  # the cost history stays
+    # a repository of the user's own is never removed; a project at work is refused
+    db.insert_run("r2", "fedcba654321", "build", {}, {})
+    import pytest
+    with pytest.raises(RuntimeError):
+        asyncio.run(P.purge(db, Ov(), {"r2"}, set(), "fedcba654321"))
+    asyncio.run(P.purge(db, Ov(), set(), set(), "fedcba654321"))
+    assert other.exists()
+    store_dir = store.cdir(conv["id"])
+    import shutil
+    shutil.rmtree(store_dir, ignore_errors=True)

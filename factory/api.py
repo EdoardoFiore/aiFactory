@@ -465,7 +465,16 @@ async def demo_project() -> dict:
 
 
 @app.delete("/api/projects/{pid}")
-def delete_project(pid: str) -> dict:
+async def delete_project(pid: str, purge: bool = False) -> dict:
+    """Remove the project from the list (its repository and knowledge stay), or with purge everything the
+    factory made for it (projects.purge)."""
+    if purge:
+        try:
+            return {"ok": True, **await P.purge(S.db, S.overseer, _active_runs(), _active_jobs(), pid)}
+        except KeyError:
+            raise HTTPException(404, "no such project")
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
     S.db.delete_project(pid)
     from . import projectdata
     projectdata.drop(pid)

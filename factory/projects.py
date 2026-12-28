@@ -92,3 +92,60 @@ def clean_components(items: Any) -> list[dict[str, str]]:
         seen.add(name)
         out.append({"name": name, "dir": d, **{k: str(c.get(k) or "").strip() for k in COMPONENT_KEYS}})
     return out
+
+
+async def purge(db: Any, overseer: Any, active_runs: set[str], active_jobs: set[str], pid: str) -> dict[str, Any]:
+    """Remove the project and what the factory made for it: its conversations (worktrees, dev boxes, demos), runs
+    (records, folders, worktrees), jobs, knowledge, project data, and the repository only when the factory cloned
+    it (under data/repos). A path of the user's own is never touched. The cost history stays: budgets read it."""
+    import shutil
+
+    from . import projectdata
+    from .config import DATA_DIR
+    from .janitor import release_workspace
+    from .overseer import store
+    p = db.get_project(pid)
+    if not p:
+        raise KeyError(pid)
+    runs = db.query("SELECT id, status, workspace, branch FROM runs WHERE project_id=?", (pid,))
+    jobs = db.query("SELECT id FROM jobs WHERE project_id=?", (pid,))
+    busy = [r["id"] for r in runs if r["id"] in active_runs] + [j["id"] for j in jobs if j["id"] in active_jobs]
+    convs = []
+    for c in store.list_all():
+        try:
+            full = store.load(c["id"])
+        except (KeyError, ValueError, OSError):
+            continue
+        if full.get("project_id") == pid:
+            convs.append(c["id"])
+            if c["status"] in ("working", "queued"):
+                busy.append(c["id"])
+    if busy:
+        raise RuntimeError(f"still at work: {', '.join(busy[:6])}: stop it first")
+    out: dict[str, Any] = {"conversations": len(convs), "runs": len(runs), "jobs": len(jobs), "repository": False}
+    for cid in convs:
+        await overseer.delete(cid)
+    for r in runs:
+        if r.get("workspace") and Path(r["workspace"]).exists():
+            await release_workspace(Path(r["workspace"]), p["path"], r.get("branch"), "project deleted")
+        shutil.rmtree(DATA_DIR / "runs" / r["id"], ignore_errors=True)
+    ids = [r["id"] for r in runs]
+    for i in range(0, len(ids), 200):
+        part = ids[i:i + 200]
+        q = ",".join("?" * len(part))
+        for table in ("steps", "events", "approvals", "http_calls", "runs"):
+            col = "id" if table == "runs" else "run_id"
+            db.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", part)
+    db.execute("DELETE FROM jobs WHERE project_id=?", (pid,))
+    from .runner import slug
+    kname = f"{slug(p['name'])}-{pid[:6]}"
+    for base in (DATA_DIR / "knowledge", DATA_DIR / "knowledge-history"):
+        shutil.rmtree(base / kname, ignore_errors=True)
+    projectdata.drop(pid)
+    db.delete_project(pid)
+    repo = Path(p["path"]).resolve()
+    repos = (DATA_DIR / "repos").resolve()
+    if repo.is_relative_to(repos) and repo != repos:
+        shutil.rmtree(repo, ignore_errors=True)
+        out["repository"] = True
+    return out

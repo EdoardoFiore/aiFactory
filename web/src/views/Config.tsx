@@ -379,6 +379,24 @@ export function ProjectsView(props: {
               >
                 Rimuovi dalla lista
               </button>
+              <button
+                type="button"
+                className="btn btn--bad"
+                title="Conversazioni, run, copie di lavoro, knowledge e dati del progetto; il repository solo se l'ha clonato la factory. La storia dei costi resta."
+                onClick={async () => {
+                  if (!confirm(`Eliminare ${p.name} e tutto ciò che la factory ha creato per lui (conversazioni, run, copie di lavoro, knowledge${p.path.includes("/data/repos/") ? ", il clone del repository" : ""})? Non si può annullare.`)) return;
+                  try {
+                    await api.deleteProject(p.id, true);
+                    props.notify(`${p.name} eliminato`, "ok");
+                    setSel(null);
+                    props.reload();
+                  } catch (e) {
+                    props.notify(String((e as Error).message), "bad");
+                  }
+                }}
+              >
+                Elimina tutto
+              </button>
             </div>
             {job && <JobCard id={job.id} notify={props.notify} />}
           </form>
