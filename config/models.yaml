@@ -184,12 +184,14 @@ roles:
   cross_reviewer:       # the second reviewer, another provider (tasks review and security)
     model: deepseek/deepseek-v4-pro
     fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
+    params: {reasoning_effort: medium}   # unbounded thinking cut replies at 32k tokens (~20 min a review)
   design_reviewer:      # looks at the demo's screenshots with fresh eyes (task design-review): vision, Claude Code
     model: anthropic/claude-haiku-5-5
     params: {reasoning_effort: medium}
   outcome_verifier:     # checks the delivery's claims against the evidence (task verify)
     model: deepseek/deepseek-v4-pro
     fallback: [gemini/gemini-3.1-pro-preview, anthropic/claude-sonnet-5-6]
+    params: {reasoning_effort: medium}   # unbounded thinking cut replies at 32k tokens (~20 min a review)
   # The overseer (docs/OVERSEER.md) runs on the Claude Agent SDK: Anthropic models only (a non-Anthropic
   # fallback is skipped). It is the agent the user talks to; the others are its subagents.
   overseer:
