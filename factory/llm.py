@@ -154,6 +154,16 @@ def compute_cost(model: str, tin: int, tout: int, cached: int, resp: Any = None,
         return 0.0, False
 
 
+def _transient(e: Exception) -> bool:
+    """A provider error worth sending again to the same model: rate limits, overload, a dropped connection.
+    A timeout is not: a stalled call goes to the fallback model."""
+    name = type(e).__name__
+    if "Timeout" in name or isinstance(e, asyncio.TimeoutError):
+        return False
+    return any(x in name for x in ("RateLimit", "InternalServer", "ServiceUnavailable", "APIConnection", "Overloaded")) \
+        or getattr(e, "status_code", None) in (429, 500, 502, 503, 529)
+
+
 def _is_anthropic(model: str) -> bool:
     if endpoint_of(model):  # a local server, whatever the model is called
         return False
@@ -325,7 +335,9 @@ class LLM:
                 kwargs["cache_control_injection_points"] = points
             target, extra = litellm_target(model)
             ep = endpoint_of(model)
-            timeout = max(900, max_tokens // 25)
+            # a deadline from the longest answer allowed at 30 tokens/s (the slowest cloud model measured runs
+            # ~45/s); a call that stalls past it goes to the fallback instead of being sent again to the same model
+            timeout = max(300, max_tokens // 30)
             retries = 2
             if ep:  # a local server: its own limits, fields and effort levels
                 # no blind retry: a server that timed out is usually still generating the abandoned
@@ -340,10 +352,17 @@ class LLM:
                 async with (_endpoint_semaphore(model.split("/", 1)[0], int(ep["concurrency"])) if ep
                             else contextlib.nullcontext()):
                     async with _semaphore():
-                        resp = await litellm.acompletion(
-                            model=target, messages=sent, max_tokens=min(max_tokens, model_limits(model)["output"]),
-                            num_retries=retries, timeout=timeout, **extra, **kwargs,
-                        )
+                        for attempt in range(retries + 1):
+                            try:
+                                resp = await litellm.acompletion(
+                                    model=target, messages=sent, max_tokens=min(max_tokens, model_limits(model)["output"]),
+                                    num_retries=0, timeout=timeout, **extra, **kwargs,
+                                )
+                                break
+                            except Exception as e:  # noqa: BLE001 - retried only when transient, never on a timeout
+                                if attempt >= retries or not _transient(e):
+                                    raise
+                                await asyncio.sleep(2 * (attempt + 1))
             except BudgetExceeded:
                 raise
             except Exception as e:  # provider error → next fallback

@@ -500,13 +500,22 @@ class ToolBox:
             previous = json.dumps({"findings": (prev.get("check") or {}).get("must_fix"),
                                    "user_note": prev.get("user_note"), "answers": answers}, ensure_ascii=False)
         head = await self._head()
-        st = await self.tasks.start("plan-check", {"request": request, "plan": plan, "head": head, "round": rnd,
-                                                   "previous": previous}, "piano", factory=True)
-        if st.get("error"):
-            return "error: " + st["error"]
+        pend = conv.get("plan_pending") or {}
+        if pend.get("head") == head and pend.get("plan") == plan[:30000] and pend.get("round") == rnd:
+            st = {"id": pend["run"]}  # the same plan again: collect the check already started, never a second one
+        else:
+            st = await self.tasks.start("plan-check", {"request": request, "plan": plan, "head": head, "round": rnd,
+                                                       "previous": previous}, "piano", factory=True)
+            if st.get("error"):
+                return "error: " + st["error"]
+            self._update(lambda c: c.update(plan_pending={"run": st["id"], "head": head, "plan": plan[:30000], "round": rnd}))
         res = (await self.tasks.wait([st["id"]], 25))[0]
         check = res.get("result") if isinstance(res.get("result"), dict) else None
         if not check:
+            if res.get("status") in ("running", "queued", "waiting"):
+                return ("error: the plan check is still running. Call plan_submit again with the same plan and the same "
+                        "commit to collect its verdict: no new check starts.")
+            self._update(lambda c: c.pop("plan_pending", None))
             return f"error: the plan check did not finish ({res.get('status')}: {res.get('error') or res.get('note')})"
         clean_slices = [{"id": str(x.get("id") or i + 1)[:20], "title": str(x.get("title") or "")[:200],
                          "depends": [str(d) for d in x.get("depends") or []][:20],
@@ -524,6 +533,7 @@ class ToolBox:
 
         def upd(c: dict[str, Any]) -> None:
             c["plan"] = entry
+            c.pop("plan_pending", None)
             if status == "awaiting_user":
                 store.add_item(c, "card", card="plan", plan=plan[:30000], slices=clean_slices,
                                estimate_usd=entry["estimate_usd"], check=check, round=rnd, answered=False,

@@ -94,6 +94,25 @@ def test_a_delegated_plan_needs_only_the_critic_and_a_rejected_one_gets_two_roun
     assert store.load(cid)["plan"]["status"] == "approved"
 
 
+def test_a_late_critic_verdict_is_collected_without_a_second_check(env):
+    svc, tb, cid, state = env
+    svc.settings(cid, autonomy="delegated")
+    tasks = FakeTasks({"plan-check": _plan_check("approve")})
+    real_wait, slow = tasks.wait, {"n": 1}
+
+    async def wait(ids, timeout_min=0):
+        if slow["n"]:
+            slow["n"] -= 1
+            return [{"id": ids[0], "status": "running", "note": "still running"}]
+        return await real_wait(ids, timeout_min)
+    tasks.wait = wait
+    state["tasks"] = tasks
+    assert "still running" in asyncio.run(tb.plan_submit("r", "p", []))
+    assert store.load(cid)["plan_pending"]["run"] == "r0"
+    assert '"approved"' in asyncio.run(tb.plan_submit("r", "p", []))
+    assert len(tasks.started) == 1 and "plan_pending" not in store.load(cid)
+
+
 def _ready(svc, cid, monkeypatch, checks_ok=True):
     async def checks(self):
         res = {"head": "h1", "ok": checks_ok, "results": [] if checks_ok else
