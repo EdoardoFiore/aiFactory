@@ -103,7 +103,74 @@ class ToolBox:
         proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
         image = ((proj or {}).get("settings") or {}).get("devbox_image") or None
         others = [Path(p["path"]) for p in self.svc.db.list_projects() if p["id"] != conv.get("project_id")]
-        return await self.box.ensure(self.mounts(conv), image, others)
+        err = await self.box.ensure(self.mounts(conv), image, others)
+        if err:
+            return err
+        spec = self.env_spec()
+        if spec and (not self.box.env_file.is_file()
+                     or {s["name"] for s in spec.get("services") or []} - set(self.box.services_running())):
+            _, err = await self.box.services_up(spec)  # the confirmed environment: commands and checks see it
+            if err:
+                return f"backing services of the project's environment: {err}"
+        return None
+
+    # -- environment (backing services, test variables) ----------------------------------------------------------
+    def env_spec(self) -> dict[str, Any] | None:
+        conv = self.conv()
+        if not conv.get("project_id"):
+            return None
+        from .. import projectdata
+        return projectdata.get(conv["project_id"], "environment")
+
+    def _env_found(self) -> dict[str, Any] | None:
+        from .. import environment
+        conv = self.conv()
+        root = conv.get("workspace")
+        if not root and conv.get("project_id"):
+            root = (self.svc.db.get_project(conv["project_id"]) or {}).get("path")
+        return environment.describe(root) if root and Path(root).is_dir() else None
+
+    async def environment(self, action: str = "show") -> str:
+        """show | up | down | propose: the project's environment (environment.py)."""
+        from .. import environment
+        if action == "propose":
+            return await self.request_action("environment", {}, "Ambiente del progetto da confermare")
+        if action == "down":
+            await self.box.services_down()
+            return "backing services stopped"
+        found = self._env_found()
+        if action == "up":
+            spec = self.env_spec() or found
+            if not spec:
+                return "error: no project open"
+            err = await self.ensure_box()
+            if err:
+                return f"error: {err}"
+            env, err = await self.box.services_up({k: v for k, v in spec.items() if k != "files"})
+            if err:
+                return f"error: {err}"
+            return json.dumps({"services": [s["name"] for s in spec.get("services") or []],
+                               "variables": sorted(env), "seed": spec.get("seed") or [],
+                               "note": "Every command in the dev box now has these variables; each service is reachable "
+                                       "by its name. Run the seed commands yourself if the demo needs data. Not "
+                                       "confirmed yet: propose it so it is used for the checks and committed."
+                                       if not self.env_spec() else "The confirmed environment."}, ensure_ascii=False)
+        conf = self.env_spec()
+        return json.dumps({"confirmed": conf and environment.summary(conf),
+                           "found": found and environment.summary(found),
+                           "proposed_files": sorted((found or {}).get("files") or {}),
+                           "running": self.box.services_running()}, ensure_ascii=False)
+
+    def _env_brief(self) -> str:
+        from .. import environment
+        conf = self.env_spec()
+        if conf:
+            return "confirmed: " + environment.summary(conf).splitlines()[0]
+        found = self._env_found()
+        if not found:
+            return "none"
+        return ("not confirmed; found: " + environment.summary(found).splitlines()[0]
+                + (" (propose it with the environment tool when the app needs its services)" if found.get("services") else ""))
 
     def workdir(self) -> str:
         conv = self.conv()
@@ -177,6 +244,7 @@ class ToolBox:
                            "branch": conv["branch"], "repository": proj["path"],
                            "dev_box": "ready" if not err else f"error: {err}",
                            "knowledge": self.knowledge(proj),
+                           "environment": self._env_brief(),
                            "note": "Work in the workspace (it is a git worktree on its own branch). Commands run in "
                                    "the dev box with the workspace at the same path; git works there. Read the "
                                    "project's knowledge first when it is ready (PROJECT.md, AGENTS.md, commands.json, "
@@ -484,6 +552,18 @@ class ToolBox:
             if p.get("blocked"):
                 return f"error: {p['blocked']}"
             detail = {"title": p.get("title"), "steps": p.get("steps"), "warnings": p.get("warnings"), "args": p["args"]}
+        elif action == "environment":
+            found = self._env_found()
+            if not found:
+                return "error: no project open"
+            names = ", ".join(f"{x['name']} ({x['image']})" for x in found.get("services") or []) or "nessuno"
+            steps = [f"livello {found['level']} · servizi: {names}"]
+            steps += [f"variabili di test per l'app: {', '.join(sorted(found.get('app_env') or {}))}"] if found.get("app_env") else []
+            steps += [f"file nel branch della conversazione: {', '.join(sorted(found.get('files') or {}))}"] if found.get("files") else []
+            steps += [f"dati di prova: {' && '.join(found['seed'])}"] if found.get("seed") else []
+            warns = [f"livello C: {r}" for r in found.get("reasons") or []] if found.get("level") == "C" else []
+            detail = {"title": f"Ambiente del progetto (livello {found['level']}, da {found.get('source')})",
+                      "steps": steps, "warnings": warns, "args": {"spec": found}}
         elif action == "budget":
             try:
                 v = float(args.get("max_usd"))
@@ -493,11 +573,12 @@ class ToolBox:
                 return "error: max_usd out of range"
             detail = {"title": f"Budget della conversazione a ${v:.2f}", "steps": [], "warnings": [], "args": {"max_usd": v}}
         else:
-            return f"error: action is one of {', '.join([*self.GIT_ACTIONS, 'budget'])}; model, limits and key " \
+            return f"error: action is one of {', '.join([*self.GIT_ACTIONS, 'budget', 'environment'])}; model, limits and key " \
                    "changes are made by the user in Impostazioni (say what to change)"
 
         def add(c: dict[str, Any]) -> None:
-            store.add_item(c, "card", card="action", action=action, label=self.GIT_ACTIONS.get(action, "budget"),
+            store.add_item(c, "card", card="action", action=action,
+                           label=self.GIT_ACTIONS.get(action, {"environment": "ambiente del progetto"}.get(action, "budget")),
                            detail=detail, why=str(why)[:1500], answered=False, questions=[])
         self._update(add)
         return ("The action is shown to the user as a card to approve. End your turn now with one short sentence: "

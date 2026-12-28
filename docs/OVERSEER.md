@@ -54,6 +54,13 @@ budgeted, resumable.
   visible to the elephant or the goldfish. Every card can also be closed («Chiudi»): no answer, no turn, nothing
   spent; the elephant reads a note about it with the user's next message. Plans and run approvals open in a
   modal for a full read (keys a/m/c, a/r).
+- **Environment** (`factory/environment.py`): the backing services the app needs (databases, cache, fake SMTP or
+  S3), its test variables and seed, and the level (A Docker, B Docker + services, C external system), read from
+  the project's compose or devcontainer or proposed from its manifests. The elephant's `environment` tool starts
+  them in the dev box and proposes them (a card: on approval the factory records the environment for the project
+  and commits compose.yaml and .env.example on the branch). A confirmed environment starts by itself for the
+  dev box, the checks, the goldfish builder box and the previews; services are labelled containers on the
+  box's network, reachable by name, removed with the box. The project page shows and confirms it too.
 - **Skills** (`skills/overseer/`): `interview` (design tree, rounds with recommended answers, facts looked up
   by goldfish; adapted from Matt Pocock's grill-with-docs), `domain-docs` (GLOSSARY.md and docs/adr/ in the
   repository), `new-product`, `feature`, `review`, `deliver`. The vendored `frontend-design` plugin

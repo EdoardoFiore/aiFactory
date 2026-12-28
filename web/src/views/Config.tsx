@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { api, usd, type Detection, type DetectionAI, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type ProbeResult, type Project, type RoleSettings, type Skill } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, usd, type Detection, type DetectionAI, type EnvSpec, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type ProbeResult, type Project, type RoleSettings, type Skill } from "../api";
 import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
@@ -383,7 +383,124 @@ export function ProjectsView(props: {
             {job && <JobCard id={job.id} notify={props.notify} />}
           </form>
         )}
+        {p && ptab === "settings" && <EnvPane pid={p.id} notify={props.notify} />}
       </Pane>
+    </div>
+  );
+}
+
+const LEVEL: Record<string, string> = {
+  A: "A · Docker: tutto in userland",
+  B: "B · Docker + servizi simulati",
+  C: "C · serve un ambiente esterno",
+};
+
+/** The project's environment: what the repository declares or the factory proposes, and what is confirmed. */
+function EnvPane({ pid, notify }: { pid: string; notify: Notify }) {
+  const [d, setD] = useState<{ found: EnvSpec; confirmed: EnvSpec | null } | null>(null);
+  const [show, setShow] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    api.projectEnv(pid).then(setD).catch(() => setD(null));
+  }, [pid]);
+  useEffect(load, [load]);
+  if (!d) return null;
+  const f = d.found;
+  const c = d.confirmed;
+  const same = c && JSON.stringify(c.services) === JSON.stringify(f.services) && JSON.stringify(c.app_env) === JSON.stringify(f.app_env);
+  const confirm = async (commit: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api.confirmEnv(pid, commit);
+      notify(r.job ? "Ambiente confermato; i file vanno su un branch nuovo (vedi Attività)" : "Ambiente confermato", "ok");
+      load();
+    } catch (e) {
+      notify(String((e as Error).message), "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="envpane">
+      <div className="envpane__head">
+        <b>Ambiente</b>
+        <span className={`tag ${f.level === "C" ? "tag--warn" : ""}`}>{LEVEL[f.level]}</span>
+        <span className="dim small">da {f.source === "proposta" ? "proposta della factory (manifest)" : f.source}</span>
+        {c ? <span className="tag tag--ok">confermato{same ? "" : " · il repository è cambiato"}</span> : <span className="tag">da confermare</span>}
+      </div>
+      <p className="dim small">
+        Una sola descrizione per controlli, demo della chat e anteprime: servizi di appoggio con valori di prova (mai segreti veri),
+        variabili per l'app, dati di prova.
+      </p>
+      {f.services.length > 0 ? (
+        <table className="table small">
+          <thead>
+            <tr>
+              <th>servizio</th>
+              <th>immagine</th>
+              <th>porta</th>
+              <th>perché</th>
+            </tr>
+          </thead>
+          <tbody>
+            {f.services.map((s) => (
+              <tr key={s.name}>
+                <td>{s.name}</td>
+                <td>{s.image}</td>
+                <td>{s.port || "—"}</td>
+                <td className="dim">{(f.evidence || []).find((e) => e.startsWith(s.name + ":"))?.slice(s.name.length + 2) || f.source}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div className="dim small">Nessun servizio di appoggio: l'app gira da sola.</div>
+      )}
+      {Object.keys(f.app_env).length > 0 && (
+        <div className="small">
+          variabili per l'app: <span className="dim">{Object.keys(f.app_env).sort().join(", ")}</span>
+        </div>
+      )}
+      {f.seed.length > 0 && (
+        <div className="small">
+          dati di prova: <code>{f.seed.join(" && ")}</code>
+        </div>
+      )}
+      {f.level === "C" && (
+        <ul className="plain small t-warn">
+          {f.reasons.map((r) => (
+            <li key={r}>⚠ {r}</li>
+          ))}
+        </ul>
+      )}
+      {f.files && (
+        <div className="small">
+          file proposti:{" "}
+          {Object.keys(f.files).map((k) => (
+            <button key={k} type="button" className="linklike" onClick={() => setShow(show === k ? null : k)}>
+              {k}{" "}
+            </button>
+          ))}
+          {show && <pre className="envpane__file">{f.files[show]}</pre>}
+        </div>
+      )}
+      <div className="row">
+        {(!c || !same) && (
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => confirm(false)}>
+            Conferma
+          </button>
+        )}
+        {f.files && (
+          <button type="button" className="btn" disabled={busy} onClick={() => confirm(true)} title="Conferma e scrive i file proposti su un branch nuovo del repository (niente push)">
+            Conferma e aggiungi al repository
+          </button>
+        )}
+        {c && (
+          <button type="button" className="btn" disabled={busy} onClick={() => api.forgetEnv(pid).then(load)}>
+            Dimentica
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -235,6 +235,17 @@ class RealEngine:
         async def checks_run(a: dict[str, Any]) -> dict[str, Any]:
             return ok(await tb.checks_run())
 
+        @tool("environment", "The project's environment as data: backing services (databases, cache, fake SMTP or S3), "
+              "test variables, seed, and the level (A Docker, B Docker + services, C needs an external system). "
+              "action: show (confirmed, found in the repository or proposed from its manifests, running), up (start "
+              "the services in the dev box: every command then has the app's variables; each service answers on its "
+              "name), down, propose (a card: on the user's yes the environment is recorded for the project and its "
+              "files, e.g. compose.yaml and .env.example, are committed on this branch). The confirmed one starts by "
+              "itself for commands, demo and checks.",
+              {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "up", "down", "propose"]}}})
+        async def environment(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.environment(str(a.get("action") or "show")))
+
         @tool("checks_list", "The check commands the factory will run for this project.", {})
         async def checks_list(a: dict[str, Any]) -> dict[str, Any]:
             return ok(tb.checks_list())
@@ -294,7 +305,7 @@ class RealEngine:
 
         tools = [ask_user, project_list, project_create, project_open, demo, demo_stop, screenshot, set_autonomy,
                  budget, deliver, task_start, task_wait, task_status, task_cancel, plan_submit, checks_run, checks_list,
-                 checks_set, factory_status, project_settings, project_clone, request_action]
+                 checks_set, environment, factory_status, project_settings, project_clone, request_action]
         server = create_sdk_mcp_server("factory", tools=tools)
 
         async def pre_tool(inp: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:

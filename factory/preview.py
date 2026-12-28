@@ -177,6 +177,17 @@ class Previews:
             procs.NETWORKS.add(net)
             if allow:
                 enet, penv = await egress.acquire(allow)
+            # the project's confirmed environment: its backing services on the preview's internal network
+            from . import environment, projectdata
+            spec = projectdata.get(project["id"], "environment")
+            if spec and spec.get("services"):
+                job.step("servizi dell'ambiente: " + ", ".join(x["name"] for x in spec["services"]))
+                senv, err = await environment.up(spec, net, f"factory-prevsvc-{job.id}")
+                if err:
+                    raise RuntimeError(err)
+                penv = [*penv, *[f"{k}={v}" for k, v in senv.items()]]
+            elif spec and spec.get("app_env"):
+                penv = [*penv, *[f"{k}={v}" for k, v in spec["app_env"].items()]]
             outside = (f"rete verso l'esterno solo per {', '.join(allow[:4])}{' …' if len(allow) > 4 else ''}"
                        if allow else "senza rete verso l'esterno")
             job.step(f"avvio: {plan['command']} (da {plan['source']}, porta {plan['port']}, {outside})")
@@ -233,6 +244,8 @@ class Previews:
             for name in (proxy, app):
                 await procs.docker_kill(name, remove=True)
                 procs.CONTAINERS.discard(name)
+            from . import environment
+            await environment.down(f"factory-prevsvc-{job.id}")
             await _docker("network", "rm", net, timeout=30)
             if enet:
                 await asyncio.shield(egress.release(allow))

@@ -19,6 +19,9 @@ KINDS = [
     (re.compile(r"^factory-dev-t(r\d{8}-\d{6}-[0-9a-f]+)$"), "costruttore goldfish", "run"),
     (re.compile(r"^factory-dev-([0-9a-f]+)$"), "dev box della chat", "chat"),
     (re.compile(r"^factory-devfwd-([0-9a-f]+)-\d+$"), "demo della chat", "chat"),
+    (re.compile(r"^factory-devsvc-([0-9a-f]+)-[\w.-]+$"), "servizio della chat", "chat"),
+    (re.compile(r"^factory-devsvc-t(r\d{8}-\d{6}-[0-9a-f]+)-[\w.-]+$"), "servizio del goldfish", "run"),
+    (re.compile(r"^factory-prevsvc-([0-9a-f]+)-[\w.-]+$"), "servizio dell'anteprima", "job"),
     (re.compile(r"^factory-prev(?:proxy)?-(.+)$"), "anteprima", "job"),
     (re.compile(r"^factory-prep-(.+)$"), "preparazione immagine", None),
 ]

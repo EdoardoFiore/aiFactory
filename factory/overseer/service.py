@@ -350,6 +350,21 @@ class Overseer:
             return self.post(cid, f"Budget della conversazione portato a ${float(args['max_usd']):.2f}.", via=via)
         conv = store.load(cid)
         proj = self.db.get_project(conv["project_id"]) if conv.get("project_id") else None
+        if action == "environment" and proj:
+            from .. import environment, projectdata
+            from .. import workspace as W
+            spec = dict(args.get("spec") or {})
+            files = spec.pop("files", None) or {}
+            projectdata.put(proj["id"], "environment", spec)
+            note = "registrato per il progetto"
+            if files and conv.get("workspace"):
+                wrote = environment.write_files(Path(conv["workspace"]), files)
+                sha = await W.commit(Path(conv["workspace"]), "Add the development environment (backing services, "
+                                                              "test variables)") if wrote else None
+                note += f"; {', '.join(wrote)} nel branch {conv.get('branch')}" + (f" (commit {sha[:10]})" if sha else "")
+            self.box(cid).env_file.unlink(missing_ok=True)  # the next command starts the confirmed services
+            return self.post(cid, f"Ambiente del progetto approvato: {note}. I controlli e la demo usano ora i servizi "
+                                  f"dichiarati.", via=via)
         if not proj or self.jobs is None:
             return self.post(cid, f"Azione «{found.get('label')}» approvata ma non eseguibile qui (nessun progetto).", via=via)
         from .. import gitops

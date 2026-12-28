@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import baseimages, procs
-from ..config import limits_config
+from ..config import DATA_DIR, limits_config
 
 DEFAULT_IMAGE = "node:22-bookworm"  # git, python3, a C toolchain and Node: most stacks start from here
 
@@ -55,6 +55,9 @@ class DevBox:
         self.image = ""
         self.exposed: dict[int, tuple[str, int]] = {}  # app port → (forwarder container, host port)
         self._lock = asyncio.Lock()
+        self.svc_prefix = f"factory-devsvc-{cid}"
+        # the app's variables for the backing services (environment.py), passed to every command in the box
+        self.env_file = DATA_DIR / "envs" / f"{self.name}.env"
 
     # -- lifecycle ---------------------------------------------------------------------------------------------
     async def running(self) -> bool:
@@ -142,6 +145,9 @@ class DevBox:
         self.exposed = {}
         await procs.docker_kill(self.name, remove=True)
         procs.CONTAINERS.discard(self.name)
+        from .. import environment
+        await environment.down(self.svc_prefix)
+        self.env_file.unlink(missing_ok=True)
 
     async def stop(self) -> None:
         async with self._lock:
@@ -154,12 +160,34 @@ class DevBox:
     def wrap(self, cmd: str, cwd: str | None = None) -> str:
         """The host command that runs `cmd` in the box: what the Bash tool executes instead of `cmd`."""
         wd = f"-w {shlex.quote(cwd)} " if cwd else ""
+        wd += f"--env-file {shlex.quote(str(self.env_file))} " if self.env_file.is_file() else ""
         script = "if command -v bash >/dev/null 2>&1; then exec bash -lc \"$0\"; else exec sh -c \"$0\"; fi"
         return f"docker exec -i {wd}{self.name} sh -c {shlex.quote(script)} {shlex.quote(cmd)}"
 
     async def exec(self, cmd: str, cwd: str | None = None, timeout: float = 300) -> tuple[int, str]:
-        args = ["exec", "-i"] + (["-w", cwd] if cwd else []) + [self.name, "sh", "-c", cmd]
+        args = ["exec", "-i"] + (["-w", cwd] if cwd else []) + (
+            ["--env-file", str(self.env_file)] if self.env_file.is_file() else []) + [self.name, "sh", "-c", cmd]
         return await docker(*args, timeout=timeout)
+
+    # -- backing services ------------------------------------------------------------------------------------
+    async def services_up(self, spec: dict[str, Any]) -> tuple[dict[str, str], str | None]:
+        """Start the project's backing services on the box's network (each reachable by its service name) and
+        pass the app's variables to every later command. Call after ensure()."""
+        from .. import environment
+        env, err = await environment.up(spec, self.net, self.svc_prefix)
+        if err:
+            return {}, err
+        self.env_file.parent.mkdir(parents=True, exist_ok=True)
+        self.env_file.write_text("".join(f"{k}={v}\n" for k, v in env.items() if "\n" not in v), encoding="utf-8")
+        return env, None
+
+    async def services_down(self) -> None:
+        from .. import environment
+        await environment.down(self.svc_prefix)
+        self.env_file.unlink(missing_ok=True)
+
+    def services_running(self) -> list[str]:
+        return sorted(n.removeprefix(self.svc_prefix + "-") for n in procs.CONTAINERS if n.startswith(self.svc_prefix + "-"))
 
     # -- demos -----------------------------------------------------------------------------------------------
     async def expose(self, port: int) -> str:
@@ -225,7 +253,7 @@ def adopt_running(cids: set[str]) -> None:
     except (OSError, subprocess.SubprocessError):
         return
     for name in out.split():
-        m = re.match(r"factory-dev(?:fwd)?-([a-f0-9]+)", name)
+        m = re.match(r"factory-dev(?:fwd|svc)?-([a-f0-9]+)", name)
         if m and m.group(1) in cids:
             procs.CONTAINERS.add(name)
     for name in nets.split():

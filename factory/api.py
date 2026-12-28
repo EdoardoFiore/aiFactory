@@ -467,6 +467,45 @@ async def demo_project() -> dict:
 @app.delete("/api/projects/{pid}")
 def delete_project(pid: str) -> dict:
     S.db.delete_project(pid)
+    from . import projectdata
+    projectdata.drop(pid)
+    return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/environment")
+async def project_environment(pid: str) -> dict:
+    """The environment the repository declares or the factory proposes, and the confirmed one."""
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    from . import environment, projectdata
+    found = await asyncio.to_thread(environment.describe, p["path"])
+    return {"found": found, "confirmed": projectdata.get(pid, "environment")}
+
+
+class EnvConfirmIn(BaseModel):
+    commit: bool = False  # also write the proposed files on a branch of the repository
+
+
+@app.post("/api/projects/{pid}/environment")
+async def project_environment_confirm(pid: str, body: EnvConfirmIn) -> dict:
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    from . import environment, projectdata
+    found = await asyncio.to_thread(environment.describe, p["path"])
+    files = found.pop("files", None) or {}
+    projectdata.put(pid, "environment", found)
+    out: dict[str, Any] = {"confirmed": found}
+    if body.commit and files:
+        out["job"] = environment.start_commit_job(S.jobs, p, files)
+    return out
+
+
+@app.delete("/api/projects/{pid}/environment")
+def project_environment_forget(pid: str) -> dict:
+    from . import projectdata
+    projectdata.put(pid, "environment", None)
     return {"ok": True}
 
 

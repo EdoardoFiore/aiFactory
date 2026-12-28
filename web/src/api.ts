@@ -963,6 +963,10 @@ export const api = {
   githubRepos: (q = "") => req<GhRepo[]>("GET", `/api/github/repos?q=${encodeURIComponent(q)}`),
   githubSearch: (q: string) => req<GhRepo[]>("GET", `/api/github/search?q=${encodeURIComponent(q)}`),
   detectProject: (pid: string) => req<Detection>("GET", `/api/projects/${pid}/detect`),
+  projectEnv: (pid: string) => req<{ found: EnvSpec; confirmed: EnvSpec | null }>("GET", `/api/projects/${pid}/environment`),
+  confirmEnv: (pid: string, commit: boolean) =>
+    req<{ confirmed: EnvSpec; job?: Job }>("POST", `/api/projects/${pid}/environment`, { commit }),
+  forgetEnv: (pid: string) => req<Json>("DELETE", `/api/projects/${pid}/environment`),
   detectAi: (pid: string) => req<Job>("POST", `/api/projects/${pid}/detect/ai`),
   prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
   decisions: () => req<{ items: Decision[]; count: number }>("GET", "/api/decisions"),
@@ -1157,3 +1161,21 @@ export type DockerInfo = {
   images: { id: string; name: string; size: string; created: string; factory: boolean; in_use: boolean; pulled?: boolean; last_used?: number | null }[];
   disk: { type: string; size: string; reclaimable: string; count: string; active: string }[];
 };
+
+export interface EnvService {
+  name: string;
+  image: string;
+  env: Record<string, string>;
+  port: number | null;
+  health: string;
+}
+export interface EnvSpec {
+  source: string;
+  level: "A" | "B" | "C";
+  reasons: string[];
+  services: EnvService[];
+  app_env: Record<string, string>;
+  seed: string[];
+  evidence?: string[];
+  files?: Record<string, string>;
+}

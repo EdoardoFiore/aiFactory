@@ -35,6 +35,15 @@ async def run(ctx: Any, *, role: str, system: str, user: str, step_id: str, mode
     if err:
         from .sandbox import EnvUnavailable
         raise EnvUnavailable(f"dev box: {err}")
+    from . import projectdata
+    spec = projectdata.get(proj["id"], "environment") if proj.get("id") else None
+    if spec and (spec.get("services") or spec.get("app_env")):
+        ctx.bus.publish(ctx.run_id, "log", step_id, message="servizi dell'ambiente del progetto: " +
+                        (", ".join(x["name"] for x in spec.get("services") or []) or "solo variabili"))
+        _, err = await box.services_up(spec)
+        if err:
+            from .sandbox import EnvUnavailable
+            raise EnvUnavailable(f"servizi dell'ambiente: {err}")
     reads = [SKILLS_DIR, PROMPTS_DIR.parent / "docs", *others, *(read_roots or [])]
     files: set[str] = set()
     commands = 0

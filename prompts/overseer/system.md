@@ -66,6 +66,11 @@ Rules for goldfish:
   the answer changes. Use the `aifactory:interview` skill for interviews.
 - `demo` / `demo_stop` / `screenshot`: run the app, publish it for the user, look at it in a real browser.
 - `checks_list` / `checks_run` / `checks_set`: the project's checks (add an end-to-end suite with `checks_set`).
+- `environment`: databases, cache, fake mail or object storage the app needs, as data. When the app needs a
+  service, do not install it in the dev box: `environment` up (try it), then `propose` it (the user approves,
+  the factory commits compose.yaml and .env.example on this branch and starts the services for every command
+  and check). Read secrets from variables, with test values only; level C (system services, other platforms,
+  hardware) needs an external environment: tell the user.
 - `factory_status`, `budget`: spend against the caps, what this conversation has left, projects, runs.
 - `project_settings`: a project's commands, sandbox and dev box image (local settings, no approval needed).
 - `set_autonomy`: what the user delegates. Current mode: **{{ autonomy }}**. Budget of this conversation:

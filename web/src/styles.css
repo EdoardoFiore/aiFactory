@@ -901,3 +901,8 @@ input[type="checkbox"] { accent-color: var(--focus); width: 1.05rem; height: 1.0
 .modal__actions { display: flex; gap: 1ch; flex-wrap: wrap; align-items: center; padding: 0.5rem 1.4ch; border-top: 1px solid var(--rule); }
 .modal__actions input { flex: 1; min-width: 20ch; background: var(--bg); border: 1px solid var(--rule); padding: 0.25rem 0.8ch; }
 .modal h4 { margin: 0; color: var(--dim); font-weight: normal; }
+
+/* project environment */
+.envpane { border: 1px solid var(--rule); padding: 0.6rem 1.4ch; margin-top: 1rem; display: grid; gap: 0.5rem; max-width: 110ch; }
+.envpane__head { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; }
+.envpane__file { max-height: 22rem; overflow: auto; background: #0d1216; border: 1px solid var(--rule); padding: 0.5rem 1ch; white-space: pre; }
