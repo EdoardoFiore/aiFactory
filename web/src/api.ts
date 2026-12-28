@@ -315,6 +315,9 @@ export interface OvTurn {
   commits: string[];
   shortstat: string;
   api_calls?: number;
+  cache_read?: number;
+  cache_write?: number;
+  cache_write_1h?: number;
   cid?: string;
   title?: string;
 }

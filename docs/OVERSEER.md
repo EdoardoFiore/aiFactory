@@ -95,6 +95,10 @@ budgeted, resumable.
   status «in coda»), 6 goldfish per conversation, 12 in all; the global run and LLM-call limits apply.
 - **Costs**: each conversation has a budget (default $10) shared by its turns and its goldfish; a goldfish
   run is capped by its task's `max_usd` and by what is left; at 80% the conversation warns (and Telegram).
+  The elephant's calls use the 1-hour prompt cache (`overseer.cache_ttl`): it waits for goldfish inside long
+  tool calls, and with the 5-minute cache every wait rewrote its whole context (about half of its spend in the
+  deploy tests of 2026-12-28). A single wait returns within 50 minutes, so the next call still reads the cache.
+  The turn record shows the cache read and written.
 
 ## Telegram
 

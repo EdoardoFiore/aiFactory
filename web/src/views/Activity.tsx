@@ -54,6 +54,15 @@ export function TurnCard({ t, compact = false }: { t: OvTurn; compact?: boolean 
                   {shortModel(m)} {usd(u.cost)} · {Math.round(u.tokens_in / 1000)}k→{Math.round(u.tokens_out / 1000)}k tok
                 </span>
               ))}
+              {!!(t.cache_read || t.cache_write) && (
+                <span
+                  className="ov-chip dim"
+                  title="Cache del contesto: letta costa un decimo, scritta 1,25× (5 minuti) o 2× (1 ora). Molta scrittura = il contesto è stato riscritto dopo un'attesa."
+                >
+                  cache letta {Math.round((t.cache_read || 0) / 1000)}k · scritta {Math.round((t.cache_write || 0) / 1000)}k
+                  {t.cache_write_1h ? ` (1 h ${Math.round(t.cache_write_1h / 1000)}k)` : ""}
+                </span>
+              )}
             </div>
           )}
           {!!t.skills?.length && (

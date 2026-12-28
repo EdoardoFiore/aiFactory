@@ -80,7 +80,22 @@ def _env(cfg_dir: Path, model: str | None = None) -> dict[str, str]:
                CLAUDE_CODE_ENABLE_TASKS="0", CLAUDE_CODE_ENABLE_TODO_TOOLS="1",
                # task_wait and deliver block while goldfish runs work: allow long factory tool calls
                MCP_TOOL_TIMEOUT="5400000")
+    if cache_ttl() == "1h":
+        # the agent waits for goldfish in long tool calls (task_wait, deliver): with the 5-minute cache every wait
+        # rewrites the whole context at 1.25x; the 1-hour one costs 2x on writes but a wait then reads at 0.1x
+        env["ENABLE_PROMPT_CACHING_1H"] = "1"
     return env
+
+
+def cache_ttl() -> str:
+    """The prompt cache lifetime of the overseer's calls (limits.yaml overseer.cache_ttl): 1h or 5m."""
+    from ..config import limits_config
+    return "5m" if str((limits_config().get("overseer") or {}).get("cache_ttl") or "1h") == "5m" else "1h"
+
+
+def wait_cap() -> float:
+    """Longest single wait of a tool call, in minutes: under the cache lifetime, so the next call still reads it."""
+    return 50.0 if cache_ttl() == "1h" else 90.0
 
 
 def system_text(conv: dict[str, Any], tb: ToolBox) -> str:
@@ -205,7 +220,8 @@ class RealEngine:
               {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}},
                                                 "timeout_min": {"type": "number"}}})
         async def task_wait(a: dict[str, Any]) -> dict[str, Any]:
-            return ok(await tb.task_wait([str(x) for x in a.get("ids") or []], float(a.get("timeout_min") or 20)))
+            return ok(await tb.task_wait([str(x) for x in a.get("ids") or []],
+                                         min(float(a.get("timeout_min") or 20), wait_cap())))
 
         @tool("task_status", "The tasks of this conversation: status, cost, merge.", {})
         async def task_status(a: dict[str, Any]) -> dict[str, Any]:
@@ -402,6 +418,8 @@ class RealEngine:
                 "tokens_in": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
                 + int(u.get("cache_creation_input_tokens") or 0),
                 "tokens_out": int(u.get("output_tokens") or 0), "cached_in": int(u.get("cache_read_input_tokens") or 0),
+                "cache_write": int(u.get("cache_creation_input_tokens") or 0),
+                "cache_write_1h": int((u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0),
                 "result": str(getattr(result, "result", "") or ""),
                 "duration_ms": int(getattr(result, "duration_ms", 0) or 0),
                 "stats": stats.finish(getattr(result, "model_usage", None))}

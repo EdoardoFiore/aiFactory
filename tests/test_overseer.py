@@ -257,3 +257,13 @@ def test_activity_sums_turns_agents_and_models(tmp_path):
         assert mine["agents"] == 2 and mine["turns"] == 1
         assert a["by_agent"]["goldfish"] >= 1 and a["by_model"]["m"]["cost"] >= 0.5
     asyncio.run(go())
+
+
+def test_the_overseer_keeps_its_prompt_cache_across_long_waits(tmp_path, monkeypatch):
+    from factory.overseer import engine as E
+    env = E._env(tmp_path)
+    assert env["ENABLE_PROMPT_CACHING_1H"] == "1" and E.wait_cap() < 60  # a wait returns before the cache expires
+    import factory.config as C
+    real = C.limits_config
+    monkeypatch.setattr(C, "limits_config", lambda: {**real(), "overseer": {"cache_ttl": "5m"}})
+    assert "ENABLE_PROMPT_CACHING_1H" not in E._env(tmp_path) and E.wait_cap() == 90
