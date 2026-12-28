@@ -251,16 +251,21 @@ class Overseer:
             raise ValueError("messaggio vuoto")
         busy = cid in self._tasks and not self._tasks[cid].done()
 
+        sent = [text]
+
         def add(c: dict[str, Any]) -> None:
             store.add_item(c, "user", text=text[:20000], queued=busy, via=via)
             c["via"] = via
+            notes = c.pop("pending_notes", None) or []
+            if notes:  # cards the user closed meanwhile: the agent reads it before the message
+                sent[0] = "\n".join(notes) + "\n\n" + text
             if busy:
-                c["queue"].append(text[:20000])
+                c["queue"].append(sent[0][:20000])
             if c.get("title") in (None, "", "Nuova conversazione"):
                 c["title"] = text.splitlines()[0][:80]
         self.update_conv(cid, add)
         if not busy:
-            self._start(cid, text)
+            self._start(cid, sent[0])
         return self.get(cid)
 
     def answer(self, cid: str, card_id: int, answers: dict[str, Any], delegate: bool = False, note: str = "",
@@ -289,6 +294,31 @@ class Overseer:
         if note.strip():
             text += f"\n\nNota: {note.strip()}"
         return self.post(cid, text, via=via)
+
+    def close_card(self, cid: str, card_id: int, note: str = "") -> dict[str, Any]:
+        """Close a card without an answer and without starting a turn (nothing is spent). The agent learns it with
+        the user's next message."""
+        note = str(note or "").strip()[:2000]
+
+        def mark(c: dict[str, Any]) -> None:
+            card = next((i for i in c["items"] if i.get("id") == card_id and i.get("kind") == "card"), None)
+            if not card:
+                raise ValueError("scheda non trovata")
+            if card.get("answered"):
+                raise ValueError("scheda già chiusa")
+            card.update(answered=True, closed=True, approved=False, note=note)
+            what = {"plan": "il piano", "action": f"l'azione «{card.get('label') or ''}»"}.get(card.get("card"), "le domande")
+            if card.get("card") == "plan" and c.get("plan"):
+                c["plan"]["status"] = "closed_by_user"
+            c.setdefault("pending_notes", []).append(
+                f"(Nota della factory: l'utente ha chiuso senza decidere {what}"
+                + (f", con la nota: {note}" if note else "") + ". Non riproporla se non te lo chiede.)")
+            if c.get("status") == "waiting_user" and not any(
+                    i.get("kind") == "card" and not i.get("answered") for i in c["items"]):
+                c["status"] = "idle"
+            store.add_item(c, "closed", card=card.get("card"), label=card.get("label") or "", note=note)
+        self.update_conv(cid, mark)
+        return self.get(cid)
 
     async def decide(self, cid: str, card_id: int, approve: bool, note: str = "", via: str = "pannello") -> dict[str, Any]:
         """The user's go or no on a plan card or an action card. An approved action is run by the factory (a job

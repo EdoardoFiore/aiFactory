@@ -629,6 +629,16 @@ async def ov_message(cid: str, body: OvMsgIn) -> dict:
     return _ov(S.overseer.post, cid, body.text)
 
 
+class OvCloseIn(BaseModel):
+    card: int
+    note: str = ""
+
+
+@app.post("/api/ov/{cid}/close")
+async def ov_close(cid: str, body: OvCloseIn) -> dict:
+    return _ov(S.overseer.close_card, cid, body.card, body.note)
+
+
 @app.post("/api/ov/{cid}/answer")
 async def ov_answer(cid: str, body: OvAnswerIn) -> dict:
     return _ov(S.overseer.answer, cid, body.card, body.answers, body.delegate, body.note)

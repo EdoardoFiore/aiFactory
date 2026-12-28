@@ -300,3 +300,22 @@ def test_the_dev_box_of_a_quiet_conversation_is_stopped(env, monkeypatch):
     assert asyncio.run(svc.reap_idle_boxes(idle_s=-1)) == []  # still working: kept
     svc.update_conv(cid, lambda c: c.update(status="idle"))
     assert asyncio.run(svc.reap_idle_boxes(idle_s=-1)) == [cid] and stopped == [cid]
+
+
+def test_closing_a_card_starts_no_turn_and_the_agent_learns_it_next(env):
+    svc, tb, cid, state = env
+    asyncio.run(tb.request_action("budget", {"max_usd": 25}, "serve di più"))
+    card = next(i for i in store.load(cid)["items"] if i.get("card") == "action")
+    svc.update_conv(cid, lambda c: c.update(status="waiting_user"))
+    before = len(svc.posted)
+    svc.close_card(cid, card["id"], "va bene così")
+    c = store.load(cid)
+    assert len(svc.posted) == before  # nothing spent
+    assert c["status"] == "idle" and c["max_usd"] != 25
+    assert next(i for i in c["items"] if i["id"] == card["id"])["closed"]
+    svc.post(cid, "ciao")
+    assert "chiuso senza decidere" in svc.posted[-1] and svc.posted[-1].endswith("ciao")
+    assert "pending_notes" not in store.load(cid)
+    import pytest
+    with pytest.raises(ValueError):
+        svc.close_card(cid, card["id"])

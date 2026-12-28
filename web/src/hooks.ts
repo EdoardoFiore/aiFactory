@@ -119,6 +119,7 @@ export function useKeys(handler: (e: KeyboardEvent) => void, deps: unknown[]) {
     const h = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTyping(e) && e.key !== "Escape") return;
+      if (document.querySelector(".modal")) return; // an open modal owns the keyboard
       saved.current(e);
     };
     window.addEventListener("keydown", h);

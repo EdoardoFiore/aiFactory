@@ -197,6 +197,8 @@ class Previews:
                 if code:
                     raise RuntimeError(f"rete verso gli host consentiti: {out[-300:]}")
             procs.CONTAINERS.add(proxy)
+            from . import baseimages
+            await baseimages.note(cfg["proxy_image"])
             code, out = await _docker("run", "-d", "--name", proxy, *procs.LABELS, "-p", f"127.0.0.1:{host_port}:8080",
                                       "--memory", "64m", "--pids-limit", "64", "--security-opt", "no-new-privileges",
                                       cfg["proxy_image"], "TCP-LISTEN:8080,fork,reuseaddr", f"TCP:app:{plan['port']}")

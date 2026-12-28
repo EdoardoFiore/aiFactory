@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 
 export function Pane(props: {
   title: ReactNode;
@@ -88,4 +88,51 @@ export function ArtifactView({ name, text }: { name: string; text: string }) {
     }
   }
   return <pre className="code">{pretty}</pre>;
+}
+
+/** A decision that needs focus: full content, actions at the bottom, Esc closes; `keys` maps a letter to an
+ * action (ignored while typing in a field). */
+export function Modal(props: {
+  title: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+  actions?: ReactNode;
+  keys?: Record<string, () => void>;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const { onClose, keys } = props;
+  useEffect(() => {
+    box.current?.focus();
+    const on = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const fn = keys?.[e.key.toLowerCase()];
+      if (fn) {
+        e.preventDefault();
+        fn();
+      }
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [onClose, keys]);
+  return (
+    <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal__box" ref={box} tabIndex={-1}>
+        <header className="modal__title">
+          <span>{props.title}</span>
+          <button className="linklike small" onClick={onClose} aria-label="Chiudi">
+            <kbd className="kbd">esc</kbd> chiudi
+          </button>
+        </header>
+        <div className="modal__body">{props.children}</div>
+        {props.actions && <footer className="modal__actions">{props.actions}</footer>}
+      </div>
+    </div>
+  );
 }

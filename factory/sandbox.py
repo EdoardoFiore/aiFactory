@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import egress, procs
+from . import baseimages, egress, procs
 from .procs import LABELS
 
 SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK)", re.I)
@@ -212,9 +212,11 @@ async def prepared_image(cwd: Path, cfg: dict[str, Any], on_line: Callable[[str]
     network. Returns (image, error)."""
     image, install = cfg["image"], (cfg.get("install") or "").strip()
     if not install:
+        await baseimages.note(image)
         return image, None
     tag = prep_tag(cwd, cfg)
     procs.touch_image(tag)  # before any await: the janitor must not remove it from under us
+    await baseimages.note(image)
     lock = _PREP_LOCKS.setdefault(tag, asyncio.Lock())
     async with lock:
         code, _ = await _docker("image", "inspect", tag)

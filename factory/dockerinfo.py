@@ -85,13 +85,16 @@ async def collect() -> dict[str, Any]:
                            "size": r.get("Size")})
     ours = set(factory_images[1].split()) if factory_images[0] == 0 else set()
     used = {c["image"] for c in containers}
+    from . import baseimages
+    reg = baseimages.load()
     imgs = []
     for r in _rows(images[1]):
         repo = r.get("Repository") or ""
         ref = f"{repo}:{r.get('Tag')}"
         imgs.append({"id": r.get("ID"), "name": ref, "size": r.get("Size"), "created": r.get("CreatedSince"),
                      "factory": r.get("ID") in ours or repo.startswith(("aifactory", "factory")),
-                     "in_use": ref in used or repo in used or int(r.get("Containers") or 0) > 0})
+                     "in_use": ref in used or repo in used or int(r.get("Containers") or 0) > 0,
+                     "pulled": bool((reg.get(ref) or {}).get("pulled")), "last_used": (reg.get(ref) or {}).get("last")})
     imgs.sort(key=lambda i: (not i["factory"], -_bytes(i["size"])))
     disk = [{"type": {"Images": "immagini", "Containers": "container", "Local Volumes": "volumi",
                       "Build Cache": "cache di build"}.get(r.get("Type"), r.get("Type")),

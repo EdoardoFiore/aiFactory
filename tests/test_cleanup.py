@@ -179,3 +179,50 @@ def test_what_a_vanished_installation_left_is_an_orphan(tmp_path):
     assert not janitor.orphan("aifactory=1,aifactory.data=abc123")  # no root: never guessed
     assert not janitor.orphan({"aifactory.data": procs.DATA_ID, "aifactory.root": str(tmp_path / "x")})  # ours
     assert any(x.startswith("aifactory.root=") for x in procs.LABELS)
+
+
+def test_only_base_images_the_factory_pulled_and_nobody_uses_are_removed(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from factory import baseimages, janitor
+    monkeypatch.setattr(baseimages, "REG", tmp_path / "base.json")
+    present = {"node:22-bookworm", "mine:1"}
+
+    async def fake_present(image):
+        return image in present
+    monkeypatch.setattr(baseimages, "_present", fake_present)
+    for img in ("mine:1", "golang:1.22", "rust:1", "aifactory-prep:x"):
+        asyncio.run(baseimages.note(img))
+    reg = baseimages.load()
+    assert "aifactory-prep:x" not in reg
+    assert reg["mine:1"]["pulled"] is False and reg["golang:1.22"]["pulled"] is True
+    old = time.time() - 30 * 86400
+    reg["golang:1.22"]["last"] = reg["rust:1"]["last"] = reg["mine:1"]["last"] = old
+    baseimages._save(reg)
+    calls = []
+
+    async def fake_sh(*args, timeout=60):
+        calls.append(args)
+        if args[:2] == ("docker", "ps") and "ancestor=rust:1" in args:
+            return 0, "abc123\n"  # a container still uses it
+        if args[:2] == ("docker", "rmi"):
+            return 0, "Deleted"
+        return 0, ""
+    monkeypatch.setattr(janitor, "_sh", fake_sh)
+    monkeypatch.setattr(janitor, "stray_containers", lambda: asyncio.sleep(0, []))
+    monkeypatch.setattr(janitor, "prepared_images", lambda: asyncio.sleep(0, []))
+    monkeypatch.setattr(janitor, "stray_workspaces", lambda a, b: [])
+    monkeypatch.setattr(janitor.shutil, "which", lambda x: "/bin/docker")
+
+    class DB:
+        lock = __import__("threading").Lock()
+        conn = __import__("sqlite3").connect(":memory:")
+        conn.execute("CREATE TABLE events (run_id, kind, ts)")
+        conn.execute("CREATE TABLE jobs (finished)")
+
+        def list_projects(self):
+            return []
+    r = asyncio.run(janitor.sweep(DB(), {}, {}))
+    assert [b["image"] for b in r["base_images"]] == ["golang:1.22"]
+    assert ("docker", "rmi", "golang:1.22") in calls
+    assert "golang:1.22" not in baseimages.load() and "mine:1" in baseimages.load()

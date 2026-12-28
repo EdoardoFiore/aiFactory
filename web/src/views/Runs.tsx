@@ -3,7 +3,7 @@ import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ago, api, duration, usd, type FactoryEvent, type HttpCall, type Json, type Project, type Run, type RunDetail, type Step } from "../api";
 import { CallTable } from "./Connections";
-import { ArtifactView, Bar, Empty, Pane, Status } from "../components/ui";
+import { ArtifactView, Bar, Empty, Markdown, Modal, Pane, Status } from "../components/ui";
 import { useKeys, useRunEvents } from "../hooks";
 import { ModelTag, ProviderIcon } from "../components/Provider";
 import { AfterRun } from "../components/AfterRun";
@@ -90,6 +90,7 @@ export default function RunsView(props: {
   const [stepIdx, setStepIdx] = useState(0);
   const [artifact, setArtifact] = useState<{ name: string; text: string } | null>(null);
   const [note, setNote] = useState("");
+  const [approvalOpen, setApprovalOpen] = useState(false);
   const [stepOnly, setStepOnly] = useState(false);
   const [filter, setFilter] = useState("");
   const events = useRunEvents(selected);
@@ -394,8 +395,33 @@ export default function RunsView(props: {
             )}
             {pending.length > 0 && (
               <div className="approval" role="alert">
-                <div className="approval__title">Serve una decisione · {pending[0].step_id}</div>
+                <div className="approval__title">
+                  Serve una decisione · {pending[0].step_id}{" "}
+                  <button className="linklike small" onClick={() => setApprovalOpen(true)}>
+                    leggi tutto
+                  </button>
+                </div>
                 <pre className="approval__msg">{pending[0].message}</pre>
+                {approvalOpen && (
+                  <Modal
+                    title={`Serve una decisione · ${pending[0].step_id}`}
+                    onClose={() => setApprovalOpen(false)}
+                    keys={{ a: () => (setApprovalOpen(false), decide("approve")), r: () => (setApprovalOpen(false), decide("reject")) }}
+                    actions={
+                      <>
+                        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="nota (opzionale)" aria-label="Nota per la decisione" />
+                        <button className="btn btn--ok" onClick={() => (setApprovalOpen(false), decide("approve"))}>
+                          <kbd className="kbd">a</kbd> Approva
+                        </button>
+                        <button className="btn btn--bad" onClick={() => (setApprovalOpen(false), decide("reject"))}>
+                          <kbd className="kbd">r</kbd> Rifiuta
+                        </button>
+                      </>
+                    }
+                  >
+                    <Markdown text={pending[0].message || ""} />
+                  </Modal>
+                )}
                 <div className="approval__actions">
                   <input
                     value={note}

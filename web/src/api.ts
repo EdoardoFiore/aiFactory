@@ -179,7 +179,8 @@ export interface OvQuestion {
 export interface OvItem {
   id: number;
   kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn"
-    | "task" | "plan" | "checks" | "verify" | "job";
+    | "task" | "plan" | "checks" | "verify" | "job" | "closed";
+  closed?: boolean;
   ts: number;
   text?: string;
   queued?: boolean;
@@ -859,6 +860,7 @@ export const api = {
     req<{ id: string; title: string; status: string; spent: number; since: number; demo: string | null; doing: string; tasks: { id: string; task: string; label: string; started: number }[] }[]>("GET", "/api/ov-live"),
   ovTasks: () => req<OvTaskInfo[]>("GET", "/api/ov-tasks"),
   ovDecide: (id: string, card: number, approve: boolean, note = "") => req<OvConv>("POST", `/api/ov/${id}/decide`, { card, approve, note }),
+  ovClose: (id: string, card: number, note = "") => req<OvConv>("POST", `/api/ov/${id}/close`, { card, note }),
   ovNew: (text: string, max_usd?: number) => req<OvConv>("POST", "/api/ov", { text, max_usd }),
   ovGet: (id: string, after = 0) => req<OvConv>("GET", `/api/ov/${id}?after=${after}`),
   ovSend: (id: string, text: string) => req<OvConv>("POST", `/api/ov/${id}/message`, { text }),
@@ -1152,6 +1154,6 @@ export type DockerInfo = {
   error?: string;
   at: number;
   containers: { name: string; kind: string; owner: "chat" | "run" | "job" | null; ref: string | null; image: string; state: string; status: string; ports: string; cpu: string | null; mem: string | null; mem_pct: string | null; size: string }[];
-  images: { id: string; name: string; size: string; created: string; factory: boolean; in_use: boolean }[];
+  images: { id: string; name: string; size: string; created: string; factory: boolean; in_use: boolean; pulled?: boolean; last_used?: number | null }[];
   disk: { type: string; size: string; reclaimable: string; count: string; active: string }[];
 };

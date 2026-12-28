@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, usd, type DockerInfo, type Metric, type Metrics } from "../api";
+import { ago, api, usd, type DockerInfo, type Metric, type Metrics } from "../api";
 import { Empty, Pane, Status } from "../components/ui";
 import { ModelTag, PROVIDERS, ProviderIcon } from "../components/Provider";
 import { useInterval, useJobs, useKeys, useLive } from "../hooks";
@@ -531,7 +531,13 @@ function DockerPane(props: { onOpenRun: (id: string) => void }) {
                     <td>
                       {i.name}
                       {i.in_use && <span className="tag small"> in uso</span>}
-                      {!i.factory && <span className="dim small"> · esterna</span>}
+                      {i.pulled ? (
+                        <span className="dim small" title="Scaricata dalla factory: rimossa se nessun progetto la usa per 14 giorni">
+                          {" "}· base della factory{i.last_used ? `, usata ${ago(i.last_used)}` : ""}
+                        </span>
+                      ) : (
+                        !i.factory && <span className="dim small"> · esterna</span>
+                      )}
                     </td>
                     <td>{i.size}</td>
                     <td className="dim">{i.created}</td>

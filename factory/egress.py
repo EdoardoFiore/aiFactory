@@ -166,6 +166,8 @@ async def release(allow: list[str]) -> None:
 
 async def _start(p: _Proxy) -> None:
     image = (limits_config().get("sandbox") or {}).get("egress_proxy_image") or "python:3.12-alpine"
+    from . import baseimages
+    await baseimages.note(image)
     await _stop(p)  # a leftover with the same name (server stopped while it ran)
     code, out = await _docker("network", "create", "--internal", *procs.LABELS, p.net)
     if code:

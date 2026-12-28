@@ -188,6 +188,26 @@ def wanted_images(projects: list[dict[str, Any]]) -> set[str]:
     return want
 
 
+def wanted_bases(projects: list[dict[str, Any]]) -> set[str]:
+    """Base images a project setting, a detection suggestion or the factory's own configuration names."""
+    from .detect import detect
+    lc = limits_config()
+    sb, ov, pv = lc.get("sandbox") or {}, (lc.get("overseer") or {}).get("devbox") or {}, lc.get("preview") or {}
+    want = {sb.get("default_image") or "", sb.get("egress_proxy_image") or "python:3.12-alpine",
+            ov.get("image") or "node:22-bookworm", pv.get("proxy_image") or "alpine/socat:1.8.0.3"}
+    for p in projects:
+        st = p.get("settings") or {}
+        want |= {st.get("sandbox_image") or ""} | {c.get("image", "") for c in st.get("components") or []}
+        root = Path(p["path"])
+        if root.is_dir():
+            try:
+                sug = detect(root)["suggestions"]
+                want |= {sug.get("sandbox_image", "")} | {c.get("image", "") for c in sug.get("components") or []}
+            except Exception:
+                pass
+    return {w for w in want if w}
+
+
 async def prepared_images() -> list[dict[str, Any]]:
     if not shutil.which("docker"):
         return []
@@ -281,6 +301,27 @@ async def sweep(db: Any, active_runs: Active, active_jobs: Active, dry: bool = F
     if not dry:
         await _sh("docker", "image", "prune", "-f", "--filter", f"label=aifactory.data={procs.DATA_ID}", timeout=120)
 
+    # base images the factory pulled itself and nothing needs or ran for a while (the user's own are not listed)
+    from . import baseimages
+    report["base_images"] = []
+    reg = baseimages.load()
+    if reg and shutil.which("docker"):
+        bases = await asyncio.to_thread(wanted_bases, projects)
+        days = float((limits_config().get("sandbox") or {}).get("base_image_days") or 14)
+        for image, e in sorted(reg.items()):
+            if not e.get("pulled") or image in bases or now - float(e.get("last") or 0) < days * 86400:
+                continue
+            code, out = await _sh("docker", "ps", "-aq", "--filter", f"ancestor={image}")
+            if code or out.strip():
+                continue  # a container still uses it
+            item = {"image": image, "last": e.get("last")}
+            report["base_images"].append(item)
+            if not dry:
+                code, out = await _sh("docker", "rmi", image, timeout=120)
+                item["removed"] = code == 0
+                if code == 0 or "No such image" in out:
+                    baseimages.forget(image)
+
     cut_ev = now - JOB_EVENTS_DAYS * 86400
     cut_jobs = now - JOBS_KEEP_DAYS * 86400
     if dry:
@@ -304,4 +345,6 @@ def summary(r: dict[str, Any]) -> str:
              f"{len(imgs)} immagini superate ({r['freed_bytes'] / 1e9:.1f} GB)" if not r["dry"] else
              f"{len(imgs)} immagini superate ({sum(i['size'] for i in imgs) / 1e9:.1f} GB)",
              f"{r['events_removed']} eventi vecchi"]
+    if r.get("base_images"):
+        parts.append(f"{len(r['base_images'])} immagini base inutilizzate")
     return ("da pulire: " if r["dry"] else "pulito: ") + ", ".join(parts)

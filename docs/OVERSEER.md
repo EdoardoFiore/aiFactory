@@ -51,7 +51,9 @@ budgeted, resumable.
     user with the findings and the elephant's answers. Any gate can be waived with a reason, shown on the card.
 - **Approvals**: push, pull request, local merge, branch deletion, pull and budget changes go through
   `request_action`: a card; the factory runs the operation (a job) after the user's yes. Keys are never
-  visible to the elephant or the goldfish.
+  visible to the elephant or the goldfish. Every card can also be closed («Chiudi»): no answer, no turn, nothing
+  spent; the elephant reads a note about it with the user's next message. Plans and run approvals open in a
+  modal for a full read (keys a/m/c, a/r).
 - **Skills** (`skills/overseer/`): `interview` (design tree, rounds with recommended answers, facts looked up
   by goldfish; adapted from Matt Pocock's grill-with-docs), `domain-docs` (GLOSSARY.md and docs/adr/ in the
   repository), `new-product`, `feature`, `review`, `deliver`. The vendored `frontend-design` plugin

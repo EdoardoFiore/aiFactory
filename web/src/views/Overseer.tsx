@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ago, api, usd, type Json, type OvConv, type OvItem, type OvQuestion, type OvSummary } from "../api";
-import { Markdown, Pane } from "../components/ui";
+import { Markdown, Modal, Pane } from "../components/ui";
 import { useLive } from "../hooks";
 import { TurnCard, agentLabel, shortModel } from "./Activity";
 
@@ -108,33 +108,27 @@ function TaskLine({ it }: { it: OvItem }) {
   );
 }
 
-function PlanCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; notify: Notify; onDone: (c: OvConv) => void }) {
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(!item.answered);
-  const ck = item.check;
-  const decide = async (ok: boolean) => {
-    setBusy(true);
+function useClose(conv: OvConv, item: OvItem, notify: Notify, onDone: (c: OvConv) => void) {
+  return async (note = "") => {
     try {
-      onDone(await api.ovDecide(conv.id, item.id, ok, note));
+      onDone(await api.ovClose(conv.id, item.id, note));
+      notify("Scheda chiusa: l'agente non riparte", "ok");
     } catch (e) {
       notify(String((e as Error).message), "bad");
-    } finally {
-      setBusy(false);
     }
   };
+}
+
+function doneTag(item: OvItem, yes: string, no: string) {
+  if (!item.answered) return null;
+  if (item.closed) return <span className="tag">chiusa</span>;
+  return <span className={`tag ${item.approved ? "tag--ok" : "tag--warn"}`}>{item.approved ? yes : no}</span>;
+}
+
+function PlanBody({ item }: { item: OvItem }) {
+  const ck = item.check;
   return (
-    <div className={`ov-card ov-plan ${item.answered ? "ov-card--done" : ""}`}>
-      <div className="ov-plan__head">
-        <span className="tag">piano</span>
-        {ck && <span className={`tag ${ck.verdict === "approve" ? "tag--ok" : "tag--warn"}`}>critico: {ck.verdict === "approve" ? "approvato" : "chiede revisioni"}</span>}
-        {!!item.estimate_usd && <span className="dim small">stima {usd(item.estimate_usd)}</span>}
-        <span className="dim small">giro {item.round}</span>
-        {item.answered && <span className={`tag ${item.approved ? "tag--ok" : "tag--warn"}`}>{item.approved ? "avviato" : "da rivedere"}</span>}
-        <button className="linklike small" onClick={() => setOpen(!open)}>
-          {open ? "comprimi" : "leggi il piano"}
-        </button>
-      </div>
+    <>
       {!!item.slices?.length && (
         <ol className="ov-slices">
           {item.slices.map((x) => (
@@ -161,17 +155,71 @@ function PlanCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; 
           ))}
         </div>
       )}
-      {open && <Markdown text={item.plan || ""} />}
-      {!item.answered && (
-        <div className="ov-card__actions">
-          <input className="ov-card__note" placeholder="modifiche o note (facoltative)" value={note} onChange={(e) => setNote(e.target.value)} />
-          <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>
-            Avvia la costruzione
-          </button>
-          <button className="btn" disabled={busy} onClick={() => decide(false)}>
-            Chiedi modifiche
-          </button>
-        </div>
+    </>
+  );
+}
+
+function PlanCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; notify: Notify; onDone: (c: OvConv) => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [full, setFull] = useState(false);
+  const close = useClose(conv, item, notify, onDone);
+  const ck = item.check;
+  const decide = async (ok: boolean) => {
+    setBusy(true);
+    try {
+      onDone(await api.ovDecide(conv.id, item.id, ok, note));
+      setFull(false);
+    } catch (e) {
+      notify(String((e as Error).message), "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const head = (
+    <>
+      <span className="tag">piano</span>
+      {ck && <span className={`tag ${ck.verdict === "approve" ? "tag--ok" : "tag--warn"}`}>critico: {ck.verdict === "approve" ? "approvato" : "chiede revisioni"}</span>}
+      {!!item.estimate_usd && <span className="dim small">stima {usd(item.estimate_usd)}</span>}
+      <span className="dim small">giro {item.round}</span>
+      {doneTag(item, "avviato", "da rivedere")}
+    </>
+  );
+  const actions = !item.answered && (
+    <>
+      <input className="ov-card__note" placeholder="modifiche o note (facoltative)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>
+        {full && <kbd className="kbd">a</kbd>} Avvia la costruzione
+      </button>
+      <button className="btn" disabled={busy} onClick={() => decide(false)}>
+        {full && <kbd className="kbd">m</kbd>} Chiedi modifiche
+      </button>
+      <button className="btn" disabled={busy} onClick={() => close(note)} title="Chiude la scheda senza far lavorare l'agente">
+        {full && <kbd className="kbd">c</kbd>} Chiudi
+      </button>
+    </>
+  );
+  return (
+    <div className={`ov-card ov-plan ${item.answered ? "ov-card--done" : ""}`}>
+      <div className="ov-plan__head">
+        {head}
+        <button className="linklike small" onClick={() => setFull(true)}>
+          leggi il piano
+        </button>
+      </div>
+      <PlanBody item={item} />
+      {actions && <div className="ov-card__actions">{actions}</div>}
+      {full && (
+        <Modal
+          title={<span className="ov-plan__head">{head}</span>}
+          onClose={() => setFull(false)}
+          actions={actions || undefined}
+          keys={item.answered || busy ? undefined : { a: () => decide(true), m: () => decide(false), c: () => close(note) }}
+        >
+          <PlanBody item={item} />
+          <Markdown text={item.plan || ""} />
+          {item.answered && item.note && <div className="dim small">nota: {item.note}</div>}
+        </Modal>
       )}
     </div>
   );
@@ -179,6 +227,7 @@ function PlanCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; 
 
 function ActionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv; notify: Notify; onDone: (c: OvConv) => void }) {
   const [busy, setBusy] = useState(false);
+  const close = useClose(conv, item, notify, onDone);
   const d = (typeof item.detail === "object" && item.detail) || {};
   const decide = async (ok: boolean) => {
     setBusy(true);
@@ -195,7 +244,7 @@ function ActionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv
       <div className="ov-plan__head">
         <span className="tag tag--warn">da approvare</span>
         <b>{d.title || item.label}</b>
-        {item.answered && <span className={`tag ${item.approved ? "tag--ok" : ""}`}>{item.approved ? "approvata" : "rifiutata"}</span>}
+        {doneTag(item, "approvata", "rifiutata")}
       </div>
       {item.why && <p className="small">{item.why}</p>}
       {!!d.steps?.length && (
@@ -215,8 +264,11 @@ function ActionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvConv
           <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>
             Approva
           </button>
-          <button className="btn" disabled={busy} onClick={() => decide(false)}>
+          <button className="btn" disabled={busy} onClick={() => decide(false)} title="L'agente legge il rifiuto e risponde">
             Rifiuta
+          </button>
+          <button className="btn" disabled={busy} onClick={() => close()} title="Chiude la scheda senza far lavorare l'agente: nessun costo">
+            Chiudi
           </button>
         </div>
       )}
@@ -281,6 +333,7 @@ function QuestionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvCo
       setBusy(false);
     }
   };
+  const closeQ = useClose(conv, item, notify, onDone);
   const given = (item.answers || {}) as Record<string, unknown>;
   return (
     <div className={`ov-card ${done ? "ov-card--done" : ""}`}>
@@ -290,7 +343,7 @@ function QuestionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvCo
           <legend>{q.question}</legend>
           {q.why && <div className="dim small">{q.why}</div>}
           {done ? (
-            <div className="ov-q__given">→ {Array.isArray(given[q.id]) ? (given[q.id] as string[]).join(", ") : String(given[q.id] || (item.delegated ? "decide l'agente" : "—"))}</div>
+            <div className="ov-q__given">→ {item.closed ? "chiusa senza risposta" : Array.isArray(given[q.id]) ? (given[q.id] as string[]).join(", ") : String(given[q.id] || (item.delegated ? "decide l'agente" : "—"))}</div>
           ) : (
             <>
               <div className="ov-q__opts">
@@ -334,6 +387,9 @@ function QuestionCard({ item, conv, notify, onDone }: { item: OvItem; conv: OvCo
           </button>
           <button className="btn" disabled={busy} onClick={() => send(true)} title="Le domande senza risposta le decide l'agente">
             Decidi tu il resto
+          </button>
+          <button className="btn" disabled={busy} onClick={() => closeQ(note)} title="Chiude le domande senza far lavorare l'agente">
+            Chiudi
           </button>
         </div>
       )}
@@ -501,6 +557,12 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
             return (
               <div key={it.id} className="ov-verify ov-verify--fail">
                 verificatore (giro {it.round}): consegna rifiutata · {(it.blocking || []).join(" · ").slice(0, 400)}
+              </div>
+            );
+          case "closed":
+            return (
+              <div key={it.id} className="ov-sys">
+                scheda chiusa senza seguito{it.label ? `: ${it.label}` : ""}{it.note ? ` · ${it.note}` : ""} · l'agente lo saprà al prossimo messaggio
               </div>
             );
           case "job":

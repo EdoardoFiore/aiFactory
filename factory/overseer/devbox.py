@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import procs
+from .. import baseimages, procs
 from ..config import limits_config
 
 DEFAULT_IMAGE = "node:22-bookworm"  # git, python3, a C toolchain and Node: most stacks start from here
@@ -91,6 +91,7 @@ class DevBox:
         ro_paths = [p for p in ro_paths if not any(p.startswith(r + "/") or r.startswith(p + "/") for r in rw)]
         want = sorted(rw + ro_paths)
         img = image or _cfg()["image"]
+        await baseimages.note(img)
         async with self._lock:
             if not self.mounts and self.name in procs.CONTAINERS:
                 await self._adopt()
@@ -172,6 +173,7 @@ class DevBox:
         fwd, hp = f"factory-devfwd-{self.cid}-{port}", free_port()
         await procs.docker_kill(fwd, remove=True)
         procs.CONTAINERS.add(fwd)
+        await baseimages.note(_cfg()["proxy_image"])
         code, out = await docker("run", "-d", "--name", fwd, *procs.LABELS, "--network", self.net,
                                  "-p", f"127.0.0.1:{hp}:8080", "--memory", "64m", _cfg()["proxy_image"],
                                  "TCP-LISTEN:8080,fork,reuseaddr", f"TCP:dev:{port}", timeout=300)
