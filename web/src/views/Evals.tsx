@@ -206,7 +206,9 @@ export default function EvalsPane(props: { notify: Notify }) {
                       {s.verify_rounds ?? "—"}
                       {delta(s.delta?.verify_rounds, (n) => String(n))}
                     </td>
-                    <td className="num">{s.trials ? `${s.trials_ok}/${s.trials}` : "—"}</td>
+                    <td className="num" title={s.expect_skipped?.includes("trial") ? "in simulazione non si scrive codice: nessuna prova d'installazione" : ""}>
+                      {s.trials ? `${s.trials_ok}/${s.trials}` : s.expect_skipped?.includes("trial") ? "n/a" : "—"}
+                    </td>
                   </tr>
                   {!!s.by_role && Object.keys(s.by_role).length > 0 && (
                     <tr>

@@ -188,7 +188,10 @@ async def run_scenario(svc: Any, db: Any, runner: Any, jobs: Any, sc: dict[str, 
         await _halt(svc, runner, cid)
         m = _metrics(db, svc.get(cid), pid, started)
         out.update(m, outcome=outcome)
-        out["ok"] = all(bool(m.get(e)) for e in sc["expect"])
+        # the offline engine writes no code: in simulation an install trial cannot happen, only the delivery counts
+        expect = [e for e in sc["expect"] if not simulate or e == "delivered"]
+        out["expect_skipped"] = [e for e in sc["expect"] if e not in expect]
+        out["ok"] = all(bool(m.get(e)) for e in expect)
     except asyncio.CancelledError:
         out.update(outcome="stopped", ok=False)
         if cid:

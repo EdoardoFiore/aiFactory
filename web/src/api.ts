@@ -659,6 +659,7 @@ export interface EvalScenarioResult {
   tasks?: Record<string, number>;
   by_role?: Record<string, { cost: number; tokens_in: number; tokens_out: number }>;
   error?: string;
+  expect_skipped?: string[];
   delta?: { cost: number; minutes: number; verify_rounds: number; turns: number; ok_before?: boolean };
 }
 
