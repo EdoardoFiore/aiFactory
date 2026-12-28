@@ -14,6 +14,8 @@ Read the files around the changes with your tools: callers, tests, the spec. Rep
 - requirements: an acceptance criterion not met or met only on the happy path;
 - tests: behaviour with no test, tests that cannot fail, tests that were weakened;
 - security and privacy: authentication, permissions, injection, secrets, personal data exposed;
+- demo mode: demo accounts, fixed passwords, seed or fake data reachable without an explicit flag (e.g. `DEMO=1`)
+  in the production code path;
 - what a user would hit: broken pages, wrong texts, missing states (empty, loading, error).
 Each finding: the file and line, the input or the steps that trigger it, and the fix. No style nitpicks.
 Verdict `changes` if any finding is critical, high or medium; else `pass`.

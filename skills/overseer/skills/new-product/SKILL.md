@@ -19,14 +19,22 @@ the first round; `task_wait` for them before you send it, and use their findings
 
 Rounds of `ask_user` cards over the design tree: purpose and users, first-version scope (list the flows as a
 multiple choice, with what the goldfish found the domain expects), data and rules, look and language,
-constraints (privacy, laws, integrations — usually simulated in the demo), demo data and accounts. Every
+constraints (privacy, laws, integrations — usually simulated in the demo), demo data and accounts, and **where
+the product goes** (its own server or VM, shared web hosting with a database, a Docker host, a managed
+platform, a desktop or phone, the client's office network: the recommended answer follows from the constraints
+the `needs` goldfish found, e.g. health data → hosting in the EU or the client's own server). Every
 question has a recommended answer. From round two on, the explicit choice to continue or to stop. Settle terms
 into `GLOSSARY.md` as they resolve; ADRs only for decisions that qualify.
 
 ## 3. Spec and plan
 
 - `docs/PRODUCT.md` and `docs/SPEC.md` (acceptance criteria as Given/When/Then), `GLOSSARY.md`, ADRs. Commit.
-- Stack: the simplest that runs as one process with a file database, so the demo needs nothing else. Default
+- **Deploy target**: record the user's answer with `deploy set` (target and why) and an ADR; it shapes the stack
+  (shared hosting means what that hosting runs, e.g. PHP and MySQL; a server means a service and an install
+  script; a Docker host means an image). Services the app needs (database, mail…) go into the environment
+  (`environment` up, then propose) instead of being installed by hand.
+- Stack: the simplest that runs as one process with a file database, so the demo needs nothing else, unless
+  the deploy target asks otherwise. Default
   for a web management app: Next.js (App Router) + TypeScript + Tailwind, SQLite with better-sqlite3, migrations
   run at startup and a `seed` with realistic data, session cookie with bcryptjs and demo accounts per role,
   vitest for rules and data, Playwright for the main flows. Scripts: dev (binds 0.0.0.0, uses PORT), build,
@@ -56,6 +64,9 @@ into `GLOSSARY.md` as they resolve; ADRs only for decisions that qualify.
 - `aifactory:demo`: seed, run, screenshots of every main page on desktop and phone, every flow of the spec.
 - `design-review` on those screenshots (paths from the screenshot tool); fix the high and medium findings (a
   fix slice that loads frontend-design), new screenshots.
+- `task_start package` (target and its constraints, base = HEAD) once the product works: it writes
+  deploy/target.json, the configuration, INSTALL.md, and puts demo accounts and data behind a `DEMO` flag. The
+  factory tries the installation of every delivered commit (`deploy trial` shows it in advance).
 - `review` (with security on when there are accounts or personal data) and `security` on the sensitive flows;
   fix what is real (a fix slice or by hand), then review again on the new commit if the fixes were large.
 - `aifactory:deliver`.

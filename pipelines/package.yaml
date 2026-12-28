@@ -1,0 +1,36 @@
+title: Pacchetto di installazione
+category: costruisci
+task:
+  purpose: A fresh Claude Code agent writes what the product needs to be installed on its deploy target (deploy/target.json, Dockerfile/compose or install and start scripts, a systemd unit for a server, INSTALL.md) and proves it in its dev box; the factory then runs the install trial from the commit.
+  when: Once the deploy target is decided, before the first delivery of a product, and again when the target changes. Not for every delivery (the factory re-runs the trial itself).
+  returns: status (done, partial, blocked), summary, files written, the trial the agent ran, notes for the overseer (JSON)
+  writes: true
+  cost: "0.05-0.40 $"
+description: >
+  Un goldfish (Claude Code, contesto fresco) prepara l'installazione del prodotto sul target deciso:
+  manifest deploy/target.json, configurazione, script e INSTALL.md senza modalità demo; la factory poi
+  ne prova l'installazione in un container dedicato a ogni consegna.
+workspace: write
+ref_input: base
+result: work
+inputs:
+  - {name: target, type: text, required: true, label: "Target (docker, web-hosting, vm, static, paas, other) e perché"}
+  - {name: brief, type: text, required: false, label: "Vincoli: stack, servizi, dati, sistema operativo, hosting"}
+  - {name: base, type: text, required: true, label: "Commit di partenza"}
+limits: {max_usd: 2, max_wall_minutes: 45, max_llm_calls: 400, pause_on_warn: false}
+steps:
+  - id: work
+    name: Pacchetto
+    type: agent
+    role: goldfish_builder
+    engine: box
+    tools: [read, write, exec]
+    max_steps: 180
+    prompt: tasks/package.md
+    schema: tasks/build.schema.json
+
+  - id: leftover
+    name: Modifiche non committate
+    type: builtin
+    fn: commit
+    args: {message: "package: remaining changes"}

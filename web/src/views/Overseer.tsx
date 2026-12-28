@@ -559,6 +559,17 @@ function Thread({ conv, notify, setConv }: { conv: OvConv; notify: Notify; setCo
                 verificatore (giro {it.round}): consegna rifiutata · {(it.blocking || []).join(" · ").slice(0, 400)}
               </div>
             );
+          case "deploy":
+            return it.what === "target" ? (
+              <div key={it.id} className="ov-sys">
+                target di installazione: <b>{it.target}</b> {it.why ? `· ${it.why}` : ""}
+              </div>
+            ) : (
+              <div key={it.id} className={`ov-sys ${it.ok ? "" : "t-bad"}`}>
+                prova di installazione di {it.head?.slice(0, 8)} ({it.mode}): {(it.steps || []).map((x) => `${x.ok ? "✓" : "✗"} ${x.name}`).join("  ")}
+                {it.seconds ? ` · ${Math.round(it.seconds)} s` : ""}
+              </div>
+            );
           case "closed":
             return (
               <div key={it.id} className="ov-sys">

@@ -179,7 +179,10 @@ export interface OvQuestion {
 export interface OvItem {
   id: number;
   kind: "user" | "assistant" | "activity" | "card" | "demo" | "shot" | "delivery" | "error" | "project" | "autonomy" | "turn"
-    | "task" | "plan" | "checks" | "verify" | "job" | "closed";
+    | "task" | "plan" | "checks" | "verify" | "job" | "closed" | "deploy";
+  what?: string;
+  steps?: { name: string; ok: boolean }[];
+  seconds?: number;
   closed?: boolean;
   ts: number;
   text?: string;
@@ -967,6 +970,9 @@ export const api = {
   confirmEnv: (pid: string, commit: boolean) =>
     req<{ confirmed: EnvSpec; job?: Job }>("POST", `/api/projects/${pid}/environment`, { commit }),
   forgetEnv: (pid: string) => req<Json>("DELETE", `/api/projects/${pid}/environment`),
+  projectDeploy: (pid: string) => req<DeployInfo>("GET", `/api/projects/${pid}/deploy`),
+  setDeploy: (pid: string, type: string, why: string) => req<Json>("POST", `/api/projects/${pid}/deploy`, { type, why }),
+  deployTrial: (pid: string) => req<Job>("POST", `/api/projects/${pid}/deploy/trial`),
   detectAi: (pid: string) => req<Job>("POST", `/api/projects/${pid}/detect/ai`),
   prepareProject: (pid: string) => req<Job>("POST", `/api/projects/${pid}/prepare`),
   decisions: () => req<{ items: Decision[]; count: number }>("GET", "/api/decisions"),
@@ -1178,4 +1184,20 @@ export interface EnvSpec {
   seed: string[];
   evidence?: string[];
   files?: Record<string, string>;
+}
+
+export interface DeployTrial {
+  ok: boolean;
+  ref: string;
+  mode?: string;
+  at: number;
+  seconds?: number;
+  steps: { name: string; ok: boolean; detail: string }[];
+}
+export interface DeployInfo {
+  target: { type: string; why?: string; at?: number; by?: string; last_trial?: DeployTrial } | null;
+  detected: { type: string; why: string; source: string };
+  targets: Record<string, { label: string; hint: string }>;
+  manifest: Json | null;
+  problems: string[] | null;
 }

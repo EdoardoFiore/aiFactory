@@ -32,6 +32,7 @@ budgeted, resumable.
   | `review` | fresh review of a diff + a second provider (+ security on request), REVIEW.md | `goldfish_reviewer`, `cross_reviewer`, `goldfish_security` |
   | `security` | security review of a function or a flow, second opinion of another provider | `goldfish_security`, `cross_reviewer` |
   | `design-review` | looks at the screenshots against docs/DESIGN.md (frontend-design skill) | `design_reviewer` |
+  | `package` | writes deploy/target.json, Dockerfile/compose or install and start scripts, a systemd unit, INSTALL.md; demo only behind a flag | `goldfish_builder` |
   | `verify` | are the delivery's claims true at the delivered commit? another provider (factory only) | `outcome_verifier` |
   | `research`, `security-audit`, `onboarding` | the larger pipelines, also callable as tasks | their roles |
 
@@ -61,6 +62,13 @@ budgeted, resumable.
   and commits compose.yaml and .env.example on the branch). A confirmed environment starts by itself for the
   dev box, the checks, the goldfish builder box and the previews; services are labelled containers on the
   box's network, reachable by name, removed with the box. The project page shows and confirms it too.
+- **Deploy target** (`factory/deploy.py`): decided with the user in the design (`deploy set`, an ADR; it shapes
+  the stack), detected from the repository for existing projects and confirmed on the project page. The
+  `package` goldfish writes `deploy/target.json` once (and again when the target changes); the factory then
+  installs every delivered commit as the manifest says — an image built from its Dockerfile, or a container of
+  the named system (Ubuntu for a VM, an equivalent image for shared web hosting) running the install script and
+  the start command, no systemd — with the environment's services and no `DEMO`, and waits for the health URL.
+  The trial is a delivery gate (waivable with a reason) and can be run from the project page.
 - **Skills** (`skills/overseer/`): `interview` (design tree, rounds with recommended answers, facts looked up
   by goldfish; adapted from Matt Pocock's grill-with-docs), `domain-docs` (GLOSSARY.md and docs/adr/ in the
   repository), `new-product`, `feature`, `review`, `deliver`. The vendored `frontend-design` plugin

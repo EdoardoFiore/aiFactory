@@ -502,6 +502,50 @@ async def project_environment_confirm(pid: str, body: EnvConfirmIn) -> dict:
     return out
 
 
+@app.get("/api/projects/{pid}/deploy")
+async def project_deploy(pid: str, ref: str = "HEAD") -> dict:
+    """The decided deploy target, what the repository suggests, its manifest and the last install trial."""
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    from . import deploy as D, projectdata
+    root = Path(p["path"])
+    m = D.manifest(root)
+    return {"target": projectdata.get(pid, "deploy"), "detected": await asyncio.to_thread(D.detect, root),
+            "targets": {k: {"label": v["label"], "hint": v["hint"]} for k, v in D.TARGETS.items()},
+            "manifest": m, "problems": D.check_manifest(m, root) if m else None}
+
+
+class DeploySetIn(BaseModel):
+    type: str
+    why: str = ""
+
+
+@app.post("/api/projects/{pid}/deploy")
+def project_deploy_set(pid: str, body: DeploySetIn) -> dict:
+    from . import deploy as D
+    if not S.db.get_project(pid):
+        raise HTTPException(404, "no such project")
+    if body.type not in D.TARGETS:
+        raise HTTPException(400, f"type is one of {', '.join(D.TARGETS)}")
+    return D.record(pid, type=body.type, why=body.why[:1500], at=time.time(), by="pannello")
+
+
+@app.post("/api/projects/{pid}/deploy/trial")
+async def project_deploy_trial(pid: str, ref: str = "HEAD") -> dict:
+    """Try the installation of `ref` (the main branch by default) as its deploy/target.json says: a job."""
+    p = S.db.get_project(pid)
+    if not p:
+        raise HTTPException(404, "no such project")
+    from . import deploy as D
+
+    async def work(job: Any) -> dict:
+        r = await D.trial(Path(p["path"]), ref, pid, log=job.log)
+        D.record(pid, last_trial=r)
+        return r if r.get("ok") else {**r, "_failed": D.summary(r)[-1500:]}
+    return S.jobs.start("deploy-trial", f"Prova di installazione · {p['name']}", work, project_id=pid)
+
+
 @app.delete("/api/projects/{pid}/environment")
 def project_environment_forget(pid: str) -> dict:
     from . import projectdata

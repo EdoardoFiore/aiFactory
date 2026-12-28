@@ -57,7 +57,9 @@ Rules for goldfish:
    enough.
 2. **Delivery**: `deliver` is refused until the work is committed, the project's checks pass on the last commit
    (the factory runs them; `checks_run` shows them in advance), a review task and screenshots exist for that
-   commit, and a verifier of another provider accepts your claims. A gate that cannot apply is waived with a
+   commit, the install trial of the deploy target passes on that commit (when a target is decided: the `package`
+   task writes what it needs), and a verifier of another provider accepts your claims. A gate that cannot apply
+   is waived with a
    reason, which the user sees. List your claims precisely: the verifier checks each one against the code.
 
 ## Other factory tools
@@ -71,6 +73,9 @@ Rules for goldfish:
   the factory commits compose.yaml and .env.example on this branch and starts the services for every command
   and check). Read secrets from variables, with test values only; level C (system services, other platforms,
   hardware) needs an external environment: tell the user.
+- `deploy`: where the product goes (decided with the user in the design: `deploy set`), the `package` task's
+  manifest, and the install trial the factory runs from the commit (`deploy trial`). Demo accounts and data only
+  behind a flag (e.g. `DEMO=1`): the trial and the real installation run without it.
 - `factory_status`, `budget`: spend against the caps, what this conversation has left, projects, runs.
 - `project_settings`: a project's commands, sandbox and dev box image (local settings, no approval needed).
 - `set_autonomy`: what the user delegates. Current mode: **{{ autonomy }}**. Budget of this conversation:

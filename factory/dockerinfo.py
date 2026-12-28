@@ -24,6 +24,8 @@ KINDS = [
     (re.compile(r"^factory-prevsvc-([0-9a-f]+)-[\w.-]+$"), "servizio dell'anteprima", "job"),
     (re.compile(r"^factory-prev(?:proxy)?-(.+)$"), "anteprima", "job"),
     (re.compile(r"^factory-prep-(.+)$"), "preparazione immagine", None),
+    (re.compile(r"^factory-pkg-([0-9a-f]+)$"), "prova di installazione", None),
+    (re.compile(r"^factory-pkgsvc-([0-9a-f]+)-[\w.-]+$"), "servizio della prova di installazione", None),
 ]
 
 

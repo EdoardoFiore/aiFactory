@@ -246,6 +246,18 @@ class RealEngine:
         async def environment(a: dict[str, Any]) -> dict[str, Any]:
             return ok(await tb.environment(str(a.get("action") or "show")))
 
+        @tool("deploy", "Where the product goes and proof that it installs there. action: show (the decided target, "
+              "what the repository suggests, the typical targets, deploy/target.json and its problems, the last "
+              "install trial), set (record the target the USER chose: target docker|web-hosting|vm|static|paas|other "
+              "and why; decide it in the design, it shapes the stack), trial (the factory installs the last commit "
+              "as deploy/target.json says, in a dedicated container with the environment's services and no DEMO, and "
+              "checks the health URL). The `package` task writes the manifest, configuration and INSTALL.md; at "
+              "delivery the trial is a gate.",
+              {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "set", "trial"]},
+                                                "target": {"type": "string"}, "why": {"type": "string"}}})
+        async def deploy(a: dict[str, Any]) -> dict[str, Any]:
+            return ok(await tb.deploy(str(a.get("action") or "show"), str(a.get("target") or ""), str(a.get("why") or "")))
+
         @tool("checks_list", "The check commands the factory will run for this project.", {})
         async def checks_list(a: dict[str, Any]) -> dict[str, Any]:
             return ok(tb.checks_list())
@@ -290,7 +302,7 @@ class RealEngine:
               "commit, then a verifier of another provider checks your claims. A refusal says what is missing. "
               "summary: Markdown in Italian (what was built, how to use it, decisions taken); claims: each thing you "
               "say is done, one per item; criteria: the acceptance criteria; open_points; waivers: [{check: "
-              "plan|checks|<check name>|review|screenshots, reason}] for a gate that cannot apply; answers: [{finding, "
+              "plan|checks|<check name>|deploy|review|screenshots, reason}] for a gate that cannot apply; answers: [{finding, "
               "reason}] for a verifier finding you reject. Work with no code change (an analysis) is delivered as is.",
               {"type": "object", "properties": {"summary": {"type": "string"},
                                                 "claims": {"type": "array", "items": {"type": "string"}},
@@ -305,7 +317,7 @@ class RealEngine:
 
         tools = [ask_user, project_list, project_create, project_open, demo, demo_stop, screenshot, set_autonomy,
                  budget, deliver, task_start, task_wait, task_status, task_cancel, plan_submit, checks_run, checks_list,
-                 checks_set, environment, factory_status, project_settings, project_clone, request_action]
+                 checks_set, environment, deploy, factory_status, project_settings, project_clone, request_action]
         server = create_sdk_mcp_server("factory", tools=tools)
 
         async def pre_tool(inp: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:

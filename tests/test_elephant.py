@@ -319,3 +319,36 @@ def test_closing_a_card_starts_no_turn_and_the_agent_learns_it_next(env):
     import pytest
     with pytest.raises(ValueError):
         svc.close_card(cid, card["id"])
+
+
+def test_a_decided_deploy_target_needs_its_package_and_a_passing_install_trial(env, monkeypatch, tmp_path):
+    import json as _json
+    from factory import deploy as D
+    from factory import projects as P
+    svc, tb, cid, state = env
+    _ready(svc, cid, monkeypatch)
+    repo = tmp_path / "repo2"
+    repo.mkdir()
+    pid = P.register(svc.db, "Pacco", str(repo), {})["id"]
+    svc.update_conv(cid, lambda c: (c.update(project_id=pid, plan={"status": "approved", "request": "r"},
+                                             tasks=[{"id": "rv", "task": "review", "status": "done", "head": "h1"}]),
+                                    store.add_item(c, "shot", head="h1", path="a.png", width=1280)))
+    state["tasks"] = FakeTasks({"verify": {"verdict": "pass", "summary": "ok", "items": []}, "review": {"verdict": "ok"}})
+    asyncio.run(tb.deploy("set", "docker", "server dello studio con Docker"))
+    out = asyncio.run(tb.deliver("fatto", ["agenda"]))
+    assert out.startswith("refused") and "deploy/target.json is missing" in out and "package" in out
+    ws = Path(store.load(cid)["workspace"])
+    (ws / "deploy").mkdir()
+    (ws / "deploy" / "target.json").write_text(_json.dumps({"type": "docker", "dockerfile": "Dockerfile", "port": 80}))
+    runs = []
+
+    async def fake_trial(repo, ref, project_id, log=None, keep_s=0):
+        runs.append(ref)
+        return {"ok": len(runs) > 1, "ref": ref, "mode": "image", "steps": [{"name": "build", "ok": len(runs) > 1, "detail": "boom"}]}
+    monkeypatch.setattr(D, "trial", fake_trial)
+    out = asyncio.run(tb.deliver("fatto", ["agenda"]))
+    assert "install trial failed" in out and "boom" in out
+    svc.update_conv(cid, lambda c: c.update(deploy_trial=None))
+    out = asyncio.run(tb.deliver("fatto", ["agenda"]))
+    assert "delivery card" in out and runs == ["h1", "h1"]
+    assert D.record(pid)["last_trial"]["ok"]

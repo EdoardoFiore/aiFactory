@@ -161,6 +161,67 @@ class ToolBox:
                            "proposed_files": sorted((found or {}).get("files") or {}),
                            "running": self.box.services_running()}, ensure_ascii=False)
 
+    # -- deploy target and install trial -------------------------------------------------------------------------
+    def deploy_target(self) -> dict[str, Any] | None:
+        conv = self.conv()
+        if not conv.get("project_id"):
+            return None
+        from .. import projectdata
+        return projectdata.get(conv["project_id"], "deploy")
+
+    async def deploy(self, action: str = "show", target: str = "", why: str = "") -> str:
+        """show | set (the target the user chose, with why) | trial (the install trial of the last commit now)."""
+        from .. import deploy as D
+        conv = self.conv()
+        if not conv.get("project_id"):
+            return "error: no project open"
+        root = conv.get("workspace") or (self.svc.db.get_project(conv["project_id"]) or {}).get("path")
+        if action == "set":
+            if target not in D.TARGETS:
+                return f"error: target is one of {', '.join(D.TARGETS)} (the list is a starting point: other = say what)"
+            rec = D.record(conv["project_id"], type=target, why=str(why)[:1500], at=time.time(), by="conversation " + self.cid)
+            self._update(lambda c: store.add_item(c, "deploy", what="target", target=target, why=str(why)[:400]))
+            return json.dumps({"recorded": rec, "next": "Before the first delivery run the `package` task with the "
+                               "target and its constraints; the factory then tries the installation at every delivery."},
+                              ensure_ascii=False)
+        if action == "trial":
+            head = await self._head()
+            if not head or not root:
+                return "error: no commit to try"
+            r = await self._deploy_trial(head)
+            return D.summary(r)
+        rec = self.deploy_target()
+        m = D.manifest(root) if root else None
+        return json.dumps({"target": rec, "detected": D.detect(root) if root else None, "targets": {
+            k: v["label"] + " — " + v["hint"] for k, v in D.TARGETS.items()},
+            "manifest": m, "manifest_problems": D.check_manifest(m, Path(root)) if root and m else None,
+            "last_trial": D.summary((rec or {}).get("last_trial"))}, ensure_ascii=False, default=str)[:20000]
+
+    async def _deploy_trial(self, head: str) -> dict[str, Any]:
+        from .. import deploy as D
+        conv = self.conv()
+        lines: list[str] = []
+        r = await D.trial(Path(conv["workspace"]), head, conv.get("project_id"), log=lines.append)
+        D.record(conv["project_id"], last_trial=r)
+        self._update(lambda c: (c.update(deploy_trial=r),
+                                store.add_item(c, "deploy", what="trial", ok=r.get("ok"), head=head, mode=r.get("mode"),
+                                               steps=[{"name": x["name"], "ok": x["ok"]} for x in r.get("steps") or []],
+                                               seconds=r.get("seconds"))))
+        return r
+
+    def _deploy_brief(self) -> str:
+        rec = self.deploy_target()
+        if rec and rec.get("type"):
+            t = (rec.get("last_trial") or {})
+            return (f"target {rec['type']} (decided: {rec.get('why') or '-'})" + (
+                f"; last install trial {'OK' if t.get('ok') else 'FAILED'} on {str(t.get('ref'))[:10]}" if t else
+                "; no install trial yet: run the package task before the first delivery"))
+        from .. import deploy as D
+        root = self.conv().get("workspace")
+        d = D.detect(root) if root else {}
+        return ("not decided" + (f"; the repository suggests {d['type']} ({d['why']}): confirm it with the user, then "
+                                 "deploy set" if d.get("type") else ": ask the user where the product goes (deploy set)"))
+
     def _env_brief(self) -> str:
         from .. import environment
         conf = self.env_spec()
@@ -245,6 +306,7 @@ class ToolBox:
                            "dev_box": "ready" if not err else f"error: {err}",
                            "knowledge": self.knowledge(proj),
                            "environment": self._env_brief(),
+                           "deploy": self._deploy_brief(),
                            "note": "Work in the workspace (it is a git worktree on its own branch). Commands run in "
                                    "the dev box with the workspace at the same path; git works there. Read the "
                                    "project's knowledge first when it is ready (PROJECT.md, AGENTS.md, commands.json, "
@@ -664,6 +726,23 @@ class ToolBox:
                         missing.append(f"check {r['name']} failed: `{r['cmd']}` exit {r['code']}\n{r['tail'][-1200:]}")
                 if not failed and chk.get("note") and "checks" not in waived:
                     missing.append(f"checks: {chk['note']}")
+            # the deploy target: its package written, and the install trial of this commit passing
+            target = (self.deploy_target() or {}).get("type")
+            if target and target != "other" and "deploy" not in waived:
+                from .. import deploy as D
+                m = D.manifest(ws)
+                if not m or m.get("type") != target:
+                    missing.append(f"deploy: the target is {target} but deploy/target.json is "
+                                   + ("missing" if not m else f"for {m.get('type')}")
+                                   + ": run the `package` task (target, constraints, base = HEAD), then deliver again")
+                else:
+                    tr = conv.get("deploy_trial") or {}
+                    if tr.get("ref") != head:
+                        tr = await self._deploy_trial(head)
+                    gates["deploy"] = {"ok": tr.get("ok"), "summary": D.summary(tr)}
+                    if not tr.get("ok"):
+                        missing.append("deploy: the install trial failed (the factory installs the commit as "
+                                       "deploy/target.json says, without DEMO):\n" + D.summary(tr)[-2500:])
             reviews = [t for t in conv.get("tasks") or [] if t["task"] in self.REVIEW_TASKS and t.get("status") == "done"
                        and t.get("head") == head]
             gates["review"] = [t["id"] for t in reviews]
@@ -685,6 +764,8 @@ class ToolBox:
             for t in reviews:
                 rv = (await self.tasks.wait([t["id"]], 1))[0].get("result")
                 evidence.append(f"Review {t['task']} {t['id']}:\n{str(rv)[:6000]}")
+            if gates.get("deploy"):
+                evidence.append("Install trial by the factory:\n" + gates["deploy"]["summary"][:4000])
             evidence.append("Screenshots of the delivered commit: " + "; ".join(
                 f"{i.get('path')} ({i.get('width')}px): {i.get('info', '')[:200]}" for i in shots[:12]))
             if waived:
@@ -720,7 +801,8 @@ class ToolBox:
 
         def add(c: dict[str, Any]) -> None:
             store.add_item(c, "delivery", summary=str(summary)[:12000], claims=claims, criteria=criteria,
-                           checks=[str(x)[:300] for x in (gates.get("checks") or {}).get("summary", "").splitlines()][:30],
+                           checks=[str(x)[:300] for x in (gates.get("checks") or {}).get("summary", "").splitlines()][:30]
+                           + [str(x)[:300] for x in (gates.get("deploy") or {}).get("summary", "").splitlines()][:12],
                            open_points=[str(x)[:300] for x in open_points or []][:20], branch=c.get("branch"),
                            head=head, demo=(c.get("demo") or {}).get("url"), spent=round(c.get("spent") or 0, 3),
                            waivers=[{"check": k, "reason": v} for k, v in waived.items()], verify=gates.get("verify"),

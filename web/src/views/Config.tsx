@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, usd, type Detection, type DetectionAI, type EnvSpec, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type ProbeResult, type Project, type RoleSettings, type Skill } from "../api";
+import { ago, api, usd, type Detection, type DeployInfo, type DetectionAI, type EnvSpec, type FactoryState, type Job, type Json, type LocalModel, type LocalModels, type ModelTemplates, type Pipeline, type ProbeResult, type Project, type RoleSettings, type Skill } from "../api";
 import { Bar, Empty, Markdown, Pane } from "../components/ui";
 import { ProviderIcon } from "../components/Provider";
 import { ImportProject } from "./ImportProject";
@@ -384,6 +384,7 @@ export function ProjectsView(props: {
           </form>
         )}
         {p && ptab === "settings" && <EnvPane pid={p.id} notify={props.notify} />}
+        {p && ptab === "settings" && <DeployPane pid={p.id} notify={props.notify} />}
       </Pane>
     </div>
   );
@@ -501,6 +502,113 @@ function EnvPane({ pid, notify }: { pid: string; notify: Notify }) {
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Where the product goes, the package the repository has for it, and the last install trial. */
+function DeployPane({ pid, notify }: { pid: string; notify: Notify }) {
+  const [d, setD] = useState<DeployInfo | null>(null);
+  const [type, setType] = useState("");
+  const [why, setWhy] = useState("");
+  const [job, setJob] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api
+      .projectDeploy(pid)
+      .then((x) => {
+        setD(x);
+        setType(x.target?.type || x.detected.type || "");
+        setWhy(x.target?.why || x.detected.why || "");
+      })
+      .catch(() => setD(null));
+  }, [pid]);
+  useEffect(load, [load]);
+  if (!d) return null;
+  const t = d.target;
+  const tr = t?.last_trial;
+  return (
+    <div className="envpane">
+      <div className="envpane__head">
+        <b>Installazione</b>
+        {t?.type ? <span className="tag tag--ok">{d.targets[t.type]?.label || t.type}</span> : <span className="tag">target da decidere</span>}
+        {!t?.type && d.detected.type && <span className="dim small">il repository suggerisce: {d.targets[d.detected.type]?.label} ({d.detected.why})</span>}
+        {tr && (
+          <span className={`tag ${tr.ok ? "tag--ok" : "tag--warn"}`}>
+            prova {tr.ok ? "riuscita" : "fallita"} · {tr.ref.slice(0, 8)} · {ago(tr.at)}
+          </span>
+        )}
+      </div>
+      <p className="dim small">
+        Il target si decide in progettazione e condiziona lo stack. Il goldfish «package» scrive deploy/target.json, configurazione e
+        INSTALL.md; a ogni consegna la factory installa il commit in un container dedicato, senza modalità demo, e controlla che risponda.
+      </p>
+      <div className="row">
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Target di installazione">
+          <option value="">—</option>
+          {Object.entries(d.targets).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v.label}
+            </option>
+          ))}
+        </select>
+        <input className="grow" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="perché (vincoli, hosting, sistema operativo)" />
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={!type || (type === t?.type && why === (t?.why || ""))}
+          onClick={() =>
+            api
+              .setDeploy(pid, type, why)
+              .then(() => (notify("Target registrato", "ok"), load()))
+              .catch((e) => notify(String(e), "bad"))
+          }
+        >
+          {t?.type ? "Cambia target" : "Conferma target"}
+        </button>
+      </div>
+      {type && d.targets[type] && <div className="dim small">{d.targets[type].hint}</div>}
+      {d.manifest ? (
+        <div className="small">
+          deploy/target.json: <code>{String(d.manifest.type)}</code>
+          {d.problems && d.problems.length > 0 ? (
+            <ul className="plain t-warn">
+              {d.problems.map((x) => (
+                <li key={x}>⚠ {x}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="dim"> · completo</span>
+          )}
+        </div>
+      ) : (
+        <div className="dim small">Nessun deploy/target.json sul branch principale: lo scrive il goldfish «package» (dalla chat).</div>
+      )}
+      {tr && (
+        <ul className="plain small">
+          {tr.steps.map((s, i) => (
+            <li key={i} className={s.ok ? "" : "t-bad"} title={s.detail}>
+              {s.ok ? "✓" : "✗"} {s.name}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="row">
+        <button
+          type="button"
+          className="btn"
+          disabled={!d.manifest}
+          title="Installa l'ultimo commit del branch principale come dice deploy/target.json, in un container dedicato poi rimosso"
+          onClick={() =>
+            api
+              .deployTrial(pid)
+              .then((j) => setJob(j.id))
+              .catch((e) => notify(String(e), "bad"))
+          }
+        >
+          Prova installazione
+        </button>
+      </div>
+      {job && <JobCard id={job} notify={notify} onClose={() => (setJob(null), load())} />}
     </div>
   );
 }
