@@ -12,6 +12,8 @@ Both ways then:
 - give the app the backing services of the project's environment (environment.py) on a network of their own,
   with the manifest's test variables and never `DEMO`;
 - wait until `health` answers on `port`;
+- send the `smoke` requests, if any (method, path, JSON body, expected status, text the answer must contain): what
+  the app must do once installed, not only answer;
 - remove everything when done. Containers, networks and images are labelled; the janitor removes leftovers.
 
 A systemd unit listed in `units` is checked statically. A container has no systemd, so the service is
@@ -127,6 +129,7 @@ def check_manifest(m: dict[str, Any] | None, root: Path) -> list[str]:
         out.append("port mancante")
     if not (root / str(m.get("instructions") or "INSTALL.md")).is_file():
         out.append(f"{m.get('instructions') or 'INSTALL.md'} non trovato")
+    out += smoke_problems(m)
     for u in m.get("units") or []:
         p = root / str(u)
         if not p.is_file():
@@ -158,6 +161,38 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def _request(url: str, method: str = "GET", body: Any = None) -> tuple[int, str]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json"} if data is not None else {})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=15) as r:  # noqa: S310 - our own published port on 127.0.0.1
+            return r.status, r.read(20000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, (e.read(4000) or b"").decode("utf-8", "replace")
+    except Exception as e:  # noqa: BLE001
+        return 0, str(e)[:300]
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a: Any, **k: Any) -> None:  # a 302 is an answer to check, not to follow
+        return None
+
+
+def smoke_problems(m: dict[str, Any]) -> list[str]:
+    out = []
+    sm = m.get("smoke") or []
+    if not isinstance(sm, list):
+        return ["smoke: una lista di richieste"]
+    for i, x in enumerate(sm[:20]):
+        if not isinstance(x, dict) or not str(x.get("path") or "").startswith("/"):
+            out.append(f"smoke[{i}]: path deve iniziare con /")
+        elif str(x.get("method") or "GET").upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"):
+            out.append(f"smoke[{i}]: metodo non valido")
+    return out
 
 
 def _get(url: str) -> int:
@@ -294,6 +329,18 @@ async def trial(repo: Path, ref: str, project_id: str | None, log: Any = None, k
             step(f"risposta su {m.get('health') or '/'}", False, f"HTTP {status or 'nessuna risposta'}\n{logs}")
             return res
         step(f"risposta su {m.get('health') or '/'}", True, f"HTTP {status}")
+        for x in (m.get("smoke") or [])[:20]:
+            meth = str(x.get("method") or "GET").upper()
+            code, body = await asyncio.to_thread(_request, f"http://127.0.0.1:{hp}{x['path']}", meth, x.get("json"))
+            want = x.get("status")
+            good = (code == int(want)) if want else 200 <= code < 400
+            if good and x.get("contains"):
+                good = str(x["contains"]) in body
+            step(f"{meth} {x['path']}", good, f"HTTP {code}" + ("" if good else f" (atteso {want or '2xx/3xx'}"
+                                                                 + (f", con «{x.get('contains')}»" if x.get("contains") else "")
+                                                                 + f")\n{body[:600]}"))
+            if not good:
+                return res
         res.update(ok=True, url=f"http://127.0.0.1:{hp}/")
         if keep_s:
             await asyncio.sleep(keep_s)

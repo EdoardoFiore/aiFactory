@@ -18,6 +18,10 @@ repository (a git worktree on its own branch) installable on its deploy target, 
     "start": "sh deploy/start.sh",       //   the service's command, in the foreground (no systemd in the trial)
     "units": ["deploy/app.service"],     // systemd units for a server (checked statically)
     "port": 8080, "health": "/healthz",  // where the started app answers (HTTP 2xx/3xx)
+    "smoke": [                           // what the installed app must do: the trial sends these in order
+      {"method": "POST", "path": "/api/items", "json": {"name": "prova"}, "status": 201},
+      {"method": "GET", "path": "/api/items", "contains": "prova"}
+    ],
     "env": {"NODE_ENV": "production"},   // test values the app needs besides the backing services
     "instructions": "INSTALL.md"}
    ```
@@ -35,6 +39,8 @@ repository (a git worktree on its own branch) installable on its deploy target, 
 ## Rules
 - The real installation has no demo mode: demo accounts, seed and fake data only behind an explicit flag
   (e.g. `DEMO=1`), off by default. If the code shows them unconditionally, put them behind the flag.
+- List in `smoke` the requests that prove the installed app does its core job (create one thing and read it back,
+  a page that needs the database), with the status and the text expected: the trial sends them after `health`.
 - Secrets come from variables; never commit one. Backing services (database, cache, mail) are reachable on the
   names the environment gives them (see compose.yaml / .env.example); the factory provides them in the trial.
 - Prove it in your dev box (Docker, network on, root): run the install script in a scratch copy or build the

@@ -4,7 +4,7 @@ The commands come from the project's settings when set there, else from what det
 conversation's workspace (CI, manifests: lint, typecheck, test, build), plus the extra checks the overseer
 recorded for the project (e.g. an end-to-end suite). They run in the dev box on a copy of the workspace at its
 last commit plus ignored files (node_modules, local databases), so a running demo is not disturbed and a build
-cannot leave files behind.
+cannot leave files behind. The project's install command (settings, else detected) runs there first.
 """
 from __future__ import annotations
 
@@ -71,6 +71,17 @@ async def run(tb: Any, head: str) -> dict[str, Any]:
     if code:
         return {"head": head, "ok": False, "results": [], "at": started, "note": f"copy of the workspace: {out[-800:]}"}
     results = []
+    st = (proj or {}).get("settings") or {}
+    install = str(st.get("install_command") or (tb.detected().get("install_command") if hasattr(tb, "detected") else "") or "").strip()
+    if install:  # the project's dependencies first, as its CI or manifests say: checks then run on them
+        t0 = time.time()
+        code, out = await tb.box.exec(f"CI=1 {install}", copy, timeout=1500)
+        if code:
+            results.append({"name": "install", "cmd": install, "dir": ".", "code": code, "ok": False,
+                            "seconds": round(time.time() - t0, 1), "tail": out[-2500:]})
+            await tb.box.exec(f"rm -rf {copy}", ws, timeout=300)
+            return {"head": head, "ok": False, "results": results, "at": started,
+                    "note": "the install command failed: fix it (project settings or the manifests) before the checks"}
     for c in cmds:
         t0 = time.time()
         wd = f"{copy}/{c['dir']}".rstrip("/.") if c["dir"] not in (".", "") else copy

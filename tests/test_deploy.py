@@ -37,3 +37,38 @@ def test_a_complete_manifest_passes(tmp_path):
 def test_a_good_unit_has_no_problems():
     assert D.unit_problems("[Unit]\nDescription=a\n[Service]\nExecStart=/usr/bin/node /srv/app/server.js\n"
                            "[Install]\nWantedBy=multi-user.target\n") == []
+
+
+def test_smoke_requests_are_checked_and_sent_without_following_redirects():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from factory import deploy as D
+    assert D.smoke_problems({"smoke": [{"path": "notes"}, {"path": "/x", "method": "BREW"}]}) == [
+        "smoke[0]: path deve iniziare con /", "smoke[1]: metodo non valido"]
+    assert D.smoke_problems({"smoke": [{"method": "POST", "path": "/notes", "json": {"t": 1}, "status": 302}]}) == []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            self.server.got = self.rfile.read(n)
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.end_headers()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        code, _ = D._request(f"http://127.0.0.1:{srv.server_address[1]}/notes", "POST", {"title": "x"})
+        assert code == 302 and srv.got == b'{"title": "x"}'
+    finally:
+        srv.shutdown()
+
+
+def test_the_dev_box_follows_the_detected_runtime():
+    from factory.overseer.devbox import image_for
+    assert image_for("python:3.12-slim") == "python:3.12"
+    assert image_for("node:22-alpine3.20") == "node:22"
+    assert image_for("golang:1.23-alpine") == "golang:1.23"
+    assert image_for("php:8.3-cli") is None and image_for(None) is None

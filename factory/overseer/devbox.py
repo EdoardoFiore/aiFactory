@@ -24,6 +24,18 @@ from .. import baseimages, procs
 from ..config import DATA_DIR, limits_config
 
 DEFAULT_IMAGE = "node:22-bookworm"  # git, python3, a C toolchain and Node: most stacks start from here
+# official images whose full variant is a Debian with git, curl and a C toolchain: a dev box for that stack
+FULL_VARIANTS = ("python", "node", "golang", "ruby", "rust")
+
+
+def image_for(sandbox_image: str | None) -> str | None:
+    """The dev box for a project whose detected runtime is `sandbox_image` (e.g. python:3.12-slim → python:3.12);
+    None keeps the default."""
+    name, _, tag = str(sandbox_image or "").partition(":")
+    if name not in FULL_VARIANTS:
+        return None
+    tag = re.sub(r"-(slim|alpine)[\w.-]*$", "", tag) or "latest"
+    return f"{name}:{tag}"
 
 
 def _cfg() -> dict[str, Any]:

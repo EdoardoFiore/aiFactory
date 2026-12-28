@@ -101,7 +101,11 @@ class ToolBox:
     async def ensure_box(self) -> str | None:
         conv = self.conv()
         proj = self.svc.db.get_project(conv["project_id"]) if conv.get("project_id") else None
-        image = ((proj or {}).get("settings") or {}).get("devbox_image") or None
+        st = (proj or {}).get("settings") or {}
+        image = st.get("devbox_image") or None
+        if not image:
+            from .devbox import image_for
+            image = image_for(st.get("sandbox_image") or self.detected().get("sandbox_image"))
         others = [Path(p["path"]) for p in self.svc.db.list_projects() if p["id"] != conv.get("project_id")]
         err = await self.box.ensure(self.mounts(conv), image, others)
         if err:
@@ -113,6 +117,17 @@ class ToolBox:
             if err:
                 return f"backing services of the project's environment: {err}"
         return None
+
+    def detected(self) -> dict[str, Any]:
+        """What detect.py suggests for the conversation's workspace (runtime image, install and check commands)."""
+        if getattr(self, "_detected", None) is None:
+            from ..detect import detect
+            ws = self.conv().get("workspace")
+            try:
+                self._detected = (detect(ws).get("suggestions") or {}) if ws and Path(ws).is_dir() else {}
+            except Exception:  # noqa: BLE001 - nothing detected
+                self._detected = {}
+        return self._detected
 
     # -- environment (backing services, test variables) ----------------------------------------------------------
     def env_spec(self) -> dict[str, Any] | None:
