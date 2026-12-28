@@ -36,9 +36,9 @@ COMMANDS = [
     ("back", "indietro di un livello", "/back"),
     ("chats", "conversazioni: riprendine una", "/chats"),
     ("new", "nuova conversazione (anche con la richiesta)", "/new [richiesta]"),
-    ("stato", "cosa sta facendo la factory e quanto ha speso", "/stato"),
+    ("stato", "monitor: conversazioni, goldfish, modelli, Docker, budget, sistema", "/stato"),
     ("errori", "problemi delle ultime 24 ore", "/errori"),
-    ("oggi", "cosa è stato fatto oggi: consegne, goldfish, costi", "/oggi"),
+    ("oggi", "riepilogo: costi, consegne, conversazioni, goldfish (oggi, 7 o 30 giorni)", "/oggi"),
     ("stop", "ferma il lavoro della conversazione aperta", "/stop"),
     ("help", "comandi disponibili", "/help"),
 ]
@@ -129,6 +129,8 @@ class OvTelegram:
         st.setdefault("footer", None)   # the message that carries the navigation buttons
         st.setdefault("notices", {})    # conversation → notice message
         st.setdefault("period", 1)
+        st.setdefault("msec", "live")   # monitor section
+        st.setdefault("ssec", "all")    # summary section
         return st
 
     def current(self, chat_id: int) -> str | None:
@@ -182,7 +184,8 @@ class OvTelegram:
         if st["notices"]:  # every navigation cleans the notices: their items stay in the home highlights
             await self._delete(token, chat_id, list(st["notices"].values()))
             st["notices"] = {}
-        if st["screen"] and not st["msgs"]:
+        fresh = st.pop("fresh", False)
+        if st["screen"] and not st["msgs"] and not fresh:
             r = await self.m._tg(token, "editMessageText", chat_id=chat_id, message_id=st["screen"], text=text[:4000],
                                  parse_mode="HTML", disable_web_page_preview=True, reply_markup={"inline_keyboard": kb})
             if r.get("ok") or "not modified" in str(r.get("description") or ""):
@@ -262,7 +265,7 @@ class OvTelegram:
         kb.append([{"text": "💬 Conversazioni", "callback_data": "ovm:chats"},
                    {"text": "＋ Nuova", "callback_data": "ovm:new"}])
         kb.append([{"text": "📊 Riepilogo", "callback_data": "ovm:sum:1"},
-                   {"text": "📡 Monitor", "callback_data": "ovm:mon"}])
+                   {"text": "📡 Monitor", "callback_data": "ovm:mon:live"}])
         return text, kb
 
     def _chats_view(self) -> tuple[str, list]:
@@ -272,30 +275,35 @@ class OvTelegram:
         kb.append(NAV)
         return ("<b>Conversazioni</b>" if rows else "<b>Conversazioni</b>\nNessuna: scrivi la tua richiesta."), kb
 
-    def _summary_view(self, days: int) -> tuple[str, list]:
-        from .reports import period
+    @staticmethod
+    def _grid(items: list[tuple[str, str]], cur: str, prefix: str, per_row: int) -> list:
+        btn = [{"text": ("• " if k == cur else "") + label, "callback_data": f"{prefix}{k}"} for k, label in items]
+        return [btn[i:i + per_row] for i in range(0, len(btn), per_row)]
+
+    def _summary_view(self, days: int, section: str) -> tuple[str, list]:
+        from .reports import SUMMARY, summary
         label = {1: "oggi", 7: "ultimi 7 giorni", 30: "ultimi 30 giorni"}.get(days, f"{days} giorni")
-        text = f"📊 <b>Riepilogo · {label}</b>\n<pre>{_esc(period(self.ov, days))[:3500]}</pre>"
+        text = (f"📊 <b>Riepilogo · {label} · {SUMMARY.get(section, '')}</b>\n"
+                f"<pre>{_esc(summary(self.ov, days, section))[:3500]}</pre>")
         kb = [[{"text": ("• " if d == days else "") + n, "callback_data": f"ovm:sum:{d}"}
-               for d, n in ((1, "Oggi"), (7, "7 giorni"), (30, "30 giorni"))], NAV]
+               for d, n in ((1, "Oggi"), (7, "7 giorni"), (30, "30 giorni"))]]
+        kb += self._grid(list(SUMMARY.items()), section, "ovm:ss:", 3)
+        kb.append(NAV)
         return text, kb
 
-    async def _monitor_view(self) -> tuple[str, list]:
-        from .reports import status
-        lines = [_esc(status(self.ov))]
-        try:
-            from .. import dockerinfo
-            d = await dockerinfo.snapshot()
-            cs = d.get("containers") or []
-            if cs:
-                kinds: dict[str, int] = {}
-                for c in cs:
-                    kinds[c.get("kind") or "altro"] = kinds.get(c.get("kind") or "altro", 0) + 1
-                lines.append("Docker: " + ", ".join(f"{n} {k}" for k, n in kinds.items()))
-        except Exception:  # noqa: BLE001 - no docker: no line
-            pass
-        text = f"📡 <b>Monitor</b> · {time.strftime('%H:%M:%S')}\n<pre>{chr(10).join(lines)[:3500]}</pre>"
-        return text, [[{"text": "🔄 Aggiorna", "callback_data": "ovm:mon"}], NAV]
+    async def _monitor_view(self, section: str = "live") -> tuple[str, list]:
+        from .reports import MONITOR, monitor
+        body = await monitor(self.ov, section)
+        text = (f"📡 <b>Monitor · {MONITOR.get(section, '')}</b> · {time.strftime('%H:%M:%S')}\n"
+                f"<pre>{_esc(body)[:3500]}</pre>")
+        kb: list = []
+        if section == "conv":
+            act = [c for c in store.list_all() if c["status"] in ("working", "queued", "waiting_user", "error", "interrupted")]
+            kb += [[{"text": f"💬 {c['title'][:40]}", "callback_data": f"ovm:open:{c['id']}"}] for c in act[:5]]
+        kb += self._grid(list(MONITOR.items()), section, "ovm:mon:", 3)
+        kb.append([{"text": "🔄 Aggiorna", "callback_data": f"ovm:mon:{section}"}])
+        kb.append(NAV)
+        return text, kb
 
     async def _render(self, token: str, chat_id: int, **args: Any) -> None:
         st = self._ch(chat_id)
@@ -303,9 +311,9 @@ class OvTelegram:
         if v == "chats":
             text, kb = self._chats_view()
         elif v == "summary":
-            text, kb = self._summary_view(int(st["period"] or 1))
+            text, kb = self._summary_view(int(st["period"] or 1), st["ssec"])
         elif v == "monitor":
-            text, kb = await self._monitor_view()
+            text, kb = await self._monitor_view(st["msec"])
         elif v == "new":
             text, kb = "✏️ <b>Nuova conversazione</b>\nScrivi (o registra) la richiesta.", [NAV]
         else:
@@ -324,7 +332,7 @@ class OvTelegram:
                 st = self._ch(chat_id)
                 if st["view"] != "monitor" or not st["screen"]:
                     return
-                text, kb = await self._monitor_view()
+                text, kb = await self._monitor_view(st["msec"])
                 await self.m._tg(token, "editMessageText", chat_id=chat_id, message_id=st["screen"], text=text,
                                  parse_mode="HTML", reply_markup={"inline_keyboard": kb})
         try:
@@ -401,6 +409,7 @@ class OvTelegram:
         if message_id:
             st["msgs"].append(message_id)  # the user's own message: removed with the context
         if text.strip().lower() in ("home", "🏠", "🏠 home", "menu"):
+            st["fresh"] = True
             await self.home(token, chat_id)
             return
         open_ask = next((a for a in self.asks.values() if a.chat_id == chat_id and not a.review()), None)
@@ -423,10 +432,14 @@ class OvTelegram:
         self._save()
         await self.m._tg(token, "sendChatAction", chat_id=chat_id, action="typing")
 
-    async def command(self, token: str, chat_id: int, cmd: str, rest: str) -> bool:
-        """A command of the chat palette; False when it is not one of them."""
-        from .reports import REPORTS
+    async def command(self, token: str, chat_id: int, cmd: str, rest: str, message_id: int | None = None) -> bool:
+        """A command of the chat palette; False when it is not one of them. A typed command always shows its
+        screen anew at the bottom of the chat (the previous one may be gone from the user's side), and the
+        command message itself is removed."""
         st = self._ch(chat_id)
+        st["fresh"] = True
+        if message_id:
+            await self._delete(token, chat_id, [message_id])
         if cmd in ("/start", "/home", "/menu"):
             await self.home(token, chat_id)
         elif cmd == "/help":
@@ -441,8 +454,12 @@ class OvTelegram:
                 await self.text(token, chat_id, rest)
             else:
                 await self._go(token, chat_id, "new")
-        elif cmd.lstrip("/") in REPORTS:
-            await self._screen(token, chat_id, f"<pre>{_esc(REPORTS[cmd.lstrip('/')](self.ov))[:3800]}</pre>", [NAV])
+        elif cmd in ("/stato", "/monitor", "/errori"):
+            st["msec"] = {"/errori": "err"}.get(cmd, "live")
+            await self._go(token, chat_id, "monitor")
+        elif cmd == "/oggi":
+            st["period"], st["ssec"] = 1, "all"
+            await self._go(token, chat_id, "summary")
         elif cmd == "/stop":
             cid = self.current(chat_id)
             if not cid:
@@ -456,6 +473,9 @@ class OvTelegram:
 
     async def callback(self, token: str, chat_id: int, message_id: int | None, data: str) -> str:
         kind, _, rest = data.partition(":")
+        st = self._ch(chat_id)
+        if message_id and message_id != st["screen"]:
+            st["fresh"] = True  # a button of another message: the menu comes back at the bottom
         if kind == "ovm":
             what, _, arg = rest.partition(":")
             if what == "home":
@@ -467,9 +487,13 @@ class OvTelegram:
             elif what == "new":
                 await self._go(token, chat_id, "new")
             elif what == "sum":
-                self._ch(chat_id)["period"] = int(arg or 1)
+                st["period"] = int(arg or 1)
+                await self._go(token, chat_id, "summary")
+            elif what == "ss":
+                st["ssec"] = arg or "all"
                 await self._go(token, chat_id, "summary")
             elif what == "mon":
+                st["msec"] = arg or st["msec"]
                 await self._go(token, chat_id, "monitor")
             elif what == "open":
                 await self.open_conv(token, chat_id, arg)

@@ -263,6 +263,33 @@ def test_telegram_menus_edit_one_screen_and_notices_ring_then_go(env, monkeypatc
     assert any("Piano da avviare" in t for t in _texts(m))
 
 
+def test_a_typed_home_shows_a_new_menu_and_every_section_renders(env, monkeypatch, tmp_path):
+    from factory.overseer import reports as R
+    svc, cid, m, bridge = _bridge(env, monkeypatch, tmp_path)
+    from factory import dockerinfo
+
+    async def snap():
+        return {"available": True, "containers": [{"name": "factory-dev-x", "kind": "dev box della chat", "state": "running",
+                                                   "status": "Up 3 minutes", "cpu": "1%", "mem": "40MiB / 2GiB"}],
+                "images": [], "disk": [{"type": "immagini", "size": "1GB", "reclaimable": "0B"}]}
+    monkeypatch.setattr(dockerinfo, "snapshot", snap)
+    asyncio.run(bridge.home("t", 7))
+    old = bridge._ch(7)["screen"]
+    # the user deleted the chat on their side: editing the old menu would show nothing
+    asyncio.run(bridge.command("t", 7, "/home", "", 55))
+    new = bridge._ch(7)["screen"]
+    assert new != old and ("deleteMessage", 7) in [(x[0], x[1]) for x in m.sent]
+    for sec in R.MONITOR:
+        asyncio.run(bridge.callback("t", 7, new, f"ovm:mon:{sec}"))
+        assert R.MONITOR[sec] in _texts(m, "editMessageText")[-1]
+    asyncio.run(bridge.callback("t", 7, new, "ovm:sum:7"))
+    for sec in R.SUMMARY:
+        asyncio.run(bridge.callback("t", 7, new, f"ovm:ss:{sec}"))
+        assert R.SUMMARY[sec] in _texts(m, "editMessageText")[-1]
+    assert bridge._ch(7)["screen"] == new
+    bridge._stop_monitor(7)
+
+
 def test_telegram_palette_commands(env, monkeypatch, tmp_path):
     svc, cid, m, bridge = _bridge(env, monkeypatch, tmp_path)
     for cmd in ("/stato", "/errori", "/oggi", "/chats", "/help", "/home", "/back"):

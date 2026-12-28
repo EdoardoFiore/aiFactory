@@ -1516,7 +1516,7 @@ class Messenger:
             return
 
         if self.ov:
-            if not await self.ov.command(token, chat_id, cmd, rest):
+            if not await self.ov.command(token, chat_id, cmd, rest, msg.get("message_id")):
                 from .overseer.telegram import HELP as OV_HELP
                 await self._reply(token, chat_id, OV_HELP)
             return

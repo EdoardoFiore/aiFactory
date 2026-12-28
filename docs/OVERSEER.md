@@ -106,8 +106,14 @@ never a mixed history.
 - **Notices**: a conversation not open in the chat rings a short notice with «Apri» when it needs the user,
   delivers, fails or reaches 80% of its budget, unless the user is at the panel. The notice goes on the next
   navigation; the item stays in the highlights. Goldfish runs never notify on their own.
-- `/stato` `/errori` `/oggi` are the reports also offered as quick commands in the panel (`reports.py`),
-  `/stop` stops the open conversation.
+- **Monitor** (`/stato`, live for a few minutes) in sections: overview, conversations at work (plan,
+  goldfish, last action, cards), goldfish and runs (current step, model, calls, recent outcomes), LLM models
+  (calls in flight, last hour, today by model with tokens and cache), background jobs, Docker (containers by
+  kind with CPU and memory, images, disk), budget (global, per project, per conversation), errors, system (load,
+  disk, data, last cleanup). **Summary** (`/oggi`) for today, 7 or 30 days: overview, costs (by model, by day),
+  deliveries, conversations, goldfish, problems. Texts in `reports.py`, shared with the panel's quick commands.
+- A typed command always shows its menu anew at the bottom of the chat and removes the command message;
+  buttons edit the menu in place. `/stop` stops the open conversation.
 
 ## Records
 
