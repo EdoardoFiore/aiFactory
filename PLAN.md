@@ -217,6 +217,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F3.5 | da provare | Costi del sovrintendente, da misurare con l'eval prima di adottarli (deciso 2026-12-28: per ora resta com'è). Delega più spinta: il codice lo scrivono solo i goldfish (il sovrintendente non modifica file del progetto), output di comandi e letture del sovrintendente tagliato (~4000 caratteri), ricerche ampie all'esploratore (contesto separato, torna un riassunto), riassunto anche a conversazione attiva oltre ~100k token di contesto, goldfish «quick-fix» leggero per le correzioni minime. Builder su DeepSeek (V4 Pro o Flash) tramite l'endpoint compatibile Anthropic, misurato con l'eval. Pro: contesto del sovrintendente piccolo (stima da ~10 $ a 1–2 $ su 5 giorni come quelli del 24–28 dicembre), tutto il codice passa da revisione e verifica. Contro: 1–3 min di avvio per goldfish, costo fisso per compiti minimi, sfumature perse nel passaggio, sovrintendente che si fida dei resoconti. Percorso con template di stack: non ora (resta la libertà su qualunque progetto) |
 | F4 | da fare | Multi-utente, permessi per ruolo, Postgres, Langfuse per il tracing |
 | F5 | da fare | Pass aggiuntivi della skill Cloudflare (lifecycle, entry-point, variant, dependency check) come step attivabili |
+| F6 | da fare | aiFactory su Kubernetes: la factory gira come workload del cluster e sandbox, immagini preparate, dev box, anteprime, prove di deploy e proxy di uscita diventano pod; driver `docker`/`kubernetes` dietro un'unica interfaccia. Riprogettazione ammessa dove porta un guadagno (§11.13) |
 
 ## 10. Progetti di riferimento
 
@@ -585,3 +586,72 @@ nel dev box con i comandi di sviluppo: non c'è un target, né configurazione, n
 - **Deploy vero**: solo su un ambiente dichiarato dall'utente (F1.19) e con una scheda di approvazione.
   In futuro, con Kubernetes, il deploy nello spazio «prod» collegato alla factory, sempre approvato.
 
+### 11.13 F6 aiFactory su Kubernetes
+
+Obiettivo: la factory gira come workload Kubernetes e tutto il lavoro che oggi parte in container Docker
+(comandi della sandbox, immagini preparate, dev box del sovrintendente, motore Claude Code in sandbox,
+anteprime, prove di deploy, proxy di uscita) parte in pod. Cluster di riferimento: kubeadm on-prem con
+Calico, MetalLB, Traefik, cert-manager e Longhorn; il driver resta generico e vale per qualsiasi cluster
+conforme.
+
+**Riprogettare è ammesso.** Non è un porting riga per riga. Cambi di architettura e di logica di
+funzionamento, anche profondi, sono ammessi quando portano un guadagno concreto: isolamento più forte,
+pulizia garantita, parallelismo tra nodi, meno codice, meno stato nascosto su un host. Dove Kubernetes ha
+già una primitiva migliore (Job, namespace, NetworkPolicy, ResourceQuota, ownerReferences, Ingress) si usa
+quella invece di imitare Docker. Restano le regole di CLAUDE.md: codice di terzi solo isolato, segreti mai
+nei pod di lavoro, niente lasciato indietro, tutto visibile, costi sotto tetto, comportamento generico. La
+regola «codice di terzi solo nella sandbox Docker» diventa «solo nella sandbox (container Docker o pod)».
+
+**Architettura di arrivo**
+
+- **Factory**: un Deployment a 1 replica (API, runner, sovrintendente, UI statica) con un PVC RWO per
+  `data/`. Una sola replica finché DB e bus eventi sono SQLite e in memoria; più repliche solo con F4
+  (Postgres) e un bus esterno (Postgres LISTEN/NOTIFY o NATS).
+- **Lavoro**: ogni comando, installazione, test, dev box, anteprima o prova è un pod (o un Job) in un
+  namespace di lavoro, uno per run quando serve isolare servizi e rete.
+- **Permessi**: ServiceAccount della factory con Role limitato ai namespace di lavoro (pod, exec, log,
+  Service, PVC, NetworkPolicy, Job, namespace propri riconoscibili dall'etichetta); mai cluster-admin.
+  Pod di lavoro senza token (`automountServiceAccountToken: false`), Pod Security `restricted` dove
+  possibile e `baseline` per le installazioni che chiedono root, RuntimeClass gVisor opzionale per il
+  codice di terzi.
+- **Segreti**: Secret Kubernetes montati solo nel pod della factory, come oggi fuori dall'ambiente della
+  sandbox.
+
+**Cambi di logica**
+
+| Oggi (Docker) | Su Kubernetes | Guadagno |
+|---|---|---|
+| `docker run --network none` | Pod con NetworkPolicy che nega ingresso e uscita | Stesso isolamento, dichiarativo |
+| Proxy di uscita su rete `--internal` (`egress.py`) | Proxy come Deployment + Service per allowlist; la NetworkPolicy dei pod permette l'uscita solo verso il proxy (Calico open source non filtra per dominio) | Stesso modello, un proxy condiviso dal cluster |
+| Immagini preparate con `docker commit` | Build in un pod (BuildKit rootless) da base + installazione, push su un registry interno (es. Zot), tag dal digest delle dipendenze come oggi; in alternativa dipendenze in un volume clonato per run (clone CSI): si sceglie misurando | Riproducibili, condivise tra nodi, nessuno stato su un host |
+| Worktree montato `-v cwd:/src:ro` e dev box con i path dell'host | Il pod non vede il disco della factory. O il workspace vive nel pod (PVC della run o della conversazione) e gli strumenti file dell'agente lavorano tramite il driver; o un init container scarica uno snapshot del worktree e i risultati tornano come patch. Volume RWX solo se misurato utile | Pod su qualsiasi nodo, parallelismo reale |
+| `procs.CONTAINERS` e janitor per etichetta | ownerReferences verso un oggetto della run (namespace), `activeDeadlineSeconds` per i timeout, `ttlSecondsAfterFinished`; janitor per etichetta all'avvio | Pulizia garantita anche se la factory muore |
+| Limiti CPU/RAM/PID per container | requests/limits per pod, LimitRange e ResourceQuota per namespace di lavoro | Tetto di concorrenza applicato dal cluster, oltre al budget |
+| Dev box per conversazione, spenta se inattiva | Pod + PVC per conversazione: inattiva → pod cancellato, PVC tenuto; ripresa → nuovo pod sullo stesso PVC | Risorse liberate senza perdere lo stato |
+| Anteprime su reti Docker e porte locali | Namespace per anteprima, Service per app e servizi, Ingress Traefik con sottodominio wildcard, TLS da cert-manager, accesso con token e scadenza | URL veri, raggiungibili anche dal telefono |
+| Prova del deploy (immagine, compose) | Stesso target in un namespace usa e getta; nuovo target `kubernetes`: manifest o chart prodotti dal goldfish `package`, apply e controllo dei rollout | Il deploy su Kubernetes diventa un target provato |
+| `docker logs` / attach | Log ed exec in streaming dall'API Kubernetes | Stessi eventi di run |
+| Monitor con container, immagini e disco Docker | Monitor con pod, nodi, quote e PVC della factory | Quello che la factory occupa sul cluster è visibile |
+
+**Driver**
+
+- Un'unica interfaccia per i motori di esecuzione: esegui comando, prepara immagine, avvia servizio,
+  esponi, log, ferma, elenca per etichetta. Driver `docker` (quello di oggi, per lo sviluppo locale e i test)
+  e driver `kubernetes` (client asincrono). Scelta nelle impostazioni; test in modalità mock per entrambi.
+- Il driver legge la descrizione dell'ambiente di F1.17b (compose, devcontainer) e la traduce in pod e
+  Service: nessuna regola per progetto.
+
+**Ordine**
+
+1. Interfaccia dei driver e driver `docker` estratto dal codice attuale, senza cambi di comportamento.
+2. Factory nel cluster: immagine della factory, chart (Deployment, PVC, Service, Ingress, RBAC,
+   NetworkPolicy), healthcheck, backup del PVC.
+3. Driver `kubernetes` per la sandbox: comandi, timeout, log, NetworkPolicy, consegna del workspace e
+   ritorno dei risultati.
+4. Immagini preparate: registry interno e build in pod, misurati contro la cache su volume.
+5. Proxy di uscita, dev box, motore Claude Code in sandbox, anteprime con Ingress, prove di deploy, target
+   di deploy `kubernetes`.
+6. Monitor e janitor sul cluster; eval completa sul driver `kubernetes` prima di renderlo il default.
+
+**Da decidere**: SQLite su Longhorn a 1 replica (con backup del PVC) o Postgres anticipato da F4; registry
+(Zot o Harbor); gVisor sì o no dopo aver misurato l'overhead.
