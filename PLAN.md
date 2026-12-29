@@ -217,7 +217,7 @@ I modelli si cambiano dalla UI (sezione Models). I prezzi dei provider non-Anthr
 | F3.5 | da provare | Costi del sovrintendente, da misurare con l'eval prima di adottarli (deciso 2026-12-28: per ora resta com'è). Delega più spinta: il codice lo scrivono solo i goldfish (il sovrintendente non modifica file del progetto), output di comandi e letture del sovrintendente tagliato (~4000 caratteri), ricerche ampie all'esploratore (contesto separato, torna un riassunto), riassunto anche a conversazione attiva oltre ~100k token di contesto, goldfish «quick-fix» leggero per le correzioni minime. Builder su DeepSeek (V4 Pro o Flash) tramite l'endpoint compatibile Anthropic, misurato con l'eval. Pro: contesto del sovrintendente piccolo (stima da ~10 $ a 1–2 $ su 5 giorni come quelli del 24–28 dicembre), tutto il codice passa da revisione e verifica. Contro: 1–3 min di avvio per goldfish, costo fisso per compiti minimi, sfumature perse nel passaggio, sovrintendente che si fida dei resoconti. Percorso con template di stack: non ora (resta la libertà su qualunque progetto) |
 | F4 | da fare | Multi-utente, permessi per ruolo, Postgres, Langfuse per il tracing |
 | F5 | da fare | Pass aggiuntivi della skill Cloudflare (lifecycle, entry-point, variant, dependency check) come step attivabili |
-| F6 | da fare | aiFactory su Kubernetes: la factory gira come workload del cluster e sandbox, immagini preparate, dev box, anteprime, prove di deploy e proxy di uscita diventano pod; driver `docker`/`kubernetes` dietro un'unica interfaccia. Riprogettazione ammessa dove porta un guadagno (§11.13) |
+| F6 | da fare | aiFactory su Kubernetes: la factory gira come workload del cluster e sandbox, immagini preparate, dev box, anteprime, prove di deploy e proxy di uscita diventano pod; Docker sparisce dalla factory (eccezione da valutare: la prova delle immagini per il deploy su Docker, anche con Podman). Riprogettazione ammessa dove porta un guadagno (§11.13) |
 
 ## 10. Progetti di riferimento
 
@@ -600,7 +600,14 @@ pulizia garantita, parallelismo tra nodi, meno codice, meno stato nascosto su un
 già una primitiva migliore (Job, namespace, NetworkPolicy, ResourceQuota, ownerReferences, Ingress) si usa
 quella invece di imitare Docker. Restano le regole di CLAUDE.md: codice di terzi solo isolato, segreti mai
 nei pod di lavoro, niente lasciato indietro, tutto visibile, costi sotto tetto, comportamento generico. La
-regola «codice di terzi solo nella sandbox Docker» diventa «solo nella sandbox (container Docker o pod)».
+regola «codice di terzi solo nella sandbox Docker» diventa «solo nella sandbox (pod)».
+
+**Docker sparisce.** A fine fase la factory non usa più Docker: niente driver `docker` mantenuto in
+parallelo, niente socket Docker nel cluster, niente Docker-in-Docker. Il codice Docker di oggi (`sandbox.py`,
+`preview.py`, `egress.py`, `baseimages.py`, `dockerinfo.py`, `overseer/devbox.py`, le parti Docker di
+`deploy.py`, `environment.py`, `sdk_agent.py`) resta solo finché il percorso Kubernetes non lo sostituisce,
+poi si cancella. Unica eccezione ammessa, da valutare se e come: la prova delle immagini prodotte per un
+deploy su Docker (vedi sotto).
 
 **Architettura di arrivo**
 
@@ -629,29 +636,46 @@ regola «codice di terzi solo nella sandbox Docker» diventa «solo nella sandbo
 | Limiti CPU/RAM/PID per container | requests/limits per pod, LimitRange e ResourceQuota per namespace di lavoro | Tetto di concorrenza applicato dal cluster, oltre al budget |
 | Dev box per conversazione, spenta se inattiva | Pod + PVC per conversazione: inattiva → pod cancellato, PVC tenuto; ripresa → nuovo pod sullo stesso PVC | Risorse liberate senza perdere lo stato |
 | Anteprime su reti Docker e porte locali | Namespace per anteprima, Service per app e servizi, Ingress Traefik con sottodominio wildcard, TLS da cert-manager, accesso con token e scadenza | URL veri, raggiungibili anche dal telefono |
-| Prova del deploy (immagine, compose) | Stesso target in un namespace usa e getta; nuovo target `kubernetes`: manifest o chart prodotti dal goldfish `package`, apply e controllo dei rollout | Il deploy su Kubernetes diventa un target provato |
+| Prova del deploy (immagine, compose) | Target non Docker in un namespace usa e getta; nuovo target `kubernetes`: manifest o chart prodotti dal goldfish `package`, apply e controllo dei rollout. Target Docker: vedi «Prova delle immagini per Docker» | Il deploy su Kubernetes diventa un target provato |
 | `docker logs` / attach | Log ed exec in streaming dall'API Kubernetes | Stessi eventi di run |
 | Monitor con container, immagini e disco Docker | Monitor con pod, nodi, quote e PVC della factory | Quello che la factory occupa sul cluster è visibile |
 
-**Driver**
+**Prova delle immagini per Docker (da valutare)**
 
-- Un'unica interfaccia per i motori di esecuzione: esegui comando, prepara immagine, avvia servizio,
-  esponi, log, ferma, elenca per etichetta. Driver `docker` (quello di oggi, per lo sviluppo locale e i test)
-  e driver `kubernetes` (client asincrono). Scelta nelle impostazioni; test in modalità mock per entrambi.
-- Il driver legge la descrizione dell'ambiente di F1.17b (compose, devcontainer) e la traduce in pod e
+Quando il target di un progetto è un'immagine Docker o un compose, la consegna va provata senza Docker:
+
+- *immagine*: build con BuildKit rootless o buildah in un pod (stesso Dockerfile, risultato OCI) e avvio
+  dell'immagine come pod, con healthcheck, porta e screenshot. Copre build e avvio senza nessun demone.
+- *compose fedele*: Podman rootless in un pod (`podman compose` sul file del progetto). Richiede user
+  namespace, `/dev/fuse` e privilegi in più del resto della sandbox: namespace dedicato, nodo dedicato o
+  RuntimeClass separata, durata breve. In alternativa, traduzione del compose in pod e Service (meno
+  fedele: rete, volumi e `depends_on` cambiano).
+- *ambiente esterno*: un host Docker usa e getta dichiarato dall'utente (F1.19), se le due strade sopra non
+  bastano.
+
+Si sceglie misurando fedeltà, privilegi richiesti e tempi; se nessuna è accettabile, il target Docker si
+consegna con la prova dell'immagine come pod e le istruzioni, senza la prova del compose.
+
+**Esecuzione**
+
+- Un solo motore, Kubernetes (client asincrono), dietro un'interfaccia piccola: esegui comando, prepara
+  immagine, avvia servizio, esponi, log, ferma, elenca per etichetta. I test girano in modalità mock con
+  un'API Kubernetes finta; lo sviluppo della factory usa un namespace del cluster o un cluster locale.
+- Il motore legge la descrizione dell'ambiente di F1.17b (compose, devcontainer) e la traduce in pod e
   Service: nessuna regola per progetto.
 
 **Ordine**
 
-1. Interfaccia dei driver e driver `docker` estratto dal codice attuale, senza cambi di comportamento.
+1. Interfaccia del motore pensata per Kubernetes (non ricalcata su Docker) e API finta per i test.
 2. Factory nel cluster: immagine della factory, chart (Deployment, PVC, Service, Ingress, RBAC,
    NetworkPolicy), healthcheck, backup del PVC.
-3. Driver `kubernetes` per la sandbox: comandi, timeout, log, NetworkPolicy, consegna del workspace e
+3. Sandbox su pod: comandi, timeout, log, NetworkPolicy, consegna del workspace e
    ritorno dei risultati.
 4. Immagini preparate: registry interno e build in pod, misurati contro la cache su volume.
 5. Proxy di uscita, dev box, motore Claude Code in sandbox, anteprime con Ingress, prove di deploy, target
-   di deploy `kubernetes`.
-6. Monitor e janitor sul cluster; eval completa sul driver `kubernetes` prima di renderlo il default.
+   di deploy `kubernetes`; valutazione della prova delle immagini per Docker (BuildKit/buildah, Podman).
+6. Monitor e janitor sul cluster; eval completa su Kubernetes, poi rimozione di tutto il codice Docker e
+   aggiornamento di CLAUDE.md, README e docs.
 
 **Da decidere**: SQLite su Longhorn a 1 replica (con backup del PVC) o Postgres anticipato da F4; registry
-(Zot o Harbor); gVisor sì o no dopo aver misurato l'overhead.
+(Zot o Harbor); gVisor sì o no dopo aver misurato l'overhead; strada per la prova delle immagini per Docker.
