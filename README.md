@@ -18,11 +18,11 @@ The panel has five tabs: **1 Chat**, **2 Lavori** (deliveries, demos, projects, 
 running now) and **5 Impostazioni**. The YAML pipelines below are what the goldfish run; they can still
 be started by hand.
 
-**Claude Code plugin.** The factory's method also ships without the factory, as a Claude Code plugin in
-[plugin/](plugin/README.md): feature, issue, quick and new-product workflows with planner, builder, reviewer
-and verifier agents, the project's checks from its CI, a requirements ledger that counts only proof that
-actually ran, and guards for secrets and delivery. Install on any machine with
-`claude plugin marketplace add EdoardoFiore/aiFactory && claude plugin install aifactory@aifactory`.
+**Claude Code plugin.** The factory's method also ships without the factory, as a Claude Code plugin in its
+own repository, [EdoardoFiore/aifactory-plugin](https://github.com/EdoardoFiore/aifactory-plugin): feature,
+issue, quick and new-product workflows with planner, builder, reviewer and verifier agents, the project's
+checks from its CI, a requirements ledger that counts only proof that actually ran, and a secret guard.
+Install with `claude plugin marketplace add EdoardoFiore/aifactory-plugin && claude plugin install aifactory@aifactory`.
 
 Multi-model, multi-provider pipeline factory for analysing code and writing new features.
 Every pipeline is a YAML file; each step runs with a role whose model is configured in
